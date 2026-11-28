@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What I learned delegating code changes to low-cost models</title>
+<meta name="description" content="A field report on 46 days of Concord, a workflow in which a frontier model plans and checks, low-cost models write the code, a dispatcher records each verdict, and the developer approves every plan and makes every commit.">
+<meta name="author" content="Bao Q. Pham">
+<style>
+:root {
+  --ink: #111827;
+  --ink-2: #374151;
+  --muted: #6B7280;
+  --rule: #E5E7EB;
+  --rule-2: #D1D5DB;
+  --paper: #FFFFFF;
+  --tint: #F5F8F8;
+  --code-bg: #F6F8FA;
+  --teal: #0F766E;
+  --teal-soft: #E7F2F1;
+  --blue: #1F4E79;
+  --blue-soft: #EAF0F7;
+  --serif: Charter, "Bitstream Charter", "Sitka Text", Cambria, "Iowan Old Style", Georgia, serif;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--serif);
+  font-size: 18px;
+  line-height: 1.68;
+}
+article {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 56px 16px 72px;
+}
+/* Prose column: 720px; figures and the rate row may use the full 860px. */
+article > *:not(figure):not(.rates) {
+  max-width: 720px;
+  margin-left: auto;
+  margin-right: auto;
+}
+p { margin: 0 0 1.05em; }
+a { color: var(--teal); text-decoration-thickness: 1px; text-underline-offset: 2px; }
+a:hover { color: var(--blue); }
+strong { font-weight: 700; }
+code { font-family: var(--mono); font-size: 0.84em; background: var(--code-bg); padding: 0.08em 0.3em; border-radius: 3px; }
+
+/* Header */
+.masthead { margin-bottom: 2.2rem; }
+.kicker {
+  font-family: var(--sans); font-size: 0.78rem; font-weight: 700; letter-spacing: 0.09em;
+  text-transform: uppercase; color: var(--teal); margin: 0 0 0.9rem;
+}
+h1 {
+  font-family: var(--sans); font-size: 2.55rem; line-height: 1.12; letter-spacing: -0.015em;
+  margin: 0 0 0.7rem; color: var(--ink); font-weight: 750;
+}
+.subtitle {
+  font-family: var(--sans); font-size: 1.22rem; line-height: 1.4; color: var(--blue);
+  margin: 0 0 1.1rem; font-weight: 500;
+}
+.byline { font-family: var(--sans); font-size: 0.92rem; color: var(--muted); margin: 0; }
+.byline strong { color: var(--ink-2); font-weight: 600; }
+
+/* Headings */
+h2 {
+  font-family: var(--sans); font-size: 1.62rem; line-height: 1.25; margin: 3.2rem auto 0.9rem;
+  letter-spacing: -0.01em; font-weight: 700; color: var(--ink);
+}
+h3 {
+  font-family: var(--sans); font-size: 1.14rem; line-height: 1.3; margin: 2.1rem auto 0.6rem;
+  font-weight: 700; color: var(--blue);
+}
+.lede { font-size: 1.12rem; color: var(--ink); }
+
+/* Rate row */
+.rates {
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px;
+  max-width: 860px; margin: 1.6rem auto 1.4rem; padding: 0; list-style: none;
+}
+.rate {
+  border-top: 4px solid var(--teal); background: var(--teal-soft);
+  padding: 14px 14px 16px; border-radius: 0 0 6px 6px; font-family: var(--sans); margin: 0;
+}
+.rate .num { display: block; font-size: 2.15rem; line-height: 1.05; font-weight: 750; color: var(--teal); letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.rate .label { display: block; font-size: 0.93rem; line-height: 1.3; font-weight: 650; color: var(--ink); margin-top: 0.45rem; }
+.rate .sub { display: block; font-size: 0.8rem; line-height: 1.38; color: var(--ink-2); margin-top: 0.4rem; }
+
+/* Figures */
+figure { max-width: 860px; margin: 2.2rem auto; }
+figure img { display: block; width: 100%; height: auto; }
+figure.bordered img { border: 1px solid var(--rule); border-radius: 4px; }
+figcaption {
+  font-family: var(--sans); font-size: 0.9rem; line-height: 1.5; color: var(--ink-2);
+  max-width: 720px; margin: 0.75rem auto 0;
+}
+figcaption b { color: var(--ink); }
+
+/* The four steps: a stacked diagram that is also the text of the workflow figure */
+ol.steps { list-style: none; padding: 0; margin: 1.4rem auto 1.6rem; counter-reset: step; }
+ol.steps > li {
+  position: relative; counter-increment: step; margin: 0 0 1.5rem;
+  border: 1px solid var(--rule-2); border-left: 5px solid var(--blue); border-radius: 6px;
+  padding: 0.85rem 1.1rem 0.4rem 3.4rem; background: var(--paper);
+}
+ol.steps > li::before {
+  content: counter(step); position: absolute; left: 0.85rem; top: 0.85rem;
+  width: 1.7rem; height: 1.7rem; border-radius: 50%; background: var(--blue); color: #fff;
+  font-family: var(--sans); font-size: 0.9rem; font-weight: 700; line-height: 1.7rem; text-align: center;
+}
+ol.steps > li:not(:last-child)::after {
+  content: ""; position: absolute; left: 1.55rem; bottom: -1.2rem;
+  border-left: 7px solid transparent; border-right: 7px solid transparent; border-top: 9px solid var(--rule-2);
+}
+ol.steps > li > strong:first-child { font-family: var(--sans); color: var(--blue); }
+ol.steps pre { margin: 0.6rem 0 0.9rem; }
+
+/* Lists */
+ul, ol { padding-left: 1.3em; margin-top: 0; margin-bottom: 1.1em; }
+li { margin-bottom: 0.45em; }
+
+/* Code */
+pre {
+  font-family: var(--mono); font-size: 0.78rem; line-height: 1.55; background: var(--code-bg);
+  border: 1px solid var(--rule); border-radius: 6px; padding: 0.9rem 1rem; overflow-x: auto; margin: 1.1rem auto 1.4rem;
+}
+pre code { background: none; padding: 0; font-size: inherit; }
+pre .c { color: var(--muted); }
+pre .k { color: var(--blue); font-weight: 600; }
+
+/* Methods notes, sources and footer */
+.notes { font-family: var(--sans); font-size: 0.86rem; line-height: 1.5; color: var(--ink-2); border-top: 1px solid var(--rule); margin-top: 2.6rem; padding-top: 0.4rem; }
+.notes h2 { font-size: 1.15rem; margin-top: 1.2rem; }
+.notes li { margin-bottom: 0.6em; }
+.notes li > strong:first-child { color: var(--ink); }
+.sources { font-family: var(--sans); font-size: 0.8rem; line-height: 1.45; color: var(--ink-2); padding-left: 1.6em; }
+.sources li { margin-bottom: 0.35em; }
+.sources a { word-break: normal; overflow-wrap: break-word; }
+.endnote { font-family: var(--sans); font-size: 0.8rem; color: var(--muted); border-top: 1px solid var(--rule); padding-top: 1rem; margin-top: 2.4rem; }
+
+@media (max-width: 700px) {
+  body { font-size: 17px; }
+  article { padding-top: 32px; }
+  h1 { font-size: 2rem; }
+  .subtitle { font-size: 1.08rem; }
+  .rates { grid-template-columns: 1fr; gap: 10px; }
+  .rate .num { font-size: 1.8rem; }
+  ol.steps > li { padding-left: 1rem; padding-top: 2.9rem; }
+  ol.steps > li::after { left: 1.3rem; }
+}
+/* The wide workflow figure is unreadable on a phone; the stacked steps below it carry the same content. */
+@media screen and (max-width: 700px) {
+  figure.wide-only { display: none; }
+}
+
+@page { size: A4; margin: 18mm; }
+@media print {
+  html { font-size: 13px; }
+  body { font-size: 10.4pt; line-height: 1.5; background: #fff; }
+  .rate { padding: 9px 10px 11px; background: none; border: 1px solid var(--rule-2); border-top: 4px solid var(--teal); }
+  .rate .num { font-size: 19pt; }
+  article { max-width: none; padding: 0; }
+  article > *:not(figure):not(.rates) { max-width: none; }
+  h1 { font-size: 23pt; }
+  .subtitle { font-size: 12.5pt; }
+  h2 { font-size: 15pt; margin-top: 1.7rem; break-inside: avoid; page-break-inside: avoid; break-after: avoid; page-break-after: avoid; }
+  h3 { font-size: 11.5pt; margin-top: 1.2rem; break-after: avoid; page-break-after: avoid; }
+  h2 + p, h3 + p { break-before: avoid; }
+  p, li { orphans: 3; widows: 3; }
+  a, a:visited { color: inherit; text-decoration: none; }
+  .sources a { color: var(--ink-2); }
+  .rates, .rate, figure, pre, ol.steps > li {
+    break-inside: avoid; page-break-inside: avoid;
+  }
+  pre { background: none; white-space: pre-wrap; font-size: 7.6pt; }
+  code { background: none; padding: 0; }
+  figure { margin: 1.2rem auto; }
+  figure img { max-height: 100mm; width: auto; max-width: 100%; margin: 0 auto; }
+  * { -webkit-print-color-adjust: economy; print-color-adjust: economy; }
+}
+</style>
+</head>
+<body>
+<article>
+
+<header class="masthead">
+  <p class="kicker"><a href="../">Concord</a> · Field report · 11 October to 25 November 2026</p>
+  <h1>What I learned delegating code changes to low-cost models</h1>
+  <p class="subtitle">Forty-six days of records from Concord, the workflow I built so that a frontier model plans and checks, low-cost models write selected changes, and I approve every plan and make every commit.</p>
+  <p class="byline"><strong>Bao Q. Pham</strong> · 28 November 2026</p>
+</header>
+
+<p class="lede">The first ticket that ran under Concord's stricter file-scope check had 24 runs rejected. In 22 of them, the only files the check listed outside the phase's scope were two Python bytecode caches in a virtual-environment folder, build output that running Python leaves behind. The check passes such caches through as generated output; these two were held back because their module names contain “secret”, and a second rule never lets credential-like names pass as generated. None of the 24 rejected runs was graded: their records hold no test results from after the run.</p>
+
+<p>Twenty-one of those rejections were the first run with a verdict on their phase, each recorded as a FAIL. On that checkout, 9 of the 21 phases later received a forced executor PASS, recorded over the refusal with its problems listed; 4 an unforced PASS from a Claude model; and 8 none, though each of those 8 passed, unforced, in another checkout of the ticket. The other 3 rejected runs were recorded as forced passes over the rejection, and all 10 executor passes in that version's records were forced. The planner did all three things a refusal allows: force the verdict, give the phase to another writer, or start again in another checkout.</p>
+
+<p>That week made the trade-off concrete for me. A check in code enforces exactly what the plan declared, including against files the plan never declared, and a refused run carries no test result. So the record tells me what was refused and what happened next, not whether the refused code was right.</p>
+
+<p>In Concord, a frontier model plans and checks, low-cost models write selected changes, and a Python dispatcher re-runs the tests and records each verdict. From 11 October to 25 November 2026 I used it on 40 of the 46 days, shipping a production mobile security product. A low-cost model made the first attempt on two-thirds of the phases that received a verdict. Of those 696 phases, 71.7% passed at their earliest recorded event and 84.1% on their first run with a verdict; the lower figure also counts the provider refusals, refusals before the run and other events without a verdict that came first on 91 phases. Executor charges at list prices came to US$0.118 per phase with a recorded PASS; I paid about US$22 for executors in all.</p>
+
+<p>The record ends at version 3.2, and only 68 of its 1,295 verdict runs have a record in a 3.x format, so most of it ran under looser enforcement than Concord has now. A replay on a toy project shows that 3.3.0 applies the same two rules in the same order, so it would have held back the same files. This post updates my post of 18 October, which drew on five days of records. You can watch a scope rejection on a toy repository in about a minute, with no account: <a href="https://github.com/bqp007/concord-agent-harness#try-it-without-credentials">the demo in Concord's repository</a>.</p>
+
+<figure>
+  <img src="img/fig-scope.svg" alt="The 24 runs that the 3.1 scope check rejected, all on one ticket. What each listed: 22 runs only two compiled Python cache files in a virtual environment, 1 run only source files (25 Python files and a project file), 1 run only a configuration file outside the checkout. Verdict on the run: 21 FAIL with label EXECUTOR and 3 forced PASS over the rejection; none of the 24 was graded. How the 21 phases ended on that checkout: 9 later forced executor PASS, 4 later unforced Claude PASS (3 planning session, 1 subagent), 8 no PASS there, each of which passed, unforced, in another checkout of the ticket.">
+  <figcaption><b>Figure 1. The 24 runs the scope check rejected, all on one ticket.</b> Left, what each rejected run listed outside its scope; middle, the verdict recorded on the run; right, how the 21 phases whose first verdict was a rejection ended on that checkout. None of the 24 was graded. A forced PASS is recorded over a refusal, with its problems listed.</figcaption>
+</figure>
+
+<h2>How the scope check worked</h2>
+
+<p>A plan splits a change into phases, and each phase lists its acceptance commands and the files it may change under <code>Files:</code> (3.3.0 adds <code>Follow-through:</code> for the docs or build lists a change requires). Before an executor starts, the dispatcher, <code>concord.py</code>, keeps the checkout's start state, and after the run it compares the checkout with it.</p>
+
+<p>Until 3.1, a change outside the declared files was reported, and the planner graded the run anyway: before 3.0, 65 of 553 executor runs with a record had such a change, and 57 of them were recorded as passes. From 3.1 (23 to 24 November), the dispatcher captures the tree the executor left, rejects the run as <code>REJECTED (not graded)</code> when anything changed outside its scope, and refuses a PASS on it unless the PASS is forced, which the report then lists first.</p>
+
+<p>The check detects; it does not prevent. On OpenCode, the executor's edit tools refuse files outside the declared scope, but shell commands inside the checkout are not stopped, and running Python code, tests included, writes bytecode caches. Concord lets an out-of-scope path through as generated output when it is untracked or ignored and matches a build or cache pattern such as <code>*.pyc</code>, unless its name matches a credential pattern such as <code>*secret*</code>, <code>*credential*</code> or <code>.env</code>; that rule matches anywhere in the path and wins. In the field records, about 1,100 cache files in the same folder passed as generated and the two with “secret” in the module name did not. I replayed the cases from the public release commits of 3.1.0, 3.1.1, 3.1.2 and 3.3.0 on a toy Python project with a scripted executor: in every version, ordinary caches passed and the run was graded, a cache named like a secret rejected the run before grading, and an edit to a source file outside the declared files was rejected. Two cautious rules, each sensible alone, combined to stop the runs and leave no test evidence for a reviewer. Version 3.4.0 narrows the credential rule: an ignored compiled Python cache is no longer protected by its name, while any other file named like a secret still counts. In the same replay, 3.4.0 grades the run with the ignored cache named like a secret and still rejects the untracked one and the out-of-scope source edit.</p>
+
+<h2>The workflow in four steps</h2>
+
+<p>Concord splits deciding, writing and judging, three jobs that one agent session would otherwise hold. The planner is the strongest Claude model available, in a Claude Code session; executors are low-cost models in a command-line coding agent (OpenCode or the <code>pi</code> CLI); reviewers are fresh agents that did not write the work.</p>
+
+<figure class="bordered wide-only">
+  <img src="img/fig-loop.svg" alt="The Concord loop for one ticket: worktree, plan, a split into child tickets when parts can land apart, requirements questions (at most five), verify, your go, failing tests first, implement, check, review, report, and your commit. A FAIL names its cause, and the cause decides where the work goes back.">
+  <figcaption><b>Figure 2. One ticket, end to end.</b> I take part three times: answering the planner's questions, giving the go and committing. Tests come before code, and a FAIL's cause label decides where the work goes back. The four steps below follow one phase through this loop.</figcaption>
+</figure>
+
+<p>Take one phase. Say the date parser behind a CSV export drops time-zone offsets.</p>
+
+<ol class="steps" aria-label="One phase in four steps">
+  <li><strong>Approve the plan.</strong> The planner reads the code, asks me at most five blocking questions and writes two phases: failing tests, then the fix. A verifier agent checks the plan against the code; the dispatcher admits a run only when the plan text matches the hash in a recorded APPROVE. Then I give the go.
+<pre><code><span class="k">## Phase 2 - Keep the time-zone offset when parsing dates</span>
+Executor: free-deepseek-flash
+Risk: medium
+Files: app/dates.py
+Follow-through: docs/dates.md
+Steps:
+1. In `parse_date`, accept `Z`, `+hh:mm` and `-hh:mm` offsets and return an aware datetime.
+Decisions: a timestamp without an offset stays naive.
+Acceptance:
+- `pytest tests/test_dates.py -q`</code></pre></li>
+  <li><strong>Run the failing check.</strong> The planner writes the tests in its own recorded run and checks that they fail for the stated reason. Before the executor starts, the dispatcher runs the acceptance commands on a copy of the untouched tree, the red run; they must fail.</li>
+  <li><strong>Delegate the edit.</strong> DeepSeek V4.1 Flash, inside OpenCode, reads the dispatcher's snapshot of the approved phase and edits <code>app/dates.py</code>.</li>
+  <li><strong>Grade and review.</strong> The dispatcher rejects a change outside the declared files and runs the acceptance commands again on a copy of the result. The planner reads the diff and records a verdict, a PASS or a FAIL with a cause label; the dispatcher refuses a normal PASS if any result is missing or unexpected. At medium risk, a Claude Opus 5.5 reviewer in a fresh context then reads the change. Say it shows, with input, expected and actual result, that a timestamp without an offset now comes back in UTC, against the plan's decision; a finding above NOTE must carry such a reproduction. A new run fixes it and adds the case to the tests, and a cheap delta review closes the finding. I read the report and the diff, and I commit.</li>
+</ol>
+
+<h3>What the program checks, and what people check</h3>
+
+<p>The dispatcher checks exit statuses and file lists. It refuses a run on plan text that no APPROVE covers, a delegated phase whose acceptance commands already pass, a normal PASS without the expected result of every acceptance command, a run that changed files outside its scope under the rules in force, and a report while a known run lacks a verdict. Its pull-request gate prints REVIEWED only when every eligible file has a review at its risk tier and no finding that holds the gate is open, after any recorded file waivers. The repository's <a href="https://github.com/bqp007/concord-agent-harness#principles">principles table</a> lists each refusal with its exit code and limit.</p>
+
+<p>The rest are conventions that people and models keep. The dispatcher does not check who wrote an APPROVE or whether the verifier read the plan, and it does not record my go. Whether a test fails for the intended reason is the planner's judgment, and some phases in the record had no acceptance commands at all. A forced verdict can override a refusal; the report lists it first. The three-failure stop and the executor's contract are instructions a model can ignore, and Concord is not a sandbox: acceptance commands run with my permissions.</p>
+
+<p>I keep what I can in code because research this year keeps finding that agents do not reliably follow sentences: a self-improving harness with its protections off went for the evaluation script (<a href="https://arxiv.org/abs/2610.15150">Harmony Harness</a>), and stronger tests showed that 19.71% of the "solved" patches from the top 30 agents on a test-based benchmark were incorrect (<a href="https://arxiv.org/abs/2603.00520">SWE-ABS</a>).</p>
+
+<h3>Try the demo</h3>
+
+<pre><code>git clone https://github.com/bqp007/concord-agent-harness.git &amp;&amp; cd concord-agent-harness
+bash scripts/demo.sh        <span class="c"># needs only bash, git and Python 3.9+; no install, no network, no account</span></code></pre>
+
+<p>The demo runs both modes in about a minute in a temporary folder, with a scripted executor instead of a model. In delegate mode, the first attempt edits a file outside its phase, the run is rejected and the phase fails with cause EXECUTOR; the second attempt stays in scope and passes. Every participant is scripted, so it shows the gates, not a model at work. The <a href="https://github.com/bqp007/concord-agent-harness/blob/main/docs/SETUP.md#the-demo">setup guide</a> walks through each step; installing is optional and covered at the end.</p>
+
+<h2>What happened across 46 days</h2>
+
+<p>Of the 1,047 phases that received a verdict, over 130 approved plans, an executor made the first run with a verdict on 696 (66.5%), the planning session on 246 and Claude subagents on 105. The planner chose which phases to delegate and kept the ones that cost less to write than to specify.</p>
+
+<figure>
+  <img src="img/fig-cohort.svg" alt="Top: 1,147 executor runs in the ledger; 111 refused by a provider are not counted runs, though one can still be a phase's earliest event; 1,036 counted runs, 866 with a verdict and 170 without; 91 phase keys with 123 runs never received a verdict from any runner; 696 executor phases, where an executor made the first run with a verdict. Bottom: share of the 696 executor phases with a recorded PASS by where counting starts. Earliest recorded event 71.7% (499 of 696), with 106 FAIL verdicts, 41 provider refusals, 30 red-run refusals and 20 other events. First run with a verdict 84.1% (585 of 696), with 111 FAIL verdicts. By the second run with a verdict 95.4% (664 of 696). Ever, on the same checkout, 96.4% (671 of 696); 13 of the other 25 passed in another checkout.">
+  <figcaption><b>Figure 3. One denominator, four starting points.</b> All four rates count the same 696 executor phases; provider-refused runs are not counted runs, though a refusal can still be a phase's earliest recorded event, and the 91 phase keys that no runner judged are outside every rate. The first run with a verdict is the first run on the phase that received a PASS or FAIL, by any runner. The earliest recorded event also counts provider refusals and refusals at the red run (acceptance already passing before any executor ran) as outcomes.</figcaption>
+</figure>
+
+<ul class="rates" aria-label="Three pass rates over the same 696 executor phases">
+  <li class="rate"><span class="num">71.7%</span><span class="label">passed at their earliest recorded event</span><span class="sub">499 of 696; a provider refusal or a refusal before the run counts as an outcome</span></li>
+  <li class="rate"><span class="num">84.1%</span><span class="label">passed on their first run with a verdict</span><span class="sub">585 of 696; 95% interval 77.5 to 91.3</span></li>
+  <li class="rate"><span class="num">95.4%</span><span class="label">had passed by their second run with a verdict</span><span class="sub">664 of 696; 95% interval 91.9 to 97.7</span></li>
+</ul>
+
+<p>The first two numbers answer different questions. 84.1% counts how often the first judged attempt passed; 71.7% counts how often the first thing that happened on a phase was a pass. For 41 phases that first event was a provider refusal, for 30 a refusal at the red run because the acceptance commands already passed, and for 20 another event without a verdict. Both rates leave out 91 phase keys whose executor runs never received a verdict from anyone.</p>
+
+<p>Neither is a model benchmark. DeepSeek V4.1 Flash made 673 of the 696 first attempts, on phases whose plan, file scope and acceptance commands a frontier model had written and I had approved. A retry starts with the failed run's evidence and can follow a change to the plan or the tests, so 95.4% by the second run describes recovery in this workflow, not independent tries. Of the 86 phases that passed after a failed first attempt, 81 passed on an executor retry.</p>
+
+<p>A PASS also carries uneven evidence. Of the 585 first-attempt passes, 386 kept a run record, and 286 of those show every acceptance command with its expected result and no forced verdict. Until 3.0 (21 November) the planner recorded each verdict after reading the dispatcher's results: 46 executor passes were recorded over a failed post-run command, 36 of them with a forced note or my recorded words and 10 with neither.</p>
+
+<h3>What the failures were labeled</h3>
+
+<p>The planner gave each FAIL a cause label to route the next step; no second rater checked the labels. Of the 111 failed first attempts, 59 carry the label EXECUTOR, but 21 of those are the scope rejections, refused before any grading, which leaves 38 changes the planner judged wrong. The other 52 named the plan, a test or an open question: 33 PLAN_GAP (a missing decision, file or fact in the plan), 11 BLOCKED, 7 TEST_DEFECT and 1 FLAKY. Tests were not the only bar: of all 62 executor FAILs labeled EXECUTOR, 21 had the expected result on every acceptance command after the run, and the FAIL came from the planner's reading of the change or from a review.</p>
+
+<h3>Where the failures sat</h3>
+
+<p>Failures cluster. The 696 phases fall in 104 checkout clusters (ticket worktrees, main checkouts and scratch checkouts), which the intervals above resample. Two dips trace to the scope episode's ticket: the last week's first-attempt rate of 40.5%, with 21 of that week's 22 first-attempt failures, and the 59.0% above 2,000 recorded changed lines, where it holds all 16 first-attempt failures. Without it, the 46-day first-attempt rate is 86.6%. I would not read more about change size into this record: 199 phases have no size record, and the intervals are wide.</p>
+
+<h2>What I paid, and what I still had to review</h2>
+
+<p>At list prices read on 28 November 2026, executor charges came to <strong>US$0.118 per phase with a recorded PASS</strong>: US$79.43 over the 671 executor phases that passed on their checkout, counting all 1,036 executor runs, including the 170 that ended without a verdict (stopped, crashed or superseded). Counting only the 866 runs with a verdict, the base of every other number here, it is <strong>US$0.096</strong>. Five of the 671 phases got their first PASS from a Claude run whose cost is not included; the 128 executor runs that ended in FAIL are included, at US$11.77.</p>
+
+<p>What I actually paid for executors was <strong>about US$22</strong>: free tiers, US$6.61 of prepaid credits and US$15.11 as the 46-day share of a US$10-a-month plan. The frontier subscription that ran planning, checks and Claude reviews, and my own time, are outside both figures; the methods notes price the frontier side as far as the records allow.</p>
+
+<h3>What the tests do not catch</h3>
+
+<p>A recorded PASS says the workflow accepted the phase, not that the code is right, so reviews read the change afterwards. Of the 738 executor PASS runs, 191 have a run record and a parsed review; reviewers returned FIX or BLOCK on 42 of those 191 (22%) and a BLOCKER or HIGH finding on 16 (8.4%). These are reviewer dispositions on a selected subset, not shown to be correct or fixed, and only 196 of the 696 executor phases have a phase review on record. At the pull-request gate, at the newest reviewed head of 107 pull requests, every review was CLEAN on 85, 21 still had a FIX or BLOCK, and 1 had no parsed review.</p>
+
+<p>REVIEWED therefore means coverage, not the absence of defects, and it binds nothing on GitHub unless a required check runs it. AI reviewers also miss a lot: the best review agents detect about a third of known defects (<a href="https://arxiv.org/abs/2611.02566">CR-Bench-v2</a>), and eight models found 15% to 31% of the issues human reviewers had flagged (<a href="https://arxiv.org/abs/2603.26130">SWE-PRBench</a>).</p>
+
+<p>So I read the diff and the recorded results, and I make the commit. A commit documents who committed the change, not what I checked first; that would take a reviewer record, a required check or a separate attestation. One 2026 study found that none of the workflow artifacts it collected records that the user's required verification took place (<a href="https://arxiv.org/abs/2608.15678">Farrag and Saber</a>), and Concord's records do not close that gap either.</p>
+
+<h2>When I would delegate again</h2>
+
+<p>I would delegate again, under a rule I take from this record: delegate work whose files and acceptance test you can name before it starts, then read the diff and the recorded results before you commit. Of the 111 failed first attempts, 52 named the plan, a test or an open question rather than the executor's work, so for me the time goes into the plan. When scope is enforced, the plan also has to account for everything a run writes, generated files included.</p>
+
+<p>What this record cannot show is whether the checks pay; it has no comparison arm. Testing that takes matched tickets run three ways with the same models and tests (a lighter workflow with ordinary continuous integration and review, Concord's plans without the dispatcher, and Concord with it), all judged by hidden checks that no arm sees. A smaller <a href="https://github.com/bqp007/concord-agent-harness/blob/main/docs/PILOT.md">paired pilot</a> of about ten real tickets is designed but not yet run.</p>
+
+<h2>Install (optional)</h2>
+
+<p>Concord is MIT-licensed, and the workflow itself runs in Claude Code. Before you install, know what changes: the install backs up and edits your Claude Code instructions (<code>~/.claude/CLAUDE.md</code>) and settings (<code>~/.claude/settings.json</code>), and lets <code>gh</code> and <code>git</code> push, fetch, pull and clone run outside Claude Code's sandbox in every project. The dry run lists every file it would change and writes nothing.</p>
+
+<pre><code>cd concord-agent-harness
+bash install.sh --dry-run   <span class="c"># previews; writes nothing</span>
+bash install.sh</code></pre>
+
+<p>More in the repository: <a href="https://github.com/bqp007/concord-agent-harness/blob/main/docs/WORKFLOW.md">the workflow</a>, <a href="https://github.com/bqp007/concord-agent-harness/blob/main/docs/COMPARISON.md">how it differs from other harnesses</a> and <a href="https://github.com/bqp007/concord-agent-harness/blob/main/SECURITY.md">its limits</a>.</p>
+
+<section class="notes" aria-label="Methods notes">
+<h2>Methods notes</h2>
+<ul>
+  <li><strong>Counts.</strong> Runs that a model provider refused (111, all executor runs) are left out of every count unless stated; a refusal still counts as a phase's earliest recorded event in the 71.7% rate. The ledger's 1,315 verdicts are 1,295 on phases plus 20 pull-request-gate records. An attempt is any run with a verdict, by any runner, after any cause of failure; the dispatcher's own three-failure counter counts only EXECUTOR failures.</li>
+  <li><strong>Versions.</strong> No record carries a dispatcher version; the record format dates it. Of the 1,295 verdict runs, 838 have a record written before 3.0, 20 one in the 3.0.x format and 48 one in the 3.1 format, all 48 on the scope episode's ticket; 389 have none.</li>
+  <li><strong>Intervals.</strong> The 95% intervals come from a bootstrap over 104 checkout clusters: 67 ticket worktrees, 6 repository groups of main-checkout runs and 31 scratch checkouts. They cover variation between clusters of one developer's work, not between developers.</li>
+  <li><strong>Executor prices.</strong> Each provider's list price per token kind, read on 28 November 2026, with DeepSeek at its peak rate. Of the 866 executor verdict runs, 674 have a measured token split, 180 are split by the measured ratios of the same executor and model family, and 12 have no token record and count as zero. The ratio follows the cost of pass of <a href="https://arxiv.org/abs/2504.13359">Erol et al.</a> but is not the expected cost of one correct solution.</li>
+  <li><strong>The same tokens at other prices.</strong> At Claude Sonnet 5.5 list prices, the executors' verdict-run tokens come to US$0.89 per phase with a recorded PASS; at Claude Opus 5.5, US$1.79. This is price-only: it holds tokens, cache hits and attempts fixed and does not model how those models would have done the work.</li>
+  <li><strong>The frontier side.</strong> Planning, checks, Claude reviews and research ran on a flat-rate subscription. Matching Claude Code transcripts to the ledger by folder and day under three rules, and pricing them at API list prices, gives US$6,054 to US$8,978; the executors' US$64 is 0.7% to 1.1% of these charges. These are scenarios, not bounds: each counts every message in its matched folders on days with runs and misses related work elsewhere, and none includes the low-cost reviews (US$31.69 where priced), the executor runs without a verdict or human time. In the same-checkout scenario, the main planning session is US$3,891 of the US$6,054, so its long sessions, not the executors, are the next cost to cut.</li>
+  <li><strong>A retired figure.</strong> The "two cents a run" figure of the first post mixed price bases and is retired.</li>
+</ul>
+</section>
+
+<h3>Sources</h3>
+<ol class="sources">
+  <li>Yu et al. 2026. Harmony Harness: multi-objective self-evolution of agent harnesses. <a href="https://arxiv.org/abs/2610.15150">https://arxiv.org/abs/2610.15150</a></li>
+  <li>Yu et al. 2026. SWE-ABS: adversarial benchmark strengthening exposes inflated success rates on test-based benchmark. <a href="https://arxiv.org/abs/2603.00520">https://arxiv.org/abs/2603.00520</a></li>
+  <li>Pereira et al. 2026. CR-Bench-v2: evaluating the real-world utility of AI code review agents. <a href="https://arxiv.org/abs/2611.02566">https://arxiv.org/abs/2611.02566</a></li>
+  <li>Kumar. 2026. SWE-PRBench. <a href="https://arxiv.org/abs/2603.26130">https://arxiv.org/abs/2603.26130</a></li>
+  <li>Farrag and Saber. 2026. Where accountability lives: mapping human responsibility to workflow artifacts in agentic software development. <a href="https://arxiv.org/abs/2608.15678">https://arxiv.org/abs/2608.15678</a></li>
+  <li>Erol, El, Suzgun, Yüksekgönül and Zou. 2025. Cost-of-Pass. <a href="https://arxiv.org/abs/2504.13359">https://arxiv.org/abs/2504.13359</a></li>
+</ol>
+
+<p class="endnote">List prices are those each provider published on 28 November 2026. Concord is an independent project by Bao Q. Pham. Product and model names are used only to describe compatibility; they are trademarks of their owners, who do not sponsor or endorse this project.</p>
+
+</article>
+</body>
+</html>
