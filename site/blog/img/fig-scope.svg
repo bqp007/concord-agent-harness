@@ -1,8 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="6.5in" height="3.2639in" viewBox="0 0 936 470.0" font-family="Helvetica, Arial, sans-serif" role="img" aria-label="The 24 runs that the 3.1 scope check rejected: what each listed, the verdict recorded on the run, and how the phases recorded as FAIL ended on that checkout.">
+<svg xmlns="http://www.w3.org/2000/svg" width="6.5in" height="3.2639in" viewBox="0 0 936 470.0" font-family="Helvetica, Arial, sans-serif" role="img" aria-label="The 24 runs that the 3.1 scope check rejected: what each listed, the verdict recorded on the run, and the first PASS on that checkout of each phase recorded as FAIL.">
 <rect x="0" y="0" width="936" height="470.0" fill="#FFFFFF"/>
 <text x="264.00" y="26.00" font-size="18" text-anchor="end" fill="#111827" font-weight="bold">What<tspan dx="5.00">the</tspan><tspan dx="5.00">rejected</tspan><tspan dx="5.00">run</tspan><tspan dx="5.00">listed</tspan></text>
 <text x="447.00" y="26.00" font-size="18" text-anchor="middle" fill="#111827" font-weight="bold">Verdict<tspan dx="5.00">on</tspan><tspan dx="5.00">the</tspan><tspan dx="5.00">run</tspan></text>
-<text x="630.00" y="26.00" font-size="18" fill="#111827" font-weight="bold">How<tspan dx="5.00">the</tspan><tspan dx="5.00">21</tspan><tspan dx="5.00">phases</tspan><tspan dx="5.00">ended</tspan><tspan dx="5.00">there</tspan></text>
+<text x="630.00" y="26.00" font-size="18" fill="#111827" font-weight="bold">First<tspan dx="5.00">PASS</tspan><tspan dx="5.00">on</tspan><tspan dx="5.00">the</tspan><tspan dx="5.00">original</tspan><tspan dx="5.00">checkout</tspan></text>
 <path d="M264.00,96.00C352.00,96.00 352.00,96.00 440.00,96.00V316.50C352.00,316.50 352.00,316.50 264.00,316.50Z" fill="#1F4E79" fill-opacity="0.55"/>
 <path d="M264.00,316.50C352.00,316.50 352.00,360.50 440.00,360.50V371.00C352.00,371.00 352.00,327.00 264.00,327.00Z" fill="#6B7280" fill-opacity="0.55"/>
 <path d="M264.00,371.00C352.00,371.00 352.00,371.00 440.00,371.00V381.50C352.00,381.50 352.00,381.50 264.00,381.50Z" fill="#6B7280" fill-opacity="0.55"/>
@@ -35,6 +35,6 @@
 <text x="654.00" y="230.50" font-size="18" fill="#111827" font-weight="bold">4<tspan dx="5.00">later</tspan><tspan dx="5.00">unforced</tspan><tspan dx="5.00">Claude</tspan><tspan dx="5.00">PASS</tspan></text>
 <text x="654.00" y="250.50" font-size="16" fill="#374151">(3<tspan dx="4.45">planning</tspan><tspan dx="4.45">session,</tspan><tspan dx="4.45">1</tspan><tspan dx="4.45">subagent)</tspan></text>
 <text x="654.00" y="315.50" font-size="18" fill="#111827" font-weight="bold">8<tspan dx="5.00">no</tspan><tspan dx="5.00">PASS</tspan><tspan dx="5.00">there</tspan></text>
-<text x="654.00" y="335.50" font-size="16" fill="#374151">each<tspan dx="4.45">passed,</tspan><tspan dx="4.45">unforced,</tspan><tspan dx="4.45">in</tspan></text>
-<text x="654.00" y="354.50" font-size="16" fill="#374151">another<tspan dx="4.45">checkout</tspan><tspan dx="4.45">of</tspan><tspan dx="4.45">the</tspan><tspan dx="4.45">ticket</tspan></text>
+<text x="654.00" y="335.50" font-size="16" fill="#374151">each<tspan dx="4.45">later</tspan><tspan dx="4.45">passed,</tspan><tspan dx="4.45">unforced,</tspan></text>
+<text x="654.00" y="354.50" font-size="16" fill="#374151">in<tspan dx="4.45">another</tspan><tspan dx="4.45">checkout</tspan><tspan dx="4.45">of</tspan><tspan dx="4.45">the</tspan><tspan dx="4.45">ticket</tspan></text>
 </svg>
