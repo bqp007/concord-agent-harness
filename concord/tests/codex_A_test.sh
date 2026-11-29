@@ -118,8 +118,9 @@ newrepo prot 'grep -q 2 a.py'; printf '__pycache__/\n.venv/\n' >> "$R/.gitignore
 begin; echo 'x = 2' > "$R/a.py"; mkdir -p "$R/.venv/lib/vault/__pycache__"
 printf 'c' > "$R/.venv/lib/vault/__pycache__/secret_box.cpython-39.pyc"; end
 ! grep -q "REJECTED" "$T/e.txt" && grep "^generated" "$T/e.txt" | grep -qF "secret_box.cpython-39.pyc" \
+  && [ "$(meta acceptance_after_rc)" = "[0]" ] \
   && ok "an ignored .pyc whose module name contains 'secret' is generated output; the run is graded" \
-  || { bad "ignored secret-named .pyc"; grep -E "REJECTED|^generated|OUT OF SCOPE" "$T/e.txt"; }
+  || { bad "ignored secret-named .pyc: after=$(meta acceptance_after_rc)"; grep -E "REJECTED|^generated|OUT OF SCOPE" "$T/e.txt"; }
 newrepo prot2 'grep -q 2 a.py'; printf '.venv/\n' >> "$R/.gitignore"; git -C "$R" commit -qam ignore
 begin; echo 'x = 2' > "$R/a.py"; mkdir -p "$R/.venv/lib"; printf 'k' > "$R/.venv/lib/secret_token.log"; end
 rejected "secret_token.log" && ok "an ignored file named like a secret that is not bytecode still rejects the run" \
