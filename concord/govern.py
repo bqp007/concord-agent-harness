@@ -51,8 +51,15 @@ GIT_TIMEOUT = 30
 # ---------- shared helpers ----------
 
 def num(value) -> Optional[float]:
-    """A JSON number as a float; None for anything else (booleans included)."""
-    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+    """A finite JSON number as a float; None for anything else (booleans, NaN, the infinities and an integer too large
+    for a float included), so that one hand-edited record cannot stop the view."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if number == number and number not in (float("inf"), float("-inf")) else None
 
 
 def sha16(text: str) -> str:
@@ -64,12 +71,18 @@ def fmt_time(epoch: Optional[float]) -> str:
     """A time for display, in UTC so that an export does not depend on the machine's zone."""
     if epoch is None:
         return "unknown"
-    return datetime.fromtimestamp(epoch, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    try:
+        return datetime.fromtimestamp(epoch, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    except (OverflowError, OSError, ValueError):
+        return "unknown (a time out of range)"
 
 
 def iso(epoch: float) -> str:
-    """A time for a data attribute: ISO-8601 in UTC, to the second."""
-    return datetime.fromtimestamp(epoch, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    """A time for a data attribute: ISO-8601 in UTC, to the second ("" for a time out of range)."""
+    try:
+        return datetime.fromtimestamp(epoch, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (OverflowError, OSError, ValueError):
+        return ""
 
 
 def first_line(text: str) -> str:
@@ -389,13 +402,14 @@ def placed_at(at: Optional[float], cutoff: float, horizon: float) -> Optional[bo
 
 
 def exists_at(times, cutoff: float, horizon: float) -> Optional[bool]:
-    """Whether a record that several timestamps place (a ticket: its revisions, drift checks, closure and runs)
-    existed at the cutoff: True when its earliest time is at or before it, False when every time is later; with no
-    time at all, as placed_at(None, ...)."""
+    """Whether a task that several timestamps place (its revisions, drift checks, closure and runs) existed at the
+    cutoff: True when its earliest time is at or before it; with no time at all, as placed_at(None, ...); else
+    unknown (None), never False. A later earliest time proves no absence: Concord records no time when it makes a
+    ticket entry (--estimate makes one with none), and a migrated entry adopts older times."""
     known = [t for t in times if t is not None]
     if not known:
         return placed_at(None, cutoff, horizon)
-    return min(known) <= min(cutoff, horizon)
+    return True if min(known) <= min(cutoff, horizon) else None
 
 
 @dataclass
@@ -585,6 +599,9 @@ def run_state(f: RunAtCutoff, probes=None) -> Tuple[str, str, str]:
     if f.report is None or f.meta_file is None:
         return "unknown", "unknown at the cutoff", "whether the run had closed by the cutoff is unknown"
     missing = []
+    if f.not_run and f.report is True:      # rule 1 needs the marker; versions before 3.3.0 refused without one
+        missing.append("report.md is a NOT RUN refusal without an aborted marker (Concord 3.3.0 writes one; earlier "
+                       "versions did not)")
     if f.report is not True:
         missing.append("report.md is missing")
     if f.meta_file is not True:
@@ -704,6 +721,9 @@ def run_view(run: RunFolder, f: RunAtCutoff) -> RunView:
     else:
         executor = "unknown: the start state names no executor"
     add("executor", "Executor", executor, ("state.json",), "name")
+    repo = state.get("repo")
+    add("location", "Location", repo if isinstance(repo, str) and repo else
+        "unknown: the start state names no checkout", ("state.json",), "repo")
     rev, rev_hash = state.get("revision"), state.get("revision_hash")
     if isinstance(rev_hash, str) and rev_hash:
         revision = ("revision %s (%s)" % (int(num(rev)), rev_hash)) if num(rev) is not None else rev_hash
@@ -789,7 +809,7 @@ class TaskView:
     plan: str
     checkout: str
     title: str                # the plan's title, else the plan path
-    state: str                # "open" or "closed"
+    state: str                # "open", "closed", or "unknown" when no record places the task at the cutoff
     facts: List[Fact] = field(default_factory=list)
     mandate_source: str = ""  # absolute path of the plan text the phases come from, "" when none is known
     phases: List[PhaseView] = field(default_factory=list)
@@ -798,7 +818,7 @@ class TaskView:
     runs: List[RunView] = field(default_factory=list)   # its runs started by the cutoff, oldest first
     items: List[Item] = field(default_factory=list)
     gaps: List[str] = field(default_factory=list)       # what its records cannot show, plain text
-    latest: Optional[float] = None                      # its newest time at or before the cutoff (for the order)
+    latest: Optional[float] = None                      # its last observation at or before the cutoff (step 4)
 
 
 @dataclass
@@ -940,15 +960,18 @@ def project(records: Records, asked: float, now: float) -> Projection:
        run_view(run, f) is its RunView.
     4. A task exists at the cutoff when exists_at(times, cutoff, horizon) is True, where times are num() of its
        revisions' "at", of the entry's "last" and "closed", of its closure times (step 5), and the "started" of each
-       of its runs (RunFolder state, kept or not). A task that does not exist is left out with its runs. latest is the
-       newest of those times at or before the cutoff (None when none is).
+       of its runs (RunFolder state, kept or not). A task whose existence is unknown (None) is listed with the state
+       "unknown" and a gap saying why; only False would leave it out, and exists_at never proves absence. latest (the
+       last observation on the inbox) is the newest of those times, of its runs' verdict_at (verdict in force) and of
+       their abort markers' times (marker placed), at or before the cutoff (None when none is).
     5. Closure: the values of entry["closed"], drift["reports"][checkout + "::" + plan] (for a ticket also with
        os.path.realpath(checkout) when live), and drift["reports"][plan] (3.0.3 closed a plan in every checkout). The
        task is "closed" when placed_at(num(value), cutoff, horizon) is True for any present value, else "open". A test
        report file in records.reports whose name ends with "-" + task_id[:8] + ".md" is the fact "test_report" (its
        file name, source that file) once placed_at(num(entry["closed"])) is True: --report writes it with the closure.
-    6. Mandate: the newest revision whose placed_at(num(at)) is True and whose plan read exists in records.plan_reads
-       gives the plan text (fact "revision": "revision N (HASH), approved at TIME", source the plan read). Else, when
+    6. Mandate: the newest revision whose placed_at(num(at)) is True gives the plan text when its plan read exists in
+       records.plan_reads (fact "revision": "revision N (HASH), approved at TIME", source the plan read); an older
+       revision's text never stands in, and a missing plan read is named among the task's gaps. Else, when
        placed_at(None) is True: the snapshot's plan file for the task (records.snapshot_plans[task_id]) or, when live,
        os.path.join(checkout, plan) if that file exists (fact "mandate": "the plan file, read at the horizon", source
        the file). Read it as UTF-8 text (errors="replace"); mandate_source is its path. title = plan_title(text) or
@@ -996,9 +1019,14 @@ def project(records: Records, asked: float, now: float) -> Projection:
     drafts = {}
 
     def make(task_id, key, kind, plan, checkout, entry=None, legacy=False, gaps=()):
+        gaps = list(gaps)
+        if kind == "3.0.x":             # Q1: the page says when a task is grouped under the 3.0.x key
+            gaps.append("Grouped under the Concord 3.0.x key %s: its records name no ticket, and no checkout id can be "
+                        "read for %s (the checkout is gone, its concord-id is missing, or this is a records copy)."
+                        % (key, checkout or "its checkout"))
         drafts[task_id] = {"id": task_id, "key": key, "kind": kind, "plan": plan, "checkout": checkout,
                            "entry": entry if entry is not None else {}, "from_drift": entry is not None,
-                           "legacy": legacy, "gaps": list(gaps), "runs": [],
+                           "legacy": legacy, "gaps": gaps, "runs": [],
                            "title": "Runs whose start state names no ticket" if kind == "unmatched" else plan}
 
     # 2. Tickets
@@ -1078,9 +1106,20 @@ def project(records: Records, asked: float, now: float) -> Projection:
         revisions = [r for r in revisions if isinstance(r, dict)]
         times = [num(r.get("at")) for r in revisions] + [num(entry.get("last")), num(entry.get("closed"))]
         times += closure_times + [f.started for _, f in d["runs"]]
-        if exists_at(times, cutoff, horizon) is not True:
+        existence = exists_at(times, cutoff, horizon)
+        if existence is False:
             continue
-        latest = max((t for t in times if t is not None and placed_at(t, cutoff, horizon) is True), default=None)
+        if existence is None:
+            d["gaps"].append("No record places this task at or before the cutoff, and Concord records no time when it "
+                             "makes a ticket entry (an --estimate entry carries none), so whether the task existed "
+                             "then is unknown.")
+        observed = list(times)          # the last observation: also the verdicts and abort markers placed by then
+        for run, f in d["runs"]:
+            if f.verdict is True and isinstance(run.meta, dict):
+                observed.append(num(run.meta.get("verdict_at")))
+            if f.aborted is True:
+                observed.append(run.aborted_at)
+        latest = max((t for t in observed if t is not None and placed_at(t, cutoff, horizon) is True), default=None)
 
         # runs shown at the cutoff
         shown = []
@@ -1099,19 +1138,24 @@ def project(records: Records, asked: float, now: float) -> Projection:
 
         # 6. Mandate
         text, mandate_source, mandate = None, "", None
-        order = sorted(enumerate(revisions), reverse=True,
-                       key=lambda p: (num(p[1].get("n")) if num(p[1].get("n")) is not None else float("-inf"), p[0]))
-        for _, rev in order:
-            digest, at = rev.get("hash"), num(rev.get("at"))
-            if placed_at(at, cutoff, horizon) is True and isinstance(digest, str) and digest in records.plan_reads:
-                got = _read_text(records.plan_reads[digest])
-                if got is not None:
-                    n = num(rev.get("n"))
-                    text, mandate_source = got, records.plan_reads[digest]
-                    mandate = Fact("revision", "Plan revision", "revision %s (%s), approved at %s"
-                                   % (_whole(n) if n is not None else "unknown", digest, fmt_time(at)),
-                                   mandate_source, "revisions")
-                    break
+        in_force = sorted(((i, r) for i, r in enumerate(revisions)
+                           if placed_at(num(r.get("at")), cutoff, horizon) is True), reverse=True,
+                          key=lambda p: (num(p[1].get("n")) if num(p[1].get("n")) is not None else float("-inf"),
+                                         p[0]))
+        if in_force:                    # the newest revision placed before the cutoff; no other revision stands in
+            rev = in_force[0][1]
+            digest, at, n = rev.get("hash"), num(rev.get("at")), num(rev.get("n"))
+            named = "revision %s (%s), approved at %s" % (_whole(n) if n is not None else "unknown",
+                                                          digest if isinstance(digest, str) else "no hash",
+                                                          fmt_time(at))
+            path = records.plan_reads.get(digest, "") if isinstance(digest, str) else ""
+            got = _read_text(path) if path else None
+            if got is not None:
+                text, mandate_source = got, path
+                mandate = Fact("revision", "Plan revision", named, mandate_source, "revisions")
+            else:
+                d["gaps"].append("The newest plan revision in force at the cutoff, %s, has no plan read, so its text "
+                                 "is not on record." % named)
         if text is None and placed_at(None, cutoff, horizon) is True:
             path = records.snapshot_plans.get(task_id, "")
             if not path and live and checkout and plan:
@@ -1174,6 +1218,9 @@ def project(records: Records, asked: float, now: float) -> Projection:
             known = [t for t in placed_closures if t is not None]
             add("state", "State", "closed at %s" % fmt_time(min(known)) if known
                 else "closed (the closure time is not recorded)", _file(records.drift_path) or entry_src, "closed")
+        elif existence is None:
+            add("state", "State", "unknown at the cutoff: no record places the task at or before it", entry_src,
+                "closed")
         else:
             unplaced = any(placed_at(t, cutoff, horizon) is None for t in closure_times)
             add("state", "State", "open", entry_src, "closed",
@@ -1211,7 +1258,8 @@ def project(records: Records, asked: float, now: float) -> Projection:
             facts.append(mandate)
 
         built.append(TaskView(task_id=task_id, key=d["key"], key_kind=d["kind"], plan=plan, checkout=checkout,
-                              title=title, state="closed" if placed_closures else "open", facts=facts,
+                              title=title, facts=facts,
+                              state="closed" if placed_closures else "unknown" if existence is None else "open",
                               mandate_source=mandate_source, phases=phases, split=split, split_children=children,
                               runs=views, items=items, gaps=d["gaps"], latest=latest))
     built.sort(key=lambda t: (t.state == "closed", t.latest is None, -(t.latest or 0.0), t.task_id))
@@ -1358,7 +1406,7 @@ li.task { margin: 0 0 1rem; padding: .75rem 1rem; border: 1px solid var(--line);
 li.task[data-state="closed"] { background: var(--surface); }
 li.item { margin: .4rem 0 0; padding: .35rem .6rem; border-left: 4px solid var(--red); background: var(--red-soft);
   border-radius: 4px; }
-.key, .state, .muted { color: var(--muted); font-size: .9rem; }
+.key, .state, .last, .muted { color: var(--muted); font-size: .9rem; }
 article.item { margin: 1rem 0; padding: .75rem 1rem; border: 1px solid var(--line); border-left: 4px solid var(--red);
   border-radius: 10px; }
 article.item[data-open="no"] { border-left-color: var(--green); }
@@ -1419,9 +1467,12 @@ def _inbox_page(proj: Projection) -> str:
         mine = [h("li", {"class": "item", "data-item": i.item_id, "data-kind": i.kind},
                   h("a", {"href": href + "#" + anchor_id("item-", i.item_id)}, i.title))
                 for i in t.items if i.open]
+        last = ("last observation " + fmt_time(t.latest) if t.latest is not None
+                else "no observation placed at or before the cutoff")
         tasks.append(h("li", {"class": "task", "data-task": t.task_id, "data-key": t.key, "data-state": t.state},
                        h("a", {"href": href}, t.title or t.task_id), " ", h("span", {"class": "key"}, t.key), " ",
-                       h("span", {"class": "state"}, t.state),
+                       h("span", {"class": "state"}, t.state), " ",
+                       h("span", {"class": "last", "data-last": iso(t.latest) if t.latest is not None else ""}, last),
                        h("ul", {"class": "items"}, *mine) if mine else None))
     reviews = [h("li", {"class": "pr-review", "data-run": rv.run_id, "data-state": rv.slug},
                  rv.run_id, " ", h("span", {"class": "state"}, rv.label), " ",
@@ -1516,11 +1567,11 @@ def render(proj: Projection) -> Dict[str, str]:
     view (beyond what cutoff_banner shows). Pages:
 
     - "index.html" (depth 0), the inbox: an h1; a ul of <li class="task" data-task=ID data-key=KEY data-state=open|
-      closed> per task, each with a link to "tasks/ID/index.html" (its title), its key, and a ul of
-      <li class="item" data-item=ITEM data-kind=KIND> per OPEN item with a link to
-      "tasks/ID/index.html#" + anchor_id("item-", ITEM); a section with a <li class="pr-review" data-run=RUN> per PR
-      review (its run id, its state label and a src_link to its folder's state.json or first file); a section with a
-      <li class="gap" data-gap=SLUG> per gap.
+      closed|unknown> per task, each with a link to "tasks/ID/index.html" (its title), its key, its state, its last
+      observation (<span class="last" data-last=ISO>), and a ul of <li class="item" data-item=ITEM data-kind=KIND> per
+      OPEN item with a link to "tasks/ID/index.html#" + anchor_id("item-", ITEM); a section with a
+      <li class="pr-review" data-run=RUN data-state=SLUG> per PR review (its run id, its label and a src_link to its
+      folder's meta.json or first file); a section with a <li class="gap" data-gap=SLUG> per gap.
     - "tasks/ID/index.html" (depth 2), the task: a link back to "../../index.html"; the title; its facts; its gaps;
       each item (open or resolved) as <article class="item" id=anchor_id("item-", ITEM) data-open=yes|no> with its
       title, facts and, when resolved, a link to the resolving run; <section class="split" data-split=table|none|
@@ -1624,6 +1675,35 @@ def write_export(out: str, files: Dict[str, str]) -> None:
         fh.write("# govern.py view: the files this export holds\n" + "".join(rel + "\n" for rel in written))
 
 
+def _guarded_by(path: str, folders: List[str]) -> Optional[str]:
+    """The first of `folders` that `path` is or lies inside, else None: by realpath prefix, and by file identity
+    (st_dev, st_ino) for every existing ancestor of `path`, since a case-insensitive file system (the macOS default)
+    spells one folder in several ways."""
+    real = os.path.realpath(path)
+    for folder in folders:
+        if (real + os.sep).startswith(os.path.realpath(folder).rstrip(os.sep) + os.sep):
+            return folder
+    ids = {}
+    for folder in folders:
+        try:
+            st = os.stat(folder)
+        except OSError:
+            continue
+        ids.setdefault((st.st_dev, st.st_ino), folder)
+    cur = real
+    while True:
+        try:
+            st = os.stat(cur)
+        except OSError:
+            st = None
+        if st is not None and (st.st_dev, st.st_ino) in ids:
+            return ids[(st.st_dev, st.st_ino)]
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return None
+        cur = parent
+
+
 def main(argv=None) -> int:
     """`view [--repo DIR] [--records DIR] [--at TIME] --out DIR` (argparse; no subcommand, an unknown option or a
     missing --out exits 2 with the usage). --repo (default ".") and --records cannot both be given. Order, writing
@@ -1669,11 +1749,9 @@ def main(argv=None) -> int:
         except ValueError as err:
             return fail(str(err))
         guarded = [root, common]
-    real_out = os.path.realpath(args.out)
-    for folder in guarded:
-        real = os.path.realpath(folder)
-        if (real_out + os.sep).startswith(real.rstrip(os.sep) + os.sep):
-            return fail("--out %s is inside the records or the Git metadata (%s)" % (args.out, folder))
+    hit = _guarded_by(args.out, guarded)
+    if hit is not None:
+        return fail("--out %s is inside the records or the Git metadata (%s)" % (args.out, hit))
     if os.path.lexists(args.out):
         if not os.path.isdir(args.out):
             return fail("--out %s exists and is not a directory" % args.out)

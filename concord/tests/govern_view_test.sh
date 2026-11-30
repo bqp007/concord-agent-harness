@@ -185,6 +185,8 @@ run(rec, s["run_id"], s, meta33(s, 60, "FAIL", "EXECUTOR", T0 + 1100, 0.002, 800
     prompt="phase 1 task\n")
 s = b("B_p1pass", "20261026-092000-freedeepseekflash-p1", 1, T0 + 1200)
 run(rec, s["run_id"], s, meta33(s, 60, "PASS", None, T0 + 1300, 0.002, 800), "PASS report\n")
+s = b("B_p2early", "20261026-092230-freedeepseekflash-p2", 2, T0 + 1350)     # a PASS before the FAIL resolves nothing
+run(rec, s["run_id"], s, meta33(s, 30, "PASS", None, T0 + 1390, 0.001, 300), "PASS report\n")
 s = b("B_p2fail", "20261026-092320-freedeepseekflash-p2", 2, T0 + 1400)
 run(rec, s["run_id"], s, meta33(s, 60, "FAIL", "PLAN_GAP", T0 + 1500, 0.002, 800, note="needs " + INJ),
     "FAIL report " + INJ + "\n", log="executor output " + IMG + "\n")
@@ -215,6 +217,13 @@ s = c("C_open", "20261026-100110-freedeepseekflash-p1", 1, T0 + 2070)
 run(rec, s["run_id"], s)
 s = c("C_awaiting", "20261026-100120-planner-p2", 2, T0 + 2080, mode="session")
 run(rec, s["run_id"], s, meta33(s, 30), "session run report\n")
+s = c("C_oldnotrun", "20261026-100140-freedeepseekflash-p1", 1, T0 + 2100)    # versions before 3.3.0: no marker
+run(rec, s["run_id"], s, report="NOT RUN %s: every acceptance command already passes BEFORE the change, so the "
+    "executor would be graded by tests that do not test this phase.\n" % s["run_id"])
+s = c("C_nan", "20261026-100150-freedeepseekflash-p1", 1, T0 + 2110)          # a hand-edited closing record
+m = meta33(s, 30)
+m.update(executor_tokens=float("nan"), executor_cost=float("inf"))
+run(rec, s["run_id"], s, m, "run report\n")
 runs["C_registering"] = "20261026-100130-freedeepseekflash-p2"
 run(rec, runs["C_registering"], {"run_id": runs["C_registering"], "repo": repo, "plan": "PLAN_C.md", "phase": 2,
                                  "started": T0 + 2090, "registering": True}, aborted=T0 + 2091)
@@ -288,6 +297,7 @@ for k in sys.argv[2:]:
 print(d)' "$FX/ids.json" "$@"; }
 T0=$(j T0); T1=$(j T1)
 at(){ "$PY" -I -B -c 'import sys; print(repr(float(sys.argv[1]) + float(sys.argv[2])))' "$1" "$2"; }
+isoat(){ "$PY" -I -B -c 'import sys, datetime as d; print(d.datetime.fromtimestamp(float(sys.argv[1]) + float(sys.argv[2]), d.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))' "$1" "$2"; }
 view(){ "$PY" -B "$T/concord/govern.py" view "$@"; }
 
 # HTML queries over the rendered pages (the render contract):
@@ -374,6 +384,10 @@ elif cmd == "attrs":                       # PAGE TAG CLASS ATTR -> the values i
 elif cmd == "prattr":                      # PAGE RUN ATTR|text -> the attribute (or text) of that PR review entry
     found = [e for e in sel(load(args[0]), "li", "pr-review") if e.attrs.get("data-run") == args[1]] if os.path.exists(args[0]) else []
     print(("-" if not found else " ".join(found[0].text().split()) if args[2] == "text" else found[0].attrs.get(args[2], "")))
+elif cmd == "tasklast":                    # PAGE TASK -> data-last of that inbox entry's last observation
+    found = [e for e in sel(load(args[0]), "li", "task") if e.attrs.get("data-task") == args[1]] if os.path.exists(args[0]) else []
+    last = sel(found[0], "span", "last") if found else []
+    print(last[0].attrs.get("data-last", "") if last else "-")
 elif cmd == "taskattr":                    # PAGE KEY ATTR -> the attribute of the inbox entry whose data-key is KEY
     found = [e for e in sel(load(args[0]), "li", "task") if e.attrs.get("data-key") == args[1]] if os.path.exists(args[0]) else []
     print(found[0].attrs.get(args[2], "") if found else "-")
@@ -476,6 +490,13 @@ if sel A; then echo "A: command line and the --out guard"
   t "A ... and nothing is created there" test ! -e "$REC/view"
   t "A --out inside the Git metadata: exit 2 naming --out" rc2 --out view --repo "$R" --out "$R/.git/view"
   t "A ... and nothing is created there" test ! -e "$R/.git/view"
+  if [ -d "$R/.GIT" ]; then   # a case-insensitive file system (the macOS default) also spells .git as .GIT
+    t "A --out inside the Git metadata spelled in another case: exit 2 naming --out" rc2 --out view --repo "$R" --out "$R/.GIT/view"
+    t "A ... and nothing is created there" test ! -e "$R/.git/view"
+  fi
+  cp -R "$FX/snap-nosplit" "$T/a-snap"
+  t "A --out inside a records snapshot: exit 2 naming --out" rc2 --out view --records "$T/a-snap" --out "$T/a-snap/view"
+  t "A ... and nothing is created there" test ! -e "$T/a-snap/view"
   mkdir -p "$T/a-nogit"; t "A --repo outside a git repository: exit 2 naming --repo" rc2 --repo view --repo "$T/a-nogit" --out "$T/a-nogit-out"
 fi
 
@@ -517,6 +538,8 @@ if sel D; then echo "D: run states, rules 1 to 3 with A1's differences"
   st(){ q runattr "$P" "$(j runs "$1")" data-state; }
   t "D a NOT RUN report with an aborted marker: not launched" eq "$(st C_notrun)" not-launched
   t "D ... with its reason" has "$(q fact "$P" "$(j runs C_notrun)" state)" "already pass BEFORE the change"
+  t "D a NOT RUN report without a marker (before 3.3.0): close incomplete, since rule 1 needs the marker" eq "$(st C_oldnotrun)" close-incomplete
+  t "D ... and its state names the markerless refusal" has "$(q fact "$P" "$(j runs C_oldnotrun)" state)" "NOT RUN refusal without an aborted marker"
   t "D a closed run whose output.log says it did not start: not launched" eq "$(st C_lowdisk)" not-launched
   t "D ... with the RESOURCE LIMIT line as its reason" has "$(q fact "$P" "$(j runs C_lowdisk)" state)" "the run did not start"
   t "D a watchdog stop (also exit 125) is a closed run, not a refusal" eq "$(st C_watchdog)" closed-awaiting-verdict
@@ -539,6 +562,7 @@ if sel E; then echo "E: unknown lineage"
     t "E $k: session unknown" starts "$(q fact "$P" "$(j runs $k)" session)" unknown
     t "E $k: parent unknown" starts "$(q fact "$P" "$(j runs $k)" parent)" unknown
   done
+  t "E a run shows its location, the checkout it ran in" eq "$(q fact "$P" "$(j runs B_p1fail)" location)" "$R"
   t "E the task page links no session other than the unknown one" eq "$(q hrefs "$O/tasks/$TB/index.html" | grep 'sessions/' | grep -vc '^sessions/unknown/')" 0
 fi
 
@@ -555,6 +579,11 @@ if sel F; then echo "F: 3.0.x and 3.3.0 record shapes"
   t "F a 3.0.x start state joins the ticket its checkout id and plan make" eq "$(q runattr "$(sp "$O" "$TF")" "$(j runs F_p1)" data-state)" closed-pass
   view --records "$FX/snap-cut" --out "$T/f-snap" > /dev/null 2>&1
   t "F in a snapshot (no live checkout read) the same run is listed under its 3.0.x key" test "$(q taskattr "$T/f-snap/index.html" "$R::PLAN_F.md" data-task)" != -
+  q30="Grouped under the Concord 3.0.x key"
+  t "F a task grouped under its 3.0.x key says so on its page" grep -qF "$q30" "$O/tasks/$TD/index.html"
+  t "F ... in a snapshot too" grep -qF "$q30" "$T/f-snap/tasks/$(q taskattr "$T/f-snap/index.html" "$R::PLAN_F.md" data-task)/index.html"
+  t "F ... and a 3.0.x run that joined its ticket does not" eq "$(grep -cF "$q30" "$O/tasks/$TF/index.html")" 0
+  t "F a closing record with NaN or Infinity usage (hand-edited) shows it as unknown" eq "$(q fact "$(sp "$O" "$TC")" "$(j runs C_nan)" executor_tokens | cut -c1-7)/$(q fact "$(sp "$O" "$TC")" "$(j runs C_nan)" executor_cost | cut -c1-7)" "unknown/unknown"
 fi
 
 if sel G; then echo "G: split evidence"
@@ -567,6 +596,8 @@ if sel G; then echo "G: split evidence"
   t "G the parent's split evidence is named as missing" eq "$(q attrs "$T/g-nosplit/tasks/$TP/index.html" section split data-split)" missing
   t "G no split child is invented anywhere" eq "$(cat "$T"/g-nosplit/index.html "$T"/g-nosplit/tasks/*/index.html | grep -c 'split-child')" 0
   t "G the parent page links to no child task" eq "$(q hrefs "$T/g-nosplit/tasks/$TP/index.html" | grep -cE "$TPA|$TPB")" 0
+  view --records "$FX/snap-split" --at "$(at "$T0" 8000)" --out "$T/g-early" > /dev/null 2>&1
+  t "G before any record of the parent (made by --estimate, no time), it is listed with its existence unknown" eq "$(q attrs "$T/g-early/index.html" li task data-task | tr ' ' '\n' | grep -c "^$TP\$")/$(q taskattr "$T/g-early/index.html" "$(j keys P)" data-state)" 1/unknown
 fi
 
 if sel H; then echo "H: cutoff, provable from a snapshot"
@@ -579,6 +610,21 @@ if sel H; then echo "H: cutoff, provable from a snapshot"
   t "H without --at, a snapshot's cutoff moves back to its capture time and says so" eq "$(q attrs "$T/h2/index.html" p cutoff data-moved)" yes
   hz=$(q attrs "$T/h2/index.html" p cutoff data-horizon)
   t "H ... the cutoff is the capture time" eq "$(q attrs "$T/h2/index.html" p cutoff data-cutoff)/$hz" "$hz/$(q attrs "$T/h/index.html" p cutoff data-cutoff)$([ "$hz" = - ] && echo /none)"
+  # A newer revision of ticket A, approved before the capture, whose plan read the copy does not hold.
+  cp -R "$FX/snap-cut" "$T/h-rev"
+  "$PY" -I -B - "$T/h-rev/drift.json" "$TA" "$T0" <<'PY'
+import json, sys
+path, ticket, t0 = sys.argv[1], sys.argv[2], float(sys.argv[3])
+with open(path) as fh:
+    drift = json.load(fh)
+drift["tickets"][ticket]["revisions"].append({"n": 2, "hash": "9" * 16, "at": t0 + 15})
+with open(path, "w") as fh:
+    json.dump(drift, fh, indent=1)
+PY
+  view --records "$T/h-rev" --out "$T/h-rev-out" > /dev/null 2>&1
+  t "H a newest revision without a plan read never borrows an older revision's text" eq "$(q fact "$T/h-rev-out/tasks/$TA/index.html" - revision)" -
+  t "H ... and its missing plan read is named" grep -qF "revision 2 (9999999999999999)" "$T/h-rev-out/tasks/$TA/index.html"
+  t "H ... and a snapshot never reads the live plan file instead (the checkout holds one)" starts "$(q fact "$T/h-rev-out/tasks/$TA/index.html" - mandate)" unknown
 fi
 
 if sel I; then echo "I: cutoff, ambiguous on final records"
@@ -589,6 +635,7 @@ if sel I; then echo "I: cutoff, ambiguous on final records"
   t "I the later verdict is withheld" starts "$(q fact "$P" "$RE" verdict)" unknown
   t "I the frontier tokens of the later verdict are withheld" eq "$(q runtext "$P" "$RE" | grep -c 97531)" 0
   t "I executor usage written at an unplaced close is withheld" starts "$(q fact "$P" "$RE" executor_tokens)" unknown
+  t "I the report written at an unplaced close is withheld" eq "$(q runtext "$P" "$RE" | grep -c 'PASS report')" 0
   view --repo "$R" --at "$(at "$T1" 50)" --out "$T/i2" > /dev/null 2>&1
   t "I before started + seconds the run is open" eq "$(q runattr "$(sp "$T/i2" "$TE")" "$RE" data-state)" open
   view --repo "$R" --at "$(at "$T1" -10)" --out "$T/i3" > /dev/null 2>&1
@@ -596,11 +643,12 @@ if sel I; then echo "I: cutoff, ambiguous on final records"
   view --repo "$R" --at "$(at "$T1" 2000)" --out "$T/i4" > /dev/null 2>&1
   t "I after the verdict the run is closed with its verdict" eq "$(q runattr "$(sp "$T/i4" "$TE")" "$RE" data-state)" closed-pass
   t "I ... and its frontier tokens" eq "$(q fact "$(sp "$T/i4" "$TE")" "$RE" frontier_tokens)" 97531
+  t "I ... and its report" eq "$(q runtext "$(sp "$T/i4" "$TE")" "$RE" | grep -c 'PASS report')" 1
 fi
 
 if sel J; then echo "J: the inbox of open items"
   TD=$(q taskattr "$O/index.html" "$(j keys D)" data-task)
-  t "J the open FAIL with no retry is an item of its task" eq "$(q taskitems "$O/index.html" "$TB")" "fail-$(j runs B_p2fail)"
+  t "J the open FAIL with no later retry is an item of its task (an earlier PASS of its phase resolves nothing)" eq "$(q taskitems "$O/index.html" "$TB")" "fail-$(j runs B_p2fail)"
   t "J the DRIFT BLOCK is an item of its task" eq "$(q taskitems "$O/index.html" "$TC")" drift-block
   t "J the 3.0.x FAIL is an item of its task" eq "$(q taskitems "$O/index.html" "$TD")" "fail-$(j runs D_p2)"
   t "J three open items in all; the FAIL a passing retry resolved is none" eq "$(q attrs "$O/index.html" li item data-item | wc -w | tr -d ' ')" 3
@@ -610,6 +658,12 @@ if sel J; then echo "J: the inbox of open items"
   view --repo "$R" --at "$(at "$T0" 1150)" --out "$T/j" > /dev/null 2>&1
   t "J at a cutoff before the retry, the first FAIL is open" eq "$(q taskitems "$T/j/index.html" "$TB")" "fail-$(j runs B_p1fail)"
   t "J ... and the DRIFT BLOCK, recorded later, is not shown" eq "$(q taskitems "$T/j/index.html" "$TC")" ""
+  view --repo "$R" --at "$(at "$T0" 15)" --out "$T/j0" > /dev/null 2>&1
+  t "J a task whose every record is later than the cutoff is listed, its existence unknown" eq "$(q taskattr "$T/j0/index.html" "$(j keys B)" data-state)" unknown
+  t "J each inbox entry shows its task's last observation (here its newest drift check)" eq "$(q tasklast "$O/index.html" "$TB")" "$(isoat "$T0" 1550)"
+  t "J ... at a cutoff, the newest observation placed by then (here a verdict)" eq "$(q tasklast "$T/j/index.html" "$TB")" "$(isoat "$T0" 1100)"
+  t "J at the horizon, the task's test report on file is a fact of its task" eq "$(q fact "$O/tasks/$TB/index.html" - test_report)" "REPORT_B-${TB:0:8}.md"
+  t "J ... and a test report on file but with no closure placed before the cutoff is unknown" starts "$(q fact "$T/j/tasks/$TB/index.html" - test_report)" "unknown at the cutoff"
 fi
 
 if sel K; then echo "K: record text as plain text"
@@ -637,12 +691,15 @@ if sel M; then echo "M: keyboard and phone width"
 fi
 
 if sel N; then echo "N: deterministic export and its manifest"
-  view --repo "$R" --at "$(at "$T0" 9000)" --out "$T/n1" > /dev/null 2>&1; view --repo "$R" --at "$(at "$T0" 9000)" --out "$T/n2" > /dev/null 2>&1
+  view --repo "$R" --at "$(at "$T0" 9000)" --out "$T/n1" > /dev/null 2>&1
+  sleep 1   # a page that leaked the time of the view would now differ, even to the second
+  view --repo "$R" --at "$(at "$T0" 9000)" --out "$T/n2" > /dev/null 2>&1
   t "N the same records and cutoff give identical pages" diff -r "$T/n1" "$T/n2"
   t "N the export carries its manifest" test -f "$T/n1/.govern-view"
-  echo mine > "$T/n1/notes.txt" 2> /dev/null; pre=$(test -f "$T/n1/tasks/$TB/index.html" && echo had)
+  SB="$T/n1/tasks/$TB/sessions/unknown/index.html"     # B's runs start after the earlier cutoff below
+  echo mine > "$T/n1/notes.txt" 2> /dev/null; pre=$(test -f "$SB" && echo had)
   view --repo "$R" --at "$(at "$T0" 15)" --out "$T/n1" > /dev/null 2>&1; t "N a second view into its own export: exit 0" eq $? 0
-  t "N ... removes a page the earlier cutoff does not have" eq "$pre$(test -e "$T/n1/tasks/$TB/index.html" || echo -gone)" had-gone
+  t "N ... removes a page the earlier cutoff does not have" eq "$pre$(test -e "$SB" || echo -gone)" had-gone
   t "N ... keeps a file it did not write" eq "$(cat "$T/n1/notes.txt" 2>&1)" mine
 fi
 
