@@ -287,8 +287,8 @@ $WT fork TJ 3 --repo "$WJ" > /dev/null 2>&1; FJ="$M/.claude/worktrees/TJ-p3"; ap
 $DP --begin 1 --label implementer --plan PLAN_J.md --repo "$FJ" > "$T/jb.txt" 2>&1
 OB=$(sed -n 's/^BEGIN \([^ ]*\)$/\1/p' "$T/jb.txt" | head -1); echo y >> "$FJ/a.py"
 $WT join TJ 3 --repo "$WJ" > "$T/jo.txt" 2>&1; RO=$?; $WT join TJ 3 --repo "$WJ" --ungraded > "$T/jo2.txt" 2>&1; RO2=$?
-[ -n "$OB" ] && [ $RO -ne 0 ] && [ $RO2 -ne 0 ] && [ -d "$FJ" ] && [ "$(cat "$WJ/a.py")" = "$A0" ] && grep -qF "$OB" "$T/jo.txt" && grep -qF "$OB" "$T/jo2.txt" \
-  && ok "a fork with an open run: join refuses, with or without --ungraded, nothing applied, the fork kept, the run named" \
+[ -n "$OB" ] && [ "$RO $RO2" = "2 2" ] && [ -d "$FJ" ] && [ "$(cat "$WJ/a.py")" = "$A0" ] && grep -qF "$OB" "$T/jo.txt" && grep -qF "$OB" "$T/jo2.txt" \
+  && ok "a fork with an open run: join refuses (exit 2), with or without --ungraded, nothing applied, the fork kept, the run named" \
   || { bad "open-run join rc=$RO/$RO2 run=$OB"; cat "$T/jb.txt" "$T/jo.txt" "$T/jo2.txt"; }
 $DP --abort "$OB" --repo "$FJ" > /dev/null 2>&1; git -C "$FJ" checkout -q -- a.py; $WT join TJ 3 --repo "$WJ" --ungraded > /dev/null 2>&1
 # the patch comes from the graded candidate: cache output beside it in the fork (left out of the graded tree) stays out
@@ -325,8 +325,8 @@ gradefork 7 'echo y >> a.py'; approve PLAN_J.md "$WJ" || exit 1
 $DP --begin 1 --label implementer --plan PLAN_J.md --repo "$WJ" > "$T/jb2.txt" 2>&1
 OD=$(sed -n 's/^BEGIN \([^ ]*\)$/\1/p' "$T/jb2.txt" | head -1)
 $WT join TJ 7 --repo "$WJ" > "$T/jq.txt" 2>&1; RQ=$?; $WT join TJ 7 --repo "$WJ" --ungraded > "$T/jq2.txt" 2>&1; RQ2=$?
-[ -n "$OD" ] && [ $RQ -ne 0 ] && [ $RQ2 -ne 0 ] && [ -d "$FJ" ] && [ "$(cat "$WJ/a.py")" = "$A0" ] && grep -qF "$OD" "$T/jq.txt" && grep -qF "$OD" "$T/jq2.txt" \
-  && ok "an open run in the destination: join refuses, with or without --ungraded, nothing applied, the fork kept, the run named" \
+[ -n "$OD" ] && [ "$RQ $RQ2" = "2 2" ] && [ -d "$FJ" ] && [ "$(cat "$WJ/a.py")" = "$A0" ] && grep -qF "$OD" "$T/jq.txt" && grep -qF "$OD" "$T/jq2.txt" \
+  && ok "an open run in the destination: join refuses (exit 2), with or without --ungraded, nothing applied, the fork kept, the run named" \
   || { bad "join into a destination with an open run rc=$RQ/$RQ2 run=$OD"; cat "$T/jb2.txt" "$T/jq.txt" "$T/jq2.txt"; }
 $DP --abort "$OD" --repo "$WJ" > /dev/null 2>&1; $WT join TJ 7 --repo "$WJ" > /dev/null 2>&1; git -C "$WJ" checkout -q -- a.py
 # a grading file the tree does not hold (a link to a file outside it) changes after the PASS: the trees still match, and
