@@ -1,12 +1,12 @@
 #!/bin/bash
-# Worktree regressions (no network, no model): wt.py done consults the worktree's Concord run lock before it removes
+# Worktree locks (no network, no model): wt.py done consults the worktree's Concord run lock before it removes
 # anything, and a lock it cannot read stops it; join checks the fork's work only once it holds both run locks; a fork that no Concord run graded joins only
 # with --ungraded.
-# Run: bash ~/.claude/concord/tests/codex_E_test.sh   (exit 0 = all passed; temp repo under $TMPDIR, removed).
+# Run: bash ~/.claude/concord/tests/worktree_locks_test.sh   (exit 0 = all passed; temp repo under $TMPDIR, removed).
 # Tests the dispatcher this file belongs to, copied into the temp dir.
 set -u
 SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
-T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/codexE-test.XXXXXX")" && pwd -P)"; mkdir -p "$T/concord" "$T/home"   # -P: git reports /private/tmp
+T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/worktree-locks-test.XXXXXX")" && pwd -P)"; mkdir -p "$T/concord" "$T/home"   # -P: git reports /private/tmp
 trap 'rm -rf "$T"' EXIT
 cp -p "$SRC"/concord.py "$SRC"/wt.py "$SRC"/*.md "$SRC"/*.conf "$T/concord/" && cp -Rp "$SRC/repo-notes" "$T/concord/"
 # The /usr/bin git and python3 are xcrun shims that print cache warnings inside the macOS sandbox: prefer the real ones.
