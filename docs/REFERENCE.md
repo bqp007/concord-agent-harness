@@ -45,6 +45,14 @@ The dispatcher commands that `/concord:run` calls, and that you can run by hand 
 | `concord.py --mutate RUN [--mutants FILE]` | Opt-in mutation testing of a reported run's changed lines (Python, C/C++) in a grading copy of its candidate; each mutant runs the acceptance commands until one gives another result than expected. On a command expected green, any non-zero exit kills the mutant except 126 and 127 (invalid) and 124 (a timeout); on a command expected red, a failing test is the expected result, exit 0 kills the mutant and any other exit is invalid |
 | `concord.py --resolve NAME`, `--models [--verify]` | How a model name resolves; the model registry, checked against the public catalogs with `--verify` |
 
+The governance view reads the records and writes them as static pages. It changes no record, makes no model call and needs only Python 3.9:
+
+| Command | What it does |
+|---|---|
+| `govern.py view [--repo DIR] [--records DIR] [--at TIME] --out DIR` | Writes an inbox of the open items (each FAIL that no later PASS of its phase resolved, each DRIFT BLOCK), a page per task with its plan's phases and split table, and a session page per task with each run as an anchor, as the records stood at `--at` (epoch seconds, or ISO-8601 where a time without a zone is local time; now by default). `--repo` (default: the current checkout) reads that checkout's records; `--records` reads a copy of a records folder and never a checkout. `--out` must be missing, empty or an earlier export (its `.govern-view` manifest lists the files a later export may replace or remove), and never inside the records or the Git metadata. Exit 2 on a usage error, an unreadable `--at`, a `--repo` outside a git repository or a refused `--out` |
+
+A fact shows only when the records place it at or before the cutoff: by its own time (a run's start, its abort marker, its verdict, a plan revision, a closure, a drift check), by the bounds of a close (no earlier than the start plus the run's seconds, no later than its verdict, else the horizon), or by the horizon itself. The horizon is when the records were read: a snapshot's capture time, else the time of the view. A cutoff later than the horizon moves back to it, and every page says so. What the records cannot place shows as unknown, and every fact links to the record file it comes from. Concord 3.3.0 records no session, no parent and no verifier rejection, so each task's runs share one session page, `unknown`, and the inbox names the missing rejections. The inbox also lists each PR-gate folder as a PR review: it is no run and has no run state, only the gate's verdict once one is recorded. A records copy for `--records` may hold `snapshot.json` at its root, `{"captured": <ISO-8601 time or epoch seconds>, "plans": {"<ticket id>": "<path inside the copy>"}}`, both keys optional: `captured` is the horizon, and a listed plan file stands in for a plan that left no plan read. The pages hold no script and no copy of a record, only `file://` links to the records.
+
 ## Exit codes
 
 | Code | Meaning |
@@ -93,6 +101,7 @@ Every FAIL verdict takes a cause with `--cause`. A FAIL recorded without one is 
 |---|---|---|
 | `concord/concord.py` | `~/.claude/concord/` | The dispatcher: runs one plan phase on one executor, reports the evidence, reviews it, records the verdict |
 | `concord/wt.py` | `~/.claude/concord/` | One git worktree per ticket; links large untracked folders from the main checkout |
+| `concord/govern.py` | `~/.claude/concord/` | The governance view: the records as static pages (an inbox of open items, a page per task, a page per session) at a cutoff time, read only |
 | `concord/CONTRACT.md` | `~/.claude/concord/` | The contract every executor reads first: twelve rules and the report format |
 | `concord/PLAN_TEMPLATE.md` | `~/.claude/concord/` | The plan format |
 | `concord/REVIEW.md` | `~/.claude/concord/` | The review task: three closed questions, severities, the REVIEW-JSON format |

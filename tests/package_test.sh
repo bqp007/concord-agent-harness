@@ -21,7 +21,7 @@ check() { local name=$1; shift; local out
 AGENTS="implementer implementer-opus48 reviewer-opus55 reviewer-delta plan-verifier"
 COMMANDS="run plan-then-delegate delegate rules-review"
 HOOKS="block-destructive-git block-rm-outside-scratch block-plan-md block-rm-home-paths"
-SUITES="acclint delegate delta guards papers pr_review protocol simplify testquality worktree"
+SUITES="acclint delegate delta govern_view guards papers pr_review protocol simplify testquality worktree"
 
 # Every given markdown file exists, and every relative link, reference link and image in it names a file that would be
 # published: present, and tracked or untracked-but-not-ignored (a link into an ignored folder breaks on GitHub).
@@ -68,7 +68,7 @@ s_scrub() { local trees="$*" t pat
 s_layout() { local p old
   local paths="README.md LICENSE SECURITY.md install.sh CITATION.cff .github/workflows/ci.yml .gitignore .claude-plugin/marketplace.json
     $A/.claude-plugin/plugin.json
-    $K/concord.py $K/wt.py $K/CONTRACT.md $K/PLAN_TEMPLATE.md $K/REVIEW.md $K/models.conf $K/executors.conf
+    $K/concord.py $K/wt.py $K/govern.py $K/CONTRACT.md $K/PLAN_TEMPLATE.md $K/REVIEW.md $K/models.conf $K/executors.conf
     $K/worktrees.conf $K/repo-notes/README.md $K/tests/run_all.sh $K/tests/lib.sh $K/drift_hook.sh $A/CLAUDE.md $A/settings.snippet.json
     docs/WORKFLOW.md docs/figures/fig2-loop.svg"
   for p in $SUITES; do paths="$paths $K/tests/${p}_test.sh"; done
