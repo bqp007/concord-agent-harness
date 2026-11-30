@@ -1,5 +1,5 @@
 #!/bin/bash
-# concord.py run lifecycle, locks, verdicts, recovery and the report (outside review, package B): a PASS with no
+# concord.py run lifecycle, locks, verdicts, recovery and the report: a PASS with no
 # acceptance command or no change is listed under Overrides (A); a crash other than an abort is no red result (B); --abort and a signal
 # stop a live executor before its lock goes (C); run ids pass the run-selection rules and --end checks its run first
 # (D); --grade and --restore hold the checkout (E); a timed-out check whose output pipe stays open (F); a damaged lock
@@ -7,11 +7,11 @@
 # runs the static checks (J); --restore backs up links as links and reports a partial restore (K); skipped or forced
 # red runs and expected-result counts (L); --check exits non-zero for a missing required tool (M); private run
 # folders (N). Zero model tokens, offline, fake HOME, fake qwen executor.
-# Run: bash ~/.claude/concord/tests/codex_B_test.sh [A-N]...   (no letter = every letter; exit 0 = every selected check passed).
+# Run: bash ~/.claude/concord/tests/run_lifecycle_test.sh [A-N]...   (no letter = every letter; exit 0 = every selected check passed).
 set -u
 SEL="${*:-ABCDEFGHIJKLMN}"
 SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
-T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/codexB-test.XXXXXX")" && pwd -P)"; export T
+T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/run-lifecycle-test.XXXXXX")" && pwd -P)"; export T
 cleanup(){ for f in "$T"/*.pid; do [ -f "$f" ] && kill -9 "$(cat "$f")" 2> /dev/null; done; chmod -R u+rwx "$T" 2> /dev/null; rm -rf "$T"; }
 trap cleanup EXIT
 mkdir -p "$T/bin" "$T/concord" "$T/home/.claude"

@@ -1,16 +1,15 @@
 #!/bin/bash
-# Reviews and the PR gate, one check per defect of an outside review (R-14 to R-18, R-33 to R-36):
-# a review process that failed earns no coverage and exits non-zero; an answer must hold the whole schema; a phase review
-# counts per file it read, both families at high, and a binary or cut file counts for no review; a delta hunk counts only
-# inside the scope of the finding it closes; a tier drops below medium only through PR commits that PASS runs made; a
-# deletion-only phase takes a direct review; a binary-only PR can be waived, an empty or closed PR is not REVIEWED, a
-# missing gh head is an unverified head; a retarget starts the coverage over; pi's malformed-answer retry runs; a forced
-# PASS lowers no tier; reviews recorded by 3.3.0 keep that version's rules.
+# Reviews and the PR gate: a review process that failed earns no coverage and exits non-zero; an answer must hold the
+# whole schema; a phase review counts per file it read, both families at high, and a binary or cut file counts for no
+# review; a delta hunk counts only inside the scope of the finding it closes; a tier drops below medium only through PR
+# commits that PASS runs made; a deletion-only phase takes a direct review; a binary-only PR can be waived, an empty or
+# closed PR is not REVIEWED, a missing gh head is an unverified head; a retarget starts the coverage over; pi's
+# malformed-answer retry runs; a forced PASS lowers no tier; reviews recorded by 3.3.0 keep that version's rules.
 # No network: fake gh, fake qwen and pi, a local bare repository as the remote.
-# Run: bash concord/tests/codex_C_test.sh   (exit 0 = every check passed)
+# Run: bash concord/tests/review_coverage_test.sh   (exit 0 = every check passed)
 set -u
 SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
-T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/codexC-test.XXXXXX")" && pwd -P)"; export T
+T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/review-coverage-test.XXXXXX")" && pwd -P)"; export T
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin" "$T/concord" "$T/home/.claude"
 cp -p "$SRC"/concord.py "$SRC"/wt.py "$SRC"/*.md "$SRC"/*.conf "$T/concord/" && cp -Rp "$SRC/repo-notes" "$T/concord/"
@@ -111,28 +110,28 @@ PY
 report(){ $DP --report --plan PLAN_T.md --repo "$1" > "$T/rep.txt" 2>&1; REP=$(sed -n 's/^report: //p' "$T/rep.txt" | head -1); [ -f "$REP" ] || REP="$T/none"
   sed -n '/^## Overrides/,/^## Phases/p' "$REP" 2>/dev/null > "$T/ov.txt"; }
 
-echo "== R-14 a review that failed earns nothing and exits non-zero"
+echo "== a review that failed earns nothing and exits non-zero"
 VERDICT=PASS runpr 201 low l201.txt "printf 'l = 201\n' > l201.txt"
 FAKE_RC=1 flash 201 fake/m --tier low; RC1=$?; cp "$T/out.txt" "$T/r201.txt"; st 201
 [ $RC1 -ne 0 ] && ! has ": REVIEWED" && [ $RC -eq 1 ] \
-  && ok "R-14 a review process that exits 1 after printing a CLEAN answer: the review exits non-zero and the head is not REVIEWED" \
-  || { bad "R-14 failed process credited: review rc=$RC1, status rc=$RC"; tail -2 "$T/r201.txt"; head -1 "$T/out.txt"; }
+  && ok "a review process that exits 1 after printing a CLEAN answer: the review exits non-zero and the head is not REVIEWED" \
+  || { bad "failed process credited: review rc=$RC1, status rc=$RC"; tail -2 "$T/r201.txt"; head -1 "$T/out.txt"; }
 newpr 202 g202.py 'g = 202\n'
 FAKE_GARBAGE=1 flash 202 fake/m --tier medium; RC1=$?
 D=$(sed -n 's/^PR REVIEW \([^ ]*\).*/\1/p' "$T/out.txt" | head -1)
 [ $RC1 -ne 0 ] && has "verdict UNPARSED" && [ -n "$D" ] && [ "$(mj "$RUNS/$D/meta.json" 'm["reviews"][-1].get("rc")')" = 0 ] \
-  && ok "R-14 an answer that never parses, after its retry: the review exits non-zero; the entry keeps UNPARSED and the exit status 0" \
-  || { bad "R-14 unparsed review rc=$RC1"; tail -2 "$T/out.txt"; }
+  && ok "an answer that never parses, after its retry: the review exits non-zero; the entry keeps UNPARSED and the exit status 0" \
+  || { bad "unparsed review rc=$RC1"; tail -2 "$T/out.txt"; }
 
-echo "== R-15 an answer with findings alone is no review"
+echo "== an answer with findings alone is no review"
 newpr 203 h203.py 'h = 203\n'
 printf 'REVIEW-JSON\n{"findings": []}\nEND-REVIEW-JSON\n' > "$T/bare.txt"
 opus 203 medium concord:reviewer-opus55 "$T/bare.txt"; RC1=$?; cp "$T/rec.txt" "$T/r203.txt"; st 203
 [ $RC1 -eq 2 ] && grep -q "not recorded" "$T/r203.txt" && ! has ": REVIEWED" && [ $RC -eq 1 ] \
-  && ok "R-15 {\"findings\": []} with the packet's hash is refused (exit 2, not recorded) and the head stays UNREVIEWED" \
-  || { bad "R-15 bare answer recorded: rc=$RC1 status rc=$RC"; cat "$T/r203.txt"; head -1 "$T/out.txt"; }
+  && ok "{\"findings\": []} with the packet's hash is refused (exit 2, not recorded) and the head stays UNREVIEWED" \
+  || { bad "bare answer recorded: rc=$RC1 status rc=$RC"; cat "$T/r203.txt"; head -1 "$T/out.txt"; }
 
-echo "== R-16 a high phase counts per file read, each by both families"
+echo "== a high phase counts per file read, each by both families"
 H="$T/high"; phrepo "$H" '# Plan\n## Phase 1 - x\nExecutor: deepseek-flash\nRisk: high\nFiles: a.py, b.py\nAcceptance:\n- `grep -q y a.py`\n' a.py 'x = 1\n' b.py 'x = 1\n'
 phrun "$H" "printf 'y = 1\n' > a.py; printf 'y = 1\n' > b.py"; X16=$RUN
 $DP --verdict "$X16" PASS --repo "$H" > "$T/v.txt" 2>&1 || { echo "setup failed: PASS"; cat "$T/v.txt"; exit 1; }
@@ -141,10 +140,10 @@ cp "$T/clean.txt" "$T/c16.txt"; record "$X16" concord:reviewer-opus55 "$T/c16.tx
 $DP --review "$X16" --via qwen --model fake/m --files b.py --repo "$H" > "$T/out.txt" 2>&1 || { echo "setup failed: flash review"; cat "$T/out.txt"; exit 1; }
 report "$H"
 grep -qF -- "- phase 1 (run $X16) reviewed below its tier: needs high" "$T/ov.txt" && grep -F -- "- phase 1 (run $X16)" "$T/ov.txt" | grep -qF "b.py" \
-  && ok "R-16 reviewer-opus55 read a.py and a flash review read b.py: the report lists the phase, b.py below high" \
-  || { bad "R-16 disjoint reviews hid the gap"; cat "$T/ov.txt"; tail -2 "$T/rep.txt"; }
+  && ok "reviewer-opus55 read a.py and a flash review read b.py: the report lists the phase, b.py below high" \
+  || { bad "disjoint reviews hid the gap"; cat "$T/ov.txt"; tail -2 "$T/rep.txt"; }
 
-echo "== R-17 a delta hunk counts only inside the scope of the finding it closes"
+echo "== a delta hunk counts only inside the scope of the finding it closes"
 newpr 204 a.py 'a = 1\n' b.py 'b = 1\n'
 opus 204 medium concord:reviewer-opus55 "$T/high_a.txt" || { echo "setup failed: PR 204 review"; cat "$T/out.txt" "$T/rec.txt"; exit 1; }
 pushpr 204 a.py 'a = 2\n' b.py 'b = 2\n'
@@ -162,10 +161,10 @@ sign "$T/d204.txt" "$PK"; $DP --review-record "$(basename "$(dirname "$PK")")" -
   || { echo "setup failed: delta record"; cat "$T/rec.txt"; exit 1; }
 st 204
 ! has ": REVIEWED" && [ $RC -eq 1 ] && grep -qE '^  b\.py: needs medium' "$T/out.txt" \
-  && ok "R-17 a delta that ties the b.py hunk to a finding on a.py: b.py keeps no coverage (needs medium), exit 1" \
-  || { bad "R-17 hunk outside the finding's scope carried coverage, rc=$RC"; cat "$T/out.txt"; }
+  && ok "a delta that ties the b.py hunk to a finding on a.py: b.py keeps no coverage (needs medium), exit 1" \
+  || { bad "hunk outside the finding's scope carried coverage, rc=$RC"; cat "$T/out.txt"; }
 
-echo "== R-18 a tier drops below medium only through the PR's own commits, made by runs that passed"
+echo "== a tier drops below medium only through the PR's own commits, made by runs that passed"
 VERDICT=FAIL runpr 205 low f205n.txt "printf 'B\n' > f205n.txt"
 $DP --review-pr 205 --packet --tier low --repo "$C" > "$T/out.txt" 2>&1; RC1=$?; cp "$T/out.txt" "$T/r205.txt"
 VERDICT=PASS runpr 2060 low f205.txt "printf 'B\n' > f205.txt" pr2060
@@ -174,29 +173,29 @@ VERDICT=PASS runpr 2060 low f205.txt "printf 'B\n' > f205.txt" pr2060
 prjson 206
 $DP --review-pr 206 --packet --tier low --repo "$C" > "$T/out.txt" 2>&1; RC2=$?
 [ $RC1 -eq 2 ] && ! grep -q '^PACKET' "$T/r205.txt" && [ $RC2 -eq 2 ] && ! grep -q '^PACKET' "$T/out.txt" \
-  && ok "R-18 a Risk: low run with a FAIL, and a passed one whose A to B the PR made by hand through X: --tier low is refused for both" \
-  || { bad "R-18 low tier granted: failed run rc=$RC1, hand-made chain rc=$RC2"; tail -1 "$T/r205.txt"; tail -1 "$T/out.txt"; }
+  && ok "a Risk: low run with a FAIL, and a passed one whose A to B the PR made by hand through X: --tier low is refused for both" \
+  || { bad "low tier granted: failed run rc=$RC1, hand-made chain rc=$RC2"; tail -1 "$T/r205.txt"; tail -1 "$T/out.txt"; }
 
 ACC=false FORCE=1 VERDICT=PASS runpr 212 low f212.txt "printf 'C\n' > f212.txt"
 [ -n "$(mj "$RUNS/$RUNID/meta.json" 'm.get("verdict_forced") or ""')" ] || { echo "setup failed: forced PASS of run 212"; cat "$T/v.txt"; exit 1; }
 $DP --review-pr 212 --packet --tier low --repo "$C" > "$T/out.txt" 2>&1; RC1=$?
 [ $RC1 -eq 2 ] && ! grep -q '^PACKET' "$T/out.txt" \
-  && ok "R-18 a Risk: low run whose exact change is the PR's commit but whose PASS was forced: --tier low is refused" \
-  || { bad "R-18 a forced PASS lowered the tier, rc=$RC1"; tail -1 "$T/out.txt"; }
+  && ok "a Risk: low run whose exact change is the PR's commit but whose PASS was forced: --tier low is refused" \
+  || { bad "a forced PASS lowered the tier, rc=$RC1"; tail -1 "$T/out.txt"; }
 # forced once, then graded again with its acceptance passing and given a PASS without --force: the later verdict stands
 ACC="test -e $T/ok213" FORCE=1 VERDICT=PASS AFTER='touch "$T/ok213" && $DP --grade "$RUNID" --repo "$C" > "$T/g.txt" 2>&1 && $DP --verdict "$RUNID" PASS --repo "$C" > "$T/v.txt" 2>&1' \
   runpr 213 low f213.txt "printf 'D\n' > f213.txt"
 $DP --review-pr 213 --packet --tier low --repo "$C" > "$T/out.txt" 2>&1; RC1=$?
 [ -z "$(mj "$RUNS/$RUNID/meta.json" 'm.get("verdict_forced") or ""')" ] && [ $RC1 -eq 0 ] && grep -q '^PACKET' "$T/out.txt" \
-  && ok "R-18 a run forced once and later given a normal PASS counts as passed: --tier low is granted" \
-  || { bad "R-18 a later normal PASS still read as forced, rc=$RC1"; tail -1 "$T/out.txt"; }
+  && ok "a run forced once and later given a normal PASS counts as passed: --tier low is granted" \
+  || { bad "a later normal PASS still read as forced, rc=$RC1"; tail -1 "$T/out.txt"; }
 
-echo "== R-33 phase reviews read deletions; binary and cut files count for no review"
+echo "== phase reviews read deletions; binary and cut files count for no review"
 D3="$T/del"; phrepo "$D3" '# Plan\n## Phase 1 - x\nExecutor: deepseek-flash\nRisk: low\nFiles: gone.py\nAcceptance:\n- `test ! -e gone.py`\n' gone.py 'g = 1\n'
 phrun "$D3" "rm gone.py"; X33=$RUN
 $DP --review "$X33" --via qwen --model fake/m --repo "$D3" > "$T/out.txt" 2>&1; RC=$?
 [ $RC -eq 0 ] && [ "$(mj "$D3/.git/concord/$X33/meta.json" 'm["reviews"][-1].get("files")')" = "['gone.py']" ] \
-  && ok "R-33 a deletion-only phase takes a direct review, recorded for the deleted file" || { bad "R-33 deletion-only direct review rc=$RC"; tail -2 "$T/out.txt"; }
+  && ok "a deletion-only phase takes a direct review, recorded for the deleted file" || { bad "deletion-only direct review rc=$RC"; tail -2 "$T/out.txt"; }
 B3="$T/bin3"; phrepo "$B3" '# Plan\n## Phase 1 - x\nExecutor: deepseek-flash\nRisk: medium\nFiles: a.py, big.txt, bin.dat\nAcceptance:\n- `grep -q y a.py`\n' a.py 'x = 1\n'
 phrun "$B3" "printf 'y = 1\n' > a.py; printf 'z\000z\n' > bin.dat; python3 -c 'open(\"big.txt\", \"w\").write(\"line of text\n\" * 26000)'"; X34=$RUN
 $DP --verdict "$X34" PASS --repo "$B3" > "$T/v.txt" 2>&1 || { echo "setup failed: PASS"; cat "$T/v.txt"; exit 1; }
@@ -204,33 +203,33 @@ cp "$T/clean.txt" "$T/c34.txt"; record "$X34" concord:reviewer-opus55 "$T/c34.tx
 report "$B3"; L=$(grep -F -- "- phase 1 (run $X34)" "$T/ov.txt")
 case "$L" in *big.txt*bin.dat*) case "$L" in *a.py*) R33=0;; *) R33=1;; esac;; *) R33=0;; esac
 [ $R33 = 1 ] && [ "$(mj "$B3/.git/concord/$X34/meta.json" '(m["reviews"][-1].get("binary"), "big.txt" in (m["reviews"][-1].get("truncated") or []))')" = "(['bin.dat'], True)" ] \
-  && ok "R-33 a packet cut at its cap and a binary file: the review entry names both, and the report lists them (not a.py) as unreviewed" \
-  || { bad "R-33 binary or cut file counted as reviewed: '$L'"; cat "$T/ov.txt"; }
+  && ok "a packet cut at its cap and a binary file: the review entry names both, and the report lists them (not a.py) as unreviewed" \
+  || { bad "binary or cut file counted as reviewed: '$L'"; cat "$T/ov.txt"; }
 
-echo "== R-34 every PR state has a path"
+echo "== every PR state has a path"
 newpr 207 x.bin 'z\000z\n'
 $DP --review-pr 207 --exclude x.bin --user-approved "waive x.bin, it is generated data" --repo "$C" > "$T/out.txt" 2>&1; RC1=$?; cp "$T/out.txt" "$T/r207.txt"; st 207
 [ $RC1 -eq 0 ] && has "REVIEWED at medium WITH OWNER WAIVER: x.bin excluded" && [ $RC -eq 0 ] \
-  && ok "R-34 a binary-only PR: --exclude with the owner's words naming the file records the waiver; the head is REVIEWED WITH OWNER WAIVER" \
-  || { bad "R-34 binary-only waiver: review rc=$RC1 status rc=$RC"; tail -1 "$T/r207.txt"; head -1 "$T/out.txt"; }
+  && ok "a binary-only PR: --exclude with the owner's words naming the file records the waiver; the head is REVIEWED WITH OWNER WAIVER" \
+  || { bad "binary-only waiver: review rc=$RC1 status rc=$RC"; tail -1 "$T/r207.txt"; head -1 "$T/out.txt"; }
 git -C "$C" push -q origin "main:refs/pull/208/head" && prjson 208
 st 208
-! has ": REVIEWED" && [ $RC -eq 1 ] && ok "R-34 an empty PR (head = base) is not REVIEWED, exit 1" || { bad "R-34 empty PR rc=$RC"; head -1 "$T/out.txt"; }
+! has ": REVIEWED" && [ $RC -eq 1 ] && ok "an empty PR (head = base) is not REVIEWED, exit 1" || { bad "empty PR rc=$RC"; head -1 "$T/out.txt"; }
 newpr 209 m209.py 'm = 209\n'; prjson 209 ', "state": "MERGED"'
 C0=$(calls); flash 209 fake/m --tier medium; RC1=$?
-[ $RC1 -eq 2 ] && [ "$(calls)" = "$C0" ] && has "MERGED" && ok "R-34 a merged PR is refused before any model call (exit 2)" || { bad "R-34 merged PR reviewed rc=$RC1"; tail -1 "$T/out.txt"; }
+[ $RC1 -eq 2 ] && [ "$(calls)" = "$C0" ] && has "MERGED" && ok "a merged PR is refused before any model call (exit 2)" || { bad "merged PR reviewed rc=$RC1"; tail -1 "$T/out.txt"; }
 newpr 210 m210.py 'm = 210\n'; printf '{"baseRefName": "main", "headRefName": "pr210", "title": "t", "body": "b"}\n' > "$T/pr210.json"
 flash 210 fake/m --tier medium; RC1=$?
-[ $RC1 -eq 75 ] && ok "R-34 gh reports no headRefOid: exit 75 (unverified head), as when it reports another head" || { bad "R-34 missing gh head rc=$RC1"; tail -1 "$T/out.txt"; }
+[ $RC1 -eq 75 ] && ok "gh reports no headRefOid: exit 75 (unverified head), as when it reports another head" || { bad "missing gh head rc=$RC1"; tail -1 "$T/out.txt"; }
 
-echo "== R-35 a retarget that keeps the merge base starts the coverage over"
+echo "== a retarget that keeps the merge base starts the coverage over"
 newpr 211 r211.py 'r = 211\n'
 opus 211 medium concord:reviewer-opus55 "$T/clean.txt" || { echo "setup failed: PR 211 review"; cat "$T/out.txt"; exit 1; }
 git -C "$C" push -q origin "main:refs/heads/rel" || { echo "setup failed: rel"; exit 1; }
 printf '{"baseRefName": "rel", "headRefName": "pr211", "headRefOid": "%s", "title": "t", "body": "b"}\n' "$(hd 211)" > "$T/pr211.json"
 st 211
-! has ": REVIEWED" && [ $RC -eq 1 ] && ok "R-35 the same head retargeted from main to rel at the same commit: the earlier review is uncredited, exit 1" \
-  || { bad "R-35 retarget kept coverage rc=$RC"; head -1 "$T/out.txt"; }
+! has ": REVIEWED" && [ $RC -eq 1 ] && ok "the same head retargeted from main to rel at the same commit: the earlier review is uncredited, exit 1" \
+  || { bad "retarget kept coverage rc=$RC"; head -1 "$T/out.txt"; }
 
 echo "== reviews recorded by 3.3.0 or earlier are credited under that version's rules"
 flash 201 fake/m --tier low; RC1=$?; D=$(sed -n 's/^PR REVIEW \([^ ]*\).*/\1/p' "$T/out.txt" | head -1)
@@ -250,13 +249,13 @@ unset_keys "$B3/.git/concord/$X34/meta.json" files binary truncated; report "$B3
   && ok "3.3.0 record: a phase review entry without its files covers the whole graded change (no Overrides line for the phase)" \
   || { bad "3.3.0 phase review without files lost its credit"; cat "$T/ov.txt"; }
 
-echo "== R-36 pi's malformed-answer retry runs on the shipped review route"
+echo "== pi's malformed-answer retry runs on the shipped review route"
 P="$T/pi"; phrepo "$P" '# Plan\n## Phase 1 - x\nExecutor: deepseek-flash\nRisk: low\nFiles: a.py\nAcceptance:\n- `grep -q y a.py`\n' a.py 'x = 1\n'
 phrun "$P" "printf 'y = 1\n' > a.py"; X36=$RUN
 CONCORD_NO_SANDBOX=1 $DP --review "$X36" --repo "$P" > "$T/out.txt" 2>&1; RC=$?
 [ $RC -eq 0 ] && has ", retried" && ! has Traceback && [ "$(mj "$P/.git/concord/$X36/meta.json" '(m["reviews"][-1]["verdict"], m["reviews"][-1].get("tokens"))')" = "('CLEAN', 250)" ] \
-  && ok "R-36 the default (pi) reviewer answers prose, then JSON: the retry runs, its answer is recorded, and both attempts' tokens count" \
-  || { bad "R-36 pi retry rc=$RC"; tail -4 "$T/out.txt"; }
+  && ok "the default (pi) reviewer answers prose, then JSON: the retry runs, its answer is recorded, and both attempts' tokens count" \
+  || { bad "pi retry rc=$RC"; tail -4 "$T/out.txt"; }
 
 echo "passed $pass, failed $fail"
 [ $fail -eq 0 ]

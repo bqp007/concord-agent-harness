@@ -1,13 +1,13 @@
 #!/bin/bash
-# concord.py regressions for the outside review's package D (plan parsing, approval, path grammar, dispatch, executor
-# environment, mutation probes): R-20 the hard-denied credential names, R-21 one fence-aware reading of phases, fields
-# and acceptance commands, R-22 the plan read and the verdict file, R-23 one path grammar, R-24 OpenCode's edit rules,
-# R-39 --estimate on a cycle or an unknown wait, R-45 --mutate on the graded candidate under the grading rules.
+# concord.py plans, dispatch and executors: hard-denied credential names stay out of an executor's environment; one
+# fence-aware reading of phases, fields and acceptance commands; the plan read and the verdict file; one path grammar;
+# OpenCode's edit rules follow the write policy; --estimate reports a cycle and a wait on no phase; --mutate grades the
+# recorded candidate under the grading rules.
 # No network: fake qwen and opencode executors.
-# Run: bash ~/.claude/concord/tests/codex_D_test.sh   (exit 0 = all passed).
+# Run: bash ~/.claude/concord/tests/plan_dispatch_test.sh   (exit 0 = all passed).
 set -u
 SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
-T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/codexD-test.XXXXXX")" && pwd -P)"; export T
+T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/plan-dispatch-test.XXXXXX")" && pwd -P)"; export T
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin" "$T/concord" "$T/home/.claude" "$T/tmp"
 cp -p "$SRC"/concord.py "$SRC"/wt.py "$SRC"/*.md "$SRC"/*.conf "$T/concord/" && cp -Rp "$SRC/repo-notes" "$T/concord/"
@@ -33,7 +33,7 @@ dry(){ $DP "${@:2}" 1 --plan PLAN_T.md --dry-run --repo "$R" --via "$1" --model 
 run(){ FAKE_ACTIONS="$1" $DP 1 --plan PLAN_T.md --via qwen --model fake/m --no-baseline --repo "$R" > "$T/out.txt" 2>&1; }
 acc(){ sed -n 's/^acceptance: //p' "$T/out.txt"; }
 
-echo "== R-20 hard-denied credential names stay out of an executor's environment"
+echo "== hard-denied credential names stay out of an executor's environment"
 newrepo '# Plan\n## Phase 1 - a\nFiles: a.py\nAcceptance:\n- `grep -q y a.py`\n'
 printf 'qwen.env = ANTHROPIC_* CLAUDE_CODE_OAUTH_TOKEN CLAUDECODE ZZ_KEEP\n' >> "$T/concord/executors.conf"
 ANTHROPIC_API_KEY=zz CLAUDE_CODE_OAUTH_TOKEN=zz CLAUDECODE=1 ZZ_KEEP=1 dry qwen
@@ -43,7 +43,7 @@ case " ${N//,/ } " in *" ZZ_KEEP "*) case "$N" in *ANTHROPIC*|*CLAUDE*) bad "an 
   *) bad "the listed name ZZ_KEEP did not pass: $N";; esac
 cp -p "$SRC/executors.conf" "$T/concord/executors.conf"; fake_env
 
-echo "== R-21 one fence-aware reading of phases, fields and acceptance commands"
+echo "== one fence-aware reading of phases, fields and acceptance commands"
 newrepo '# Plan\n## Design\nA phase looks like this:\n```markdown\n## Phase 1 - example\nAcceptance:\n- `false`\n```\n## Phase 1 - real\nFiles: a.py\nAcceptance:\n- `true`\n'
 dry qwen
 [ "$(acc)" = "['true']" ] && ok "a phase heading inside a code fence is no phase: the real Phase 1 and its command are read" \
@@ -78,7 +78,7 @@ $DP --lint 1 --plan PLAN_T.md --repo "$R" > "$T/out.txt" 2>&1
 grep -q '^PLAN LINT: .*phase 2.*2 ' "$T/out.txt" && grep -q '^PLAN LINT: .*phase 1.*Acceptance' "$T/out.txt" \
   && ok "--lint reports a duplicate phase and a duplicate field" || { bad "duplicates not linted"; grep LINT "$T/out.txt"; }
 
-echo "== R-22 the plan read and the verdict file"
+echo "== the plan read and the verdict file"
 newrepo '# Plan\n## Phase 1 - a\nFiles: a.py\nAcceptance:\n- `grep -q y a.py`\n'
 approve PLAN_T.md "$R" || exit 1; HV=$(vhash "$R/PLAN_T.md"); PR="$R/.git/concord/plan-reads/$HV.md"
 I1=$(ls -i "$PR" | awk '{print $1}'); $DP --lint 1 --plan PLAN_T.md --repo "$R" > /dev/null 2>&1; I2=$(ls -i "$PR" | awk '{print $1}')
@@ -103,7 +103,7 @@ $DP --begin 1 --label implementer --plan PLAN_T.md --repo "$R" > "$T/out.txt" 2>
 [ $R1 -eq 2 ] && [ $R2 -eq 2 ] && [ $R3 -eq 11 ] && ok "a verdict file with two VERDICT lines or two PLAN-HASH lines records nothing (exit 2; --begin exit 11)" \
   || { bad "verdict file lines: rc $R1 $R2, then --begin $R3"; [ $R3 -eq 0 ] && $DP --abort last --repo "$R" > /dev/null 2>&1; }
 
-echo "== R-23 one path grammar"
+echo "== one path grammar"
 newrepo '# Plan\n## Phase 1 - a\nFiles: `folder with spaces/a.py`\nAcceptance:\n- `true`\n'
 dry qwen
 has "files in scope: ['folder with spaces/a.py']" && ok "a backticked path with spaces is one path" || bad "spaced path: $(grep '^files in scope' "$T/out.txt")"
@@ -129,7 +129,7 @@ $DP --lint 1 --plan PLAN_T.md --repo "$R" > "$T/out.txt" 2>&1
 has "PLAN LINT: phase 1 lists the Cases file my cases.md" && ok "a backticked Cases: path with a space is one path" || { bad "Cases with a space"; grep LINT "$T/out.txt"; }
 rm -f "$T/concord/repo-notes/repo.md"
 
-echo "== R-24 OpenCode's edit rules follow the write policy"
+echo "== OpenCode's edit rules follow the write policy"
 perm(){ sed -n 's/^opencode permission: //p' "$T/out.txt" | python3 -I -c "import json,sys; e=json.load(sys.stdin)['permission'].get('edit'); print(eval(sys.argv[1], {'e': e}))" "$1" 2>&1; }
 newrepo '# Plan\n## Phase 1 - a\nAcceptance:\n- `true`\n'
 dry opencode
@@ -142,13 +142,13 @@ dry opencode
 [ "$(perm '"newdir/*" in e and e["newdir/*"] == "allow"')" = "True" ] && ok "a declared directory that does not exist yet gets its child pattern" \
   || bad "declared directory children: $(perm 'e')"
 
-echo "== R-39 --estimate reports a cycle and a wait on no phase"
+echo "== --estimate reports a cycle and a wait on no phase"
 newrepo '# Plan\nTier: S\n## Phase 1 - a\nExecutor: deepseek-flash\nSize: ~100 lines\nAfter: 2 (needs b)\nFiles: a.py\nAcceptance:\n- `true`\n## Phase 2 - b\nExecutor: deepseek-flash\nSize: ~100 lines\nAfter: 1 (needs a), 7 (needs g)\nFiles: b.py\nAcceptance:\n- `true`\n'
 $DP --estimate --plan PLAN_T.md --repo "$R" > "$T/out.txt" 2>&1
 grep -q '^ESTIMATE LINT: .*cycle' "$T/out.txt" && grep -q '^ESTIMATE LINT: .*Phase 7' "$T/out.txt" \
   && ok "--estimate names an After: cycle and a wait on a phase the plan does not have" || { bad "estimate lint"; grep LINT "$T/out.txt"; }
 
-echo "== R-45 --mutate grades the recorded candidate under the grading rules"
+echo "== --mutate grades the recorded candidate under the grading rules"
 newrepo '# Plan\n## Phase 1 - a\nExecutor: deepseek-flash\nFiles: lib.py\nAcceptance:\n- `python3 -c "import lib; assert lib.f(1) == 2"`\n'
 approve PLAN_T.md "$R" || exit 1
 run 'printf "def f(x):\n    return x + 1\n" > lib.py'; MR=$(rid)
