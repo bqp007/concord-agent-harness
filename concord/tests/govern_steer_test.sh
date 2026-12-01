@@ -15,19 +15,22 @@
 #   J  a stale fork stays refused: a later run refused before launch, or one that changed nothing, unlocks no join
 #   R  once on, a ticket stays governed: the plan put back to an earlier approved text turns no fence off
 #   D  relayed words at a drift block are recorded as a refusal and lift nothing
+#   W  the decision control in govern.py's live view: the assignment tree, the control page, the impact preview, the
+#      write route (gate, commit once, restart, two commits at once), the decision page's states, a refused release.
+#      W needs local port binding; where it is refused (a sandbox), W prints SKIP.
 # The executor is a deterministic test double (a fake qwen, and a fake pi for the adapter that supplies an
 # acknowledgement): it records the input it received and writes "blue" under the amended instruction, "red" otherwise.
-# Zero model tokens, offline, fake HOME. Run: bash concord/tests/govern_steer_test.sh [A|B|C|F|S|J|R|D]...
+# Zero model tokens, offline, fake HOME. Run: bash concord/tests/govern_steer_test.sh [A|B|C|F|S|J|R|D|W]...
 # (no letter = every section; exit 0 = every selected check passed).
 set -u
-SEL="${*:-ABCFSJRD}"
+SEL="${*:-ABCFSJRDW}"
 SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
 T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/govern-steer-test.XXXXXX")" && pwd -P)"; export T
 cleanup(){ for f in "$T"/w.*.pid; do [ -f "$f" ] && kill -9 "$(cat "$f")" 2> /dev/null; done
   for p in $(jobs -p); do kill -9 "$p" 2> /dev/null; done; chmod -R u+rwx "$T" 2> /dev/null; rm -rf "$T"; }
 trap cleanup EXIT
 mkdir -p "$T/bin" "$T/concord" "$T/home/.claude" "$T/pz"
-cp -p "$SRC"/concord.py "$SRC"/wt.py "$SRC"/*.md "$SRC"/*.conf "$T/concord/" && cp -Rp "$SRC/repo-notes" "$T/concord/"
+cp -p "$SRC"/concord.py "$SRC"/wt.py "$SRC"/govern.py "$SRC"/*.md "$SRC"/*.conf "$T/concord/" && cp -Rp "$SRC/repo-notes" "$T/concord/"
 rm -f "$T/concord/runs.jsonl"   # an installed copy holds an index
 # The test double. With FAKE_FILE set it is the executor: it records its input in $T/received.<FAKE_TAG>, writes "blue"
 # to FAKE_FILE when that input carries the amended instruction ("use blue") and "red" otherwise, marks
@@ -183,7 +186,8 @@ $DP --begin 1 --label planner --plan PLAN_N.md --repo "$M" --parent a1 > "$T/out
 [ $R1 -eq 2 ] && [ $R2 -eq 2 ] && has "Governance: on" && grep -qF "Governance: on" "$T/out2.txt" && [ ! -e "$RUNS/governance" ] \
   && ok "a ticket without 'Governance: on' refuses --parent on dispatch and --begin (exit 2, naming the opt-in line) and records nothing" \
   || { bad "--parent on an ungoverned ticket rc=$R1/$R2"; tail -2 "$T/out.txt" "$T/out2.txt"; }
-CMUX_WORKSPACE_ID=wA FAKE_FILE=n.txt FAKE_TAG=n $DP 1 --plan PLAN_N.md --via qwen --model fake/m --repo "$M" > "$T/out.txt" 2>&1; RC=$?; RN=$(rid)
+# FAKE_SLEEP=1: the executor still lives when the dispatcher reads its identity (an exited one reads as None on macOS)
+CMUX_WORKSPACE_ID=wA FAKE_FILE=n.txt FAKE_TAG=n FAKE_SLEEP=1 $DP 1 --plan PLAN_N.md --via qwen --model fake/m --repo "$M" > "$T/out.txt" 2>&1; RC=$?; RN=$(rid)
 [ $RC -eq 0 ] && [ -n "$RN" ] && [ "$(js "$RUNS/$RN/state.json" "m.get('assignment')")" = None ] \
   && ! grep -q "^GOVERNANCE:" "$RUNS/$RN/prompt.txt" && [ ! -e "$RUNS/governance" ] \
   && ok "an ungoverned dispatch records no assignment, and its prompt carries no GOVERNANCE line" \
@@ -516,6 +520,347 @@ REL=$(jl "$DECF" "[(r['kind'], r.get('seq'), r.get('assignment'), r.get('text'),
 [ $RC -eq 10 ] && has "DRIFT BLOCK" && [ "$REL" = "[('refusal', None, 'a1', 'owner says go', 'relayed')]" ] \
   && ok "relayed words at a drift block: the block stands (exit 10) and the words are recorded as a relayed refusal" \
   || { bad "relayed words at a drift block rc=$RC records $REL"; tail -2 "$T/out.txt"; }
+fi
+
+if sel W; then echo "== W. the decision control: the assignment tree, the control page, the impact preview, the write route, the decision page"
+if ! python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(1)' 2> /dev/null; then
+  echo "  SKIP W: local port binding is refused here (a sandbox?); run this section outside it"
+else
+cat > "$T/h.py" <<'PY'
+# The suite's browser: requests to govern.py serve (by default with the paired session's cookie and, for a write, the
+# X-Concord-Govern header and the server's Origin), and queries on the HTML it answers.
+import html.parser, http.client, json, os, sys, threading, time
+T = os.environ["T"]
+VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
+
+
+class El:
+    def __init__(self, tag, attrs, parent):
+        self.tag, self.attrs, self.parent, self.kids, self.parts = tag, attrs, parent, [], []
+
+    def text(self):
+        return "".join(p if isinstance(p, str) else p.text() for p in self.parts)
+
+    def walk(self):
+        yield self
+        for k in self.kids:
+            yield from k.walk()
+
+
+class Parser(html.parser.HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.root = self.cur = El("#root", {}, None)
+
+    def add(self, tag, attrs):
+        el = El(tag, {k: "" if v is None else v for k, v in attrs}, self.cur)
+        self.cur.kids.append(el)
+        self.cur.parts.append(el)
+        return el
+
+    def handle_starttag(self, tag, attrs):
+        el = self.add(tag, attrs)
+        if tag not in VOID:
+            self.cur = el
+
+    def handle_startendtag(self, tag, attrs):
+        self.add(tag, attrs)
+
+    def handle_endtag(self, tag):
+        n = self.cur
+        while n is not self.root and n.tag != tag:
+            n = n.parent
+        if n is not self.root:
+            self.cur = n.parent
+
+    def handle_data(self, data):
+        self.cur.parts.append(data)
+
+
+def has(el, k, v):
+    if k not in el.attrs:
+        return False
+    if v is None:
+        return True
+    return v in el.attrs[k].split() if k == "class" else el.attrs[k] == v
+
+
+def query(path, tag, filters):
+    """The TAG elements that match every filter, in document order: NAME (the attribute is present), NAME=VALUE (equal;
+    for class, one of its classes) and ^NAME=VALUE or ^NAME (an ancestor matches)."""
+    p = Parser()
+    p.feed(open(path, encoding="utf-8", errors="replace").read())
+    p.close()
+    out = []
+    for el in p.root.walk():
+        if el.tag != tag:
+            continue
+        ok = True
+        for f in filters:
+            up, f = f.startswith("^"), f.lstrip("^")
+            k, eq, v = f.partition("=")
+            v = v if eq else None
+            if up:
+                a = el.parent
+                while a is not None and not has(a, k, v):
+                    a = a.parent
+                ok = a is not None
+            else:
+                ok = has(el, k, v)
+            if not ok:
+                break
+        if ok:
+            out.append(el)
+    return out
+
+
+def request(port, method, path, opts):
+    cookie = open(T + "/cookie").read().strip() if os.path.exists(T + "/cookie") else ""
+    hdrs, body = {"Host": "127.0.0.1:%d" % port}, None
+    origin, send_cookie, send_header = "http://127.0.0.1:%d" % port, True, True
+    for o in opts:
+        k, _, v = o.partition("=")
+        if o == "nocookie":
+            send_cookie = False
+        elif o == "noheader":
+            send_header = False
+        elif k == "origin":
+            origin = v
+        elif k == "body":
+            body = v.encode("utf-8")
+    if send_cookie and cookie:
+        hdrs["Cookie"] = cookie
+    if method != "GET":
+        hdrs["Origin"] = origin
+        hdrs["Content-Type"] = "application/json"
+        if send_header:
+            hdrs["X-Concord-Govern"] = "1"
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+    c.request(method, path, body=body, headers=hdrs)
+    r = c.getresponse()
+    data = r.read()
+    c.close()
+    return r.status, [(k.lower(), v) for k, v in r.getheaders()], data
+
+
+cmd, a = sys.argv[1], sys.argv[2:]
+if cmd == "pair":        # PORT CODE: redeem the pairing code; the session cookie goes to $T/cookie
+    c = http.client.HTTPConnection("127.0.0.1", int(a[0]), timeout=60)
+    c.request("GET", "/pair/" + a[1], headers={"Host": "127.0.0.1:" + a[0]})
+    r = c.getresponse()
+    r.read()
+    open(T + "/cookie", "w").write((r.getheader("Set-Cookie") or "").split(";")[0])
+    print(r.status)
+elif cmd == "req":       # PORT METHOD PATH [nocookie] [noheader] [origin=O] [body=TEXT]: the status; body in $T/r.body
+    try:
+        status, headers, data = request(int(a[0]), a[1], a[2], a[3:])
+    except OSError as exc:
+        status, headers, data = 0, [], str(exc).encode()
+    open(T + "/r.headers", "w").write(json.dumps(headers))
+    open(T + "/r.body", "wb").write(data)
+    print(status)
+elif cmd == "hdr":       # NAME: that header of the last answer ("" when absent)
+    print(" | ".join(v for k, v in json.load(open(T + "/r.headers")) if k == a[0].lower()))
+elif cmd == "q":         # FILE TAG [FILTER...] OUT: OUT is count, text, or @NAME[,@NAME...] ("-" for an absent one)
+    els, out = query(a[0], a[1], a[2:-1]), a[-1]
+    if out == "count":
+        print(len(els))
+    elif out == "text":
+        print("\n".join(" ".join(e.text().split()) for e in els))
+    else:
+        names = [n.lstrip("@") for n in out.split(",")]
+        print("\n".join(":".join(e.attrs.get(n, "-") for n in names) for e in els))
+elif cmd == "race":      # PORT PATH BODY1 BODY2 DIR: BODY1 is posted and pauses at the commit point (DIR/commit.ready),
+    port, res = int(a[0]), {}    # then BODY2 is posted, then DIR/commit.go; prints both statuses, in that order
+    def post(n, body):
+        try:
+            res[n] = request(port, "POST", a[1], ["body=" + body])[0]
+        except OSError:
+            res[n] = 0
+    first = threading.Thread(target=post, args=(1, a[2]))
+    first.start()
+    ready, k = os.path.join(a[4], "commit.ready"), 0
+    while not os.path.exists(ready) and k < 100:
+        time.sleep(0.1)
+        k += 1
+    if os.path.exists(ready):
+        os.remove(ready)
+    second = threading.Thread(target=post, args=(2, a[3]))
+    second.start()
+    time.sleep(1.0)
+    open(os.path.join(a[4], "commit.go"), "w").close()
+    first.join(90)
+    second.join(90)
+    print(res.get(1, 0), res.get(2, 0))
+PY
+hp(){ python3 -I -B "$T/h.py" "$@"; }
+wr(){ hp req "$PORT" "$@"; }
+hq(){ hp q "$@"; }
+in_(){ case "$1" in *"$2"*) return 0;; esac; return 1; }
+# tsum DIR...: one digest of every file and folder below DIR (path, size, mtime, bytes): equal digests, nothing written
+tsum(){ python3 -I -B - "$@" <<'PY'
+import hashlib, os, sys
+h = hashlib.sha256()
+for top in sys.argv[1:]:
+    for d, dirs, files in os.walk(top):
+        dirs.sort()
+        h.update(("%s/ %d\n" % (d, os.lstat(d).st_mtime_ns)).encode())
+        for f in sorted(files):
+            p = os.path.join(d, f)
+            st = os.lstat(p)
+            h.update(("%s %d %d\n" % (p, st.st_size, st.st_mtime_ns)).encode())
+            if os.path.isfile(p) and not os.path.islink(p):
+                h.update(open(p, "rb").read())
+print(h.hexdigest())
+PY
+}
+# srv NAME [VAR=VALUE...]: govern.py serve on the main repository's records, in the background, then paired; sets SPID,
+# PORT and CODE
+srv(){ local name=$1 k=0; shift
+  env "$@" "$PY" "$T/concord/govern.py" serve --repo "$M" --port 0 --poll 0.2 --probe 1 > "$T/srv.$name.out" 2> "$T/srv.$name.err" & SPID=$!
+  while ! grep -q 'pairing URL' "$T/srv.$name.out" 2> /dev/null && kill -0 $SPID 2> /dev/null && [ $k -lt 600 ]; do sleep 0.1; k=$((k+1)); done
+  PORT=$(sed -n 's|.* at http://127\.0\.0\.1:\([0-9][0-9]*\)/$|\1|p' "$T/srv.$name.out" | head -1)
+  CODE=$(sed -n 's|.*pairing URL.*/pair/\([^ ]*\)$|\1|p' "$T/srv.$name.out" | head -1)
+  [ -n "$PORT" ] && [ -n "$CODE" ] && [ "$(hp pair "$PORT" "$CODE")" = 303 ]; }
+# bod KIND ASSIGNMENT TEXT [JSON FIELDS]: a body the control page sends; cbod SEQ KEY [JSON FIELDS]: the commit of the
+# amend of a2 to the owner's words
+bod(){ printf '{"kind": "%s", "assignment": "%s", "text": "%s"%s}' "$1" "$2" "$3" "${4:+, $4}"; }
+cbod(){ bod amend a2 "$WORDS" "\"expected_seq\": $1, \"key\": \"$2\"${3:+, $3}"; }
+nrec(){ if [ -f "$DECF" ]; then jl "$DECF" "len([r for r in m if r.get('task') == '$TK'])"; else echo 0; fi; }
+latest(){ if [ -f "$DECF" ]; then jl "$DECF" "max([r['seq'] for r in m if r.get('task') == '$TK' and type(r.get('seq')) is int] or [0])"; else echo 0; fi; }
+WORDS='use blue <script>alert(1)</script>'
+# The fixture: a1 the root (planner), a2 the first child (a PASS run that wrote c1.txt), a3 the second child (ended),
+# a4 the grandchild under a2 (aborted); a recorded estimate; and an ungoverned ticket TU with one run.
+ticket TW; W="$M/.claude/worktrees/TW"; TK=$(gpy "$W" 'print(task)')
+gw(){ local ph=$1; shift; $DP --begin "$ph" --plan PLAN_G.md --repo "$W" "$@" > "$T/out.txt" 2>&1; }
+gw 1 --label planner && $DP --abort "$(bid)" --repo "$W" > /dev/null 2>&1
+gw 2 --label implementer --parent a1; R2=$(bid); printf 'red\n' > "$W/c1.txt"
+$DP --end "$R2" --repo "$W" > /dev/null 2>&1; $DP --verdict "$R2" PASS --repo "$W" > /dev/null 2>&1
+gw 3 --label planner --parent a1; R3=$(bid); printf 'red\n' > "$W/c2.txt"; $DP --end "$R3" --repo "$W" > /dev/null 2>&1
+gw 4 --label implementer --parent a2 && $DP --abort "$(bid)" --repo "$W" > /dev/null 2>&1
+$DP --estimate --plan PLAN_G.md --repo "$W" > "$T/est.txt" 2>&1
+EST=$(js "$RUNS/drift.json" "format(float(m['tickets']['$TK']['estimate']), 'g')"); case "$EST" in ''|*[!0-9.e+-]*) EST="";; esac
+WF=$(js "$RUNS/$R2/meta.json" "' '.join(sorted(set((m.get('changed') or []) + (m.get('created') or []) + (m.get('deleted') or []))))")
+EXPW=""; for f in $WF; do EXPW="$EXPW$R2:$f "; done
+[ "$(js "$RUNS/$R2/meta.json" "m.get('verdict')")" = PASS ] && [ -n "$WF" ] && [ -n "$EST" ] \
+  || { echo "setup failed: section W's fixture (verdict of $R2, its files '$WF', the estimate '$EST')"; tail -3 "$T/est.txt"; exit 1; }
+$WT new TU --repo "$M" --no-fetch --base main > "$T/wt.TU.txt" 2>&1 || { echo "setup failed: wt.py new TU"; cat "$T/wt.TU.txt"; exit 1; }
+WU="$M/.claude/worktrees/TU"; plan_g "$WU"; perl -ni -e 'print unless /^Governance: on$/' "$WU/PLAN_G.md"
+approve PLAN_G.md "$WU" || exit 1; TKU=$(gpy "$WU" 'print(task)')
+$DP --begin 1 --label planner --plan PLAN_G.md --repo "$WU" > "$T/out.txt" 2>&1; $DP --abort "$(bid)" --repo "$WU" > /dev/null 2>&1
+srv w1 || { echo "setup failed: govern.py serve"; cat "$T/srv.w1.err"; exit 1; }
+
+TS=$(wr GET "/tasks/$TK/index.html")
+TREE=$(hq "$T/r.body" li class=assignment @data-assignment,@data-parent,@data-revision | tr '\n' ' ')
+LINK=$(hq "$T/r.body" a "href=decide/a2" count)
+DS=$(wr GET "/tasks/$TK/decide/a2")
+OPTS=$(hq "$T/r.body" option ^id=assignment @value | tr '\n' ' '); SELD=$(hq "$T/r.body" option ^id=assignment selected @value)
+CHAN=$(hq "$T/r.body" p class=channel text); SCR=$(hq "$T/r.body" script @src | tr '\n' ' ')
+FORM=$(hq "$T/r.body" form id=decide @data-preview,@data-commit); CBD=$(hq "$T/r.body" button id=commit-btn disabled count)
+BAN=$(hq "$T/r.body" p class=live text)
+JS=$(wr GET /assets/decide.js); JST=$(hp hdr content-type)
+SINKS=$(grep -c -E 'innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function' "$T/r.body")
+WH=$(grep -c 'X-Concord-Govern' "$T/r.body")
+wr GET "/tasks/$TKU/index.html" > /dev/null; UA=$(hq "$T/r.body" section class=assignments count)
+UD=$(wr GET "/tasks/$TKU/decide"); UP=$(wr POST "/tasks/$TKU/decisions/preview" "body=$(bod amend a1 x)")
+[ "$TS" = 200 ] && [ "$TREE" = "a1:-:0 a2:a1:0 a4:a2:0 a3:a1:0 " ] && [ "$LINK" -ge 1 ] 2> /dev/null && [ "$DS" = 200 ] \
+  && [ "$OPTS" = "a1 a2 a3 a4 " ] && [ "$SELD" = a2 ] && in_ "$CHAN" advisory && in_ "$CHAN" "no enforced approval exists" \
+  && [ "$SCR" = "/assets/decide.js " ] && [ "$FORM" = "/tasks/$TK/decisions/preview:/tasks/$TK/decisions" ] && [ "$CBD" = 1 ] \
+  && in_ "$BAN" "does not update itself" && ! in_ "$BAN" "updates itself every" \
+  && [ "$JS" = 200 ] && in_ "$JST" text/javascript && [ "$SINKS" = 0 ] && [ "$WH" -ge 1 ] 2> /dev/null \
+  && [ "$UA" = 0 ] && [ "$UD $UP" = "404 404" ] \
+  && ok "W1. the control only where decisions can be taken: the task page's assignment tree (a2 and a3 under a1, a4 under a2, each at revision 0) links each assignment to the control page, which offers every assignment, names the advisory channel and its reason, says it does not update itself, and loads only decide.js (no HTML sinks); an ungoverned task has neither (404)" \
+  || bad "W1 control: page $TS tree '$TREE' link $LINK / decide $DS options '$OPTS' selected '$SELD' channel '$CHAN' scripts '$SCR' form '$FORM' commit disabled $CBD banner '$BAN' / script $JS '$JST' sinks $SINKS header $WH / ungoverned: section $UA decide $UD preview $UP"
+
+SUM0=$(tsum "$RUNS" "$W")
+PS=$(wr POST "/tasks/$TK/decisions/preview" "body=$(bod amend a2 "$WORDS")"); P="$T/pv.html"; cp "$T/r.body" "$P"
+PV=$(hq "$P" section id=preview @data-ready,@data-expected-seq); KEY=$(hq "$P" section id=preview @data-key)
+AF=$(hq "$P" li class=affected @data-assignment,@data-revision-now,@data-revision-after | tr '\n' ' ')
+IND=$(hq "$P" li class=independent @data-assignment | tr '\n' ' ')
+RA2=$(hq "$P" li class=run ^data-assignment=a2 @data-run | tr '\n' ' ')
+RCK=$(hq "$P" li class=recheck @data-run | tr '\n' ' '); CRD=$(hq "$P" li class=credited @data-run | tr '\n' ' ')
+WRT=$(hq "$P" li class=written @data-run,@data-file | tr '\n' ' ')
+EXT=$(hq "$P" p class=external @data-recorded); GATE=$(hq "$P" p class=gate @data-gate)
+ETA=$(hq "$P" p class=eta @data-estimate); REDO=$(hq "$P" li class=redo @data-phase,@data-minutes | tr '\n' ' ')
+PCH=$(hq "$P" p class=channel text); WQ=$(hq "$P" blockquote class=words text); PSC=$(hq "$P" script count)
+SUM1=$(tsum "$RUNS" "$W")
+[ "$PS" = 200 ] && [ "$PV" = "yes:0" ] && [ ${#KEY} = 32 ] && [ -z "$(printf '%s' "$KEY" | tr -d '0-9a-f')" ] \
+  && [ "$AF" = "a2:0:1 a4:0:1 " ] && [ "$IND" = "a1 a3 " ] && [ "$RA2" = "$R2 " ] && [ "$RCK" = "$R2 " ] && [ "$CRD" = "$R2 " ] \
+  && [ "$WRT" = "$EXPW" ] && [ "$EXT" = no ] && [ "$GATE" = unchanged ] && [ "$ETA" = "$EST" ] && [ "$REDO" = "2: " ] \
+  && in_ "$PCH" advisory && [ "$WQ" = "$WORDS" ] && [ "$PSC" = 0 ] && [ "$SUM1" = "$SUM0" ] \
+  && ok "W2. the impact preview, derived by the server, records nothing: the amend of a2 governs a2 and the grandchild a4 (revision 0 to 1), a1 and a3 continue; a2's PASS run is evidence to check again and a run already credited, with the files it wrote; external actions are not recorded; no approved phase text changes; the recorded estimate and phase 2 to pass again; the advisory channel; a fresh key and the sequence it saw; the owner's words, <script> included, as text" \
+  || bad "W2 preview $PS: ready:seq '$PV' key '$KEY' affected '$AF' independent '$IND' runs of a2 '$RA2' recheck '$RCK' credited '$CRD' written '$WRT' (want '$EXPW') external '$EXT' gate '$GATE' estimate '$ETA' (want '$EST') redo '$REDO' channel '$PCH' words '$WQ' scripts $PSC; records unchanged: $([ "$SUM1" = "$SUM0" ] && echo yes || echo no)"
+
+PS3=$(wr POST "/tasks/$TK/decisions/preview" "body=$(bod amend a2 'use blue' '"scope": {"files": ["../outside.txt"]}')"); cp "$T/r.body" "$T/pv3.html"
+WR3=$(hq "$T/pv3.html" li class=will-refuse @data-code | tr '\n' ' '); G3=$(hq "$T/pv3.html" p class=gate @data-gate)
+RY3=$(hq "$T/pv3.html" section id=preview @data-ready); SUM2=$(tsum "$RUNS" "$W")
+[ "$PS3" = 200 ] && [ "$WR3" = "widens " ] && [ "$G3" = new-revision ] && [ "$RY3" = yes ] && [ "$SUM2" = "$SUM0" ] \
+  && ok "W3. the preview names what the backend will refuse before the commit: an amend whose files leave the plan's is a refusal (widens) whose gate cost is a new plan revision; nothing is recorded" \
+  || bad "W3 widening preview $PS3: refusals '$WR3' gate '$G3' ready '$RY3'; records unchanged: $([ "$SUM2" = "$SUM0" ] && echo yes || echo no)"
+
+G0=$(wr POST "/tasks/$TK/decisions" noheader "body=$(cbod 0 g0)")
+G1=$(wr POST "/tasks/$TK/decisions" "origin=http://attacker.example" "body=$(cbod 0 g1)")
+G2=$(wr POST "/tasks/$TK/decisions" nocookie "body=$(cbod 0 g2)")
+GP=$(wr GET "/tasks/$TK/decisions"); GA=$(hp hdr allow)
+[ "$G0 $G1 $G2" = "403 403 403" ] && [ "$GP $GA" = "405 POST" ] && [ "$(nrec)" = 0 ] \
+  && ok "W4. the decision route refuses a write without the X-Concord-Govern header, from a foreign Origin, or without the paired session (403), answers a GET with 405 (Allow: POST), and records nothing" \
+  || bad "W4 write gate: $G0 $G1 $G2, GET $GP '$GA', records $(nrec)"
+
+X1=$(wr POST "/tasks/$TK/decisions" "body=$(cbod 0 "$KEY" '"affected": ["a2"]')")
+X2=$(wr POST "/tasks/$TK/decisions" "body=$(cbod 0 "$KEY" '"source": "owner-page"')")
+X3=$(wr POST "/tasks/$TK/decisions" "body=[1, 2]")
+X4=$(wr POST "/tasks/$TK/decisions" "body=$(bod hold a2 stop "\"release_condition\": \"phase:$(printf '%05000d' 0 | tr 0 9)\", \"expected_seq\": 0, \"key\": \"x4\"")")
+X5=$(wr POST "/tasks/$TK/decisions" "body=$(bod amend a2 'use \ud800 green' '"expected_seq": 0, "key": "x5"')"); N0=$(nrec)
+C1=$(wr POST "/tasks/$TK/decisions" "body=$(cbod 0 "$KEY")"); LOC=$(hp hdr location); cp "$T/r.body" "$T/c1.json"
+kill -9 "$SPID" 2> /dev/null; wait "$SPID" 2> /dev/null           # the server dies right after the commit
+D1=$(js "$T/c1.json" "m['decision']['id']")
+CJ=$(js "$T/c1.json" "(m['status'], m['decision']['seq'], m['decision']['affected'], m['decision']['source'], m['decision']['key'] == '$KEY', m['link'])")
+TXT=$(if [ -f "$DECF" ]; then jl "$DECF" "[r['text'] for r in m if r.get('task') == '$TK']"; fi)
+[ "$X1 $X2 $X3 $X4 $X5" = "400 400 400 400 400" ] && [ "$N0" = 0 ] && [ "$C1" = 201 ] && [ "$LOC" = "/tasks/$TK/decisions/$D1" ] \
+  && [ "$CJ" = "('committed', 1, ['a2', 'a4'], 'owner-page', True, '/tasks/$TK/decisions/$D1')" ] && [ "$TXT" = "['$WORDS']" ] \
+  && ok "W5. a commit through the route: 201 with the decision's Location, the affected assignments derived by the server (a2 and the grandchild a4), source owner-page, the preview's key, the owner's exact words; a body that sends affected or source, is not a JSON object, names a release phase too long to read, or holds a lone surrogate in its text, gets 400 and records nothing" \
+  || bad "W5 commit: bad bodies $X1 $X2 $X3 $X4 $X5 (records $N0), commit $C1 location '$LOC' result $CJ texts $TXT"
+
+mkdir -p "$T/pw"
+srv w2 "CONCORD_TEST_PAUSE=commit:$T/pw" || { echo "setup failed: govern.py serve after the restart"; cat "$T/srv.w2.err"; exit 1; }
+R1S=$(wr POST "/tasks/$TK/decisions" "body=$(cbod 0 "$KEY")"); DUP=$(js "$T/r.body" "(m['status'], m['decision']['id'], m['decision']['seq'])")
+ST1=$(wr POST "/tasks/$TK/decisions" "body=$(cbod 0 k-late)"); STL=$(js "$T/r.body" "(m['status'], m['latest_seq'], [d['id'] for d in m['decisions']])")
+SEQS=$(if [ -f "$DECF" ]; then jl "$DECF" "[r.get('seq') for r in m if r.get('task') == '$TK']"; fi)
+[ "$R1S" = 200 ] && [ "$DUP" = "('duplicate', '$D1', 1)" ] && [ "$ST1" = 409 ] && [ "$STL" = "('stale', 1, ['$D1'])" ] && [ "$SEQS" = "[1]" ] \
+  && ok "W6. after a restart right after the commit: one decision and one sequence advance; the retry with the same key gets the original result (200, duplicate), and a submission against the old sequence gets 409 with the current decisions; neither records anything" \
+  || bad "W6 after the restart: retry $R1S $DUP, stale $ST1 $STL, sequences $SEQS"
+
+LS=$(latest)
+RACE=$(hp race "$PORT" "/tasks/$TK/decisions" "$(bod amend a3 'use green' "\"expected_seq\": $LS, \"key\": \"r1\"")" \
+  "$(bod amend a3 'use green' "\"expected_seq\": $LS, \"key\": \"r2\"")" "$T/pw")
+NEXT=$(if [ -f "$DECF" ]; then jl "$DECF" "len([r for r in m if r.get('task') == '$TK' and r.get('seq') == $((LS + 1))])"; fi)
+[ "$RACE" = "201 409" ] && [ "$NEXT" = 1 ] \
+  && ok "W7. two commits at once in one server, the first held inside the decision lock: it commits, the second finds the sequence moved (409); one record takes the next sequence" \
+  || bad "W7 two commits at once: statuses '$RACE' (want '201 409'), records at sequence $((LS + 1)): $NEXT"
+
+FAKE_FILE=c1.txt FAKE_TAG=w8 $DP 2 --plan PLAN_G.md --via qwen --model fake/m --no-baseline --repo "$W" > "$T/out.txt" 2>&1; RW=$(rid)
+DPS=$(wr GET "/tasks/$TK/decisions/$D1"); DPG="$T/dp.html"; cp "$T/r.body" "$DPG"
+SA2=$(hq "$DPG" li class=state data-assignment=a2 @data-state | tr '\n' '|')
+SA4=$(hq "$DPG" li class=state data-assignment=a4 @data-state | tr '\n' '|')
+DCH=$(hq "$DPG" span class=v ^data-fact=channel text); DTX=$(hq "$DPG" span class=v ^data-fact=text text)
+DSC=$(hq "$DPG" script @src | tr '\n' ' ')
+[ "$DPS" = 200 ] && [ -n "$RW" ] && in_ "$SA2" "recorded|" && in_ "$SA2" "prepared|" && in_ "$SA2" "opened|" && in_ "$SA2" "started|" \
+  && in_ "$SA2" "not observable|" && ! in_ "$SA2" worker-acknowledged && [ "$SA4" = "recorded|" ] \
+  && [ "$DCH" = "advisory (no enforced approval exists)" ] && [ "$DTX" = "$WORDS" ] && [ "$DSC" = "/assets/live.js " ] \
+  && ok "W8. the decision page shows each instruction state from its own evidence: a2's replacement (a qwen run) recorded, prepared, opened and started, its acknowledgement not observable and never claimed; a4 recorded only; the channel advisory with its reason; the owner's words, <script> included, as text" \
+  || bad "W8 decision page $DPS (replacement $RW): a2 '$SA2' a4 '$SA4' channel '$DCH' text '$DTX' scripts '$DSC'"
+
+LS=$(latest)
+HS=$(wr POST "/tasks/$TK/decisions" "body=$(bod hold a1 'owner stop' "\"release_condition\": \"owner\", \"expected_seq\": $LS, \"key\": \"h1\"")")
+DH=$(js "$T/r.body" "m['decision']['id']")
+RLS=$(wr POST "/tasks/$TK/decisions" "body=$(bod release a1 'go on' "\"hold\": \"$DH\", \"expected_seq\": $((LS + 1)), \"key\": \"h2\"")")
+RLJ=$(js "$T/r.body" "(m['status'], m['decision']['kind'], m['decision']['request_kind'], m['decision']['seq'], m['decision'].get('hold'))")
+wr GET "/tasks/$TK/index.html" > /dev/null; HELD=$(hq "$T/r.body" span class=hold "data-hold=$DH" count)
+[ "$HS" = 201 ] && [ "$RLS" = 422 ] && [ "$RLJ" = "('refused', 'refusal', 'release', None, '$DH')" ] && [ "$HELD" = 4 ] \
+  && ok "W9. a release through the route names its hold: an owner hold's release is refused (422) and recorded with no sequence, and the task page still shows the hold on a1 and on every assignment below it" \
+  || bad "W9 release: hold $HS ($DH), release $RLS $RLJ, assignments shown held: $HELD"
+kill -9 "$SPID" 2> /dev/null; wait "$SPID" 2> /dev/null
+fi
 fi
 
 echo
