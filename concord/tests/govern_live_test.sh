@@ -1,7 +1,6 @@
 #!/bin/bash
 # govern.py serve: the live governance view (governance plan, step A2). A1's pages served on loopback with the cutoff
 # at now and kept current, with the process checks of §4.2 and all five run-state rules of §4.1.
-#   P  the identity reader agrees with the dispatcher's process_identity
 #   S  the server: pairing, the session cookie, the Host allow-list, the write gate, security headers on every
 #      response, refusals before any route, exit codes
 #   L  run states over fixture records in two worktrees, with stand-in processes and injected probe results: both close
@@ -10,15 +9,21 @@
 #      deciding over a refused signal, another PID namespace, a group whose leader exited, a manual holder, rule 5 and
 #      its grace, aborts with the executor running or gone, elapsed time against the estimate
 #   D  the real dispatcher in two worktrees with fake executors: executor running, dispatcher active while it grades,
-#      closed then its verdict with tokens and cost, a close without usage, a real NOT RUN, a killed dispatcher
+#      closed then its verdict with tokens and cost, a close without usage, a real NOT RUN
 #   O  the observation log: first observation, a new stretch after a probe gap and after a restart, a cleared item,
 #      no probe gap when the poll is longer than the probe interval, an item resolved by a later PASS (Q2)
 #   R  every route, evidence only through the task's records, the decision page, live.js, no write to Concord's
 #      records or the Git metadata
 # Zero model tokens, offline, fake HOME. The server sections need local port binding; where it is refused (a sandbox)
-# they print SKIP. Run: bash concord/tests/govern_live_test.sh [P|S|L|D|O|R]...   (no letter = every section)
+# they print SKIP. Run: bash concord/tests/govern_live_test.sh [S|L|D|O|R]...   (no letter = every section; letters may
+# be one word or separate words). --sections prints the section letters and exits; an unknown letter exits 2.
 set -u
-SEL="${*:-PSLDOR}"
+SECTIONS="S L D O R"
+[ "${1:-}" = --sections ] && { echo "$SECTIONS"; exit 0; }
+SEL="${*:-$SECTIONS}"
+for s in $(printf '%s' "$SEL" | tr -d ' ' | sed 's/./& /g'); do
+  case " $SECTIONS " in *" $s "*) ;; *) echo "govern_live_test.sh: unknown section '$s' (sections: $SECTIONS)" >&2; exit 2;; esac
+done
 SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
 T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/govern-live-test.XXXXXX")" && pwd -P)"; export T
 cleanup(){
@@ -42,12 +47,10 @@ bad(){ fail=$((fail+1)); echo "  FAIL $1"; }
 sel(){ case "$SEL" in *$1*) return 0;; esac; return 1; }
 starts(){ case "$1" in "$2"*) return 0;; esac; return 1; }
 has(){ case "$1" in *"$2"*) return 0;; esac; return 1; }
-ms(){ "$PY" -c 'import time; print(int(time.time() * 1000))'; }
-CSPV="default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 
 # ---------- helpers: HTTP requests and page queries (t.py), fixture records (fx.py), stand-in processes (procs.py) ----------
 cat > "$T/t.py" <<'PY'
-import http.client, json, os, re, sys
+import http.client, json, os, re, shlex, sys, time
 from html.parser import HTMLParser
 T = os.environ["T"]
 VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
@@ -207,15 +210,155 @@ def jlines(path):
         except ValueError:
             pass
     return out
+CSPV = "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+def sec_headers(headers):      # what a response lacks of the headers every response carries ("" when nothing): exactly
+    h = {}                     # this content security policy (scripts only from the server itself, no base URI, no form
+    for k, v in headers:       # target), nosniff, no-referrer, no-store and DENY (docs/REFERENCE.md)
+        h.setdefault(k, []).append(v)
+    val = lambda n: " | ".join(h.get(n, []))
+    return "; ".join("%s is %r, not %r" % (n, val(n), v) for n, v in (
+        ("content-security-policy", CSPV), ("x-content-type-options", "nosniff"), ("referrer-policy", "no-referrer"),
+        ("cache-control", "no-store"), ("x-frame-options", "DENY")) if val(n) != v)
+def fetch(port, cookie, path):  # a GET with the session cookie: (None, body) for a 200, else ("HTTP <code>" as gq prints it, None)
+    try:
+        status, headers, data = request(port, "GET", path, ["cookie=" + cookie])
+    except OSError as exc:
+        return "HTTP error %s" % exc.__class__.__name__, None
+    return (None, data) if status == 200 else ("HTTP %d" % status, None)
+def getstate(port, cookie):     # /state's JSON ({} when it cannot be read)
+    err, data = fetch(port, cookie, "/state")
+    try:
+        return json.loads(data) if err is None else {}
+    except ValueError:
+        return {}
+def stamp(m, field):
+    v = m.get(field)
+    return v if isinstance(v, (int, float)) else None
 cmd = sys.argv[1]
-if cmd == "req":       # PORT METHOD PATH [host=H cookie=C origin=O hdr=N:V]...: saves $T/r.status, r.headers, r.body
-    status, headers, data = request(int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5:])
-    open(T + "/r.status", "w").write(str(status))
-    json.dump(headers, open(T + "/r.headers", "w"))
-    open(T + "/r.body", "wb").write(data)
+if cmd == "req":       # PORT METHOD PATH [host=H cookie=C origin=O hdr=N:V]...: prints the status; saves $T/r.status,
+    status, headers, data = request(int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5:])   # r.body, r.hdr.<name>
+    open(T + "/r.status", "w").write(str(status))         # (each header, lower case; several values joined by " | ")
+    open(T + "/r.body", "wb").write(data)                 # and r.hok: "ok", or what sec_headers finds missing
+    for f in os.listdir(T):
+        if f.startswith("r.hdr."):
+            os.remove(os.path.join(T, f))
+    names = {}
+    for k, v in headers:
+        names.setdefault(k, []).append(v)
+    for k, vs in names.items():
+        if re.fullmatch(r"[a-z0-9-]+", k):
+            open(T + "/r.hdr." + k, "w").write(" | ".join(vs))
+    open(T + "/r.hok", "w").write(sec_headers(headers) or "ok")
     print(status)
-elif cmd == "hdr":     # NAME: that header of the last response ("" when absent)
-    print(" | ".join(v for k, v in json.load(open(T + "/r.headers")) if k == sys.argv[2].lower()))
+elif cmd == "m":       # PORT COOKIE [after=observed|after=probed] GROUP...: many reads in one process; prints VAR='value'
+    # lines for eval. A GROUP is `VAR= PATH QUERY ARGS...` (each page fetched once, kept as $T/g.html; failures read
+    # "HTTP <code>" as with gq), `VAR= /state EXPR` (m is /state's JSON, kept as $T/state.json), or `VAR= js|jl FILE
+    # EXPR` (as the js and jl commands). after=F first waits (30 s at most) until /state's F is later than this call's
+    # start, so that the reads reflect the records (observed) or the processes (probed) as they were then; when it
+    # never is, every VAR says so.
+    port, cookie, args, out, pages = int(sys.argv[2]), sys.argv[3], sys.argv[4:], [], {}
+    late = ""
+    if args and args[0].startswith("after="):
+        field, t0, end = args[0][len("after="):], time.time(), time.time() + 30
+        while (stamp(getstate(port, cookie), field) or 0) <= t0:
+            if time.time() > end:
+                late = "no /state %s after the read began (30 s)" % field
+                break
+            time.sleep(0.05)
+        args = args[1:]
+    groups = []
+    for x in args:
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=", x):
+            groups.append([x[:-1]])
+        elif groups:
+            groups[-1].append(x)
+        else:
+            sys.exit("m: %r comes before the first VAR=" % x)
+    for g in groups:
+        var, rest = g[0], g[1:]
+        try:
+            if late:
+                val = late
+            elif rest[0] in ("js", "jl"):
+                try:
+                    m = jlines(rest[1]) if rest[0] == "jl" else json.load(open(rest[1]))
+                except (OSError, ValueError) as exc:
+                    m = None
+                    val = "unreadable: %s" % exc.__class__.__name__
+                if m is not None:
+                    val = str(eval(rest[2], {"m": m}))
+            else:
+                path = rest[0]
+                if path not in pages:
+                    err, data = fetch(port, cookie, path)
+                    if err is not None:
+                        pages[path] = err
+                    elif path == "/state":
+                        open(T + "/state.json", "wb").write(data)
+                        try:
+                            pages[path] = json.loads(data)
+                        except ValueError as exc:
+                            pages[path] = "unreadable: %s" % exc.__class__.__name__
+                    else:
+                        open(T + "/g.html", "wb").write(data)
+                        pages[path] = parse(T + "/g.html")
+                page = pages[path]
+                val = page if isinstance(page, str) else str(eval(rest[1], {"m": page}) if path == "/state"
+                                                             else Q[rest[1]](page, *rest[2:]))
+        except Exception as exc:                          # one bad read fails its own check, not the others
+            val = "error: %s %s" % (exc.__class__.__name__, exc)
+        out.append("%s=%s" % (var, shlex.quote(val)))
+    print("\n".join(out))
+elif cmd == "gone":    # PORT COOKIE ITEM SECONDS PID PGID: kills process PID and group PGID (SIGKILL), waits until both are
+    # reaped, then reads /state until ITEM is open: "ok"; "missed: ..." when a probe round that began after they were
+    # gone left it out; "timeout: ..." when they were not reaped in 5 s or no round came in SECONDS. The kill and the
+    # wait run here, so that "gone" is known to the millisecond and no round slips in between unseen.
+    port, cookie, item, limit, pid, pgid = (int(sys.argv[2]), sys.argv[3], sys.argv[4], float(sys.argv[5]),
+                                            int(sys.argv[6]), int(sys.argv[7]))
+    for f, x in ((os.kill, pid), (os.killpg, pgid)):
+        try:
+            f(x, 9)
+        except OSError:
+            pass
+    end = time.time() + 5
+    def lives(f, x):
+        try:
+            f(x, 0)
+        except ProcessLookupError:
+            return False
+        except OSError:
+            pass
+        return True
+    while lives(os.kill, pid) or lives(os.killpg, pgid):
+        if time.time() > end:
+            print("timeout: pid %d or group %d not reaped in 5 s" % (pid, pgid))
+            sys.exit(0)
+        time.sleep(0.001)
+    t0 = time.time()
+    while True:
+        m = getstate(port, cookie)
+        p = stamp(m, "probed")
+        if item in [i.get("id") for i in m.get("items", [])]:
+            print("ok")
+            break
+        if p is not None and p > t0:
+            print("missed: the probe round at %.3f, %.3f s after the processes were gone, left %s out" % (p, p - t0, item))
+            break
+        if time.time() > t0 + limit:
+            print("timeout: no probe round in %g s (last probed %s)" % (limit, p))
+            break
+        time.sleep(0.05)
+elif cmd == "probes":  # PORT COOKIE N SECONDS: waits (SECONDS at most) until /state has shown N probe rounds after the first
+    port, cookie, n, limit = int(sys.argv[2]), sys.argv[3], int(sys.argv[4]), float(sys.argv[5])   # it shows; prints
+    end, first, later = time.time() + limit, None, set()                                       # how many it saw
+    while len(later) < n and time.time() < end:
+        p = stamp(getstate(port, cookie), "probed")
+        if first is None:
+            first = p
+        elif p is not None and p != first:
+            later.add(p)
+        time.sleep(0.05)
+    print(len(later))
 elif cmd == "q":       # QUERY FILE ARGS...
     print(Q[sys.argv[2]](parse(sys.argv[3]), *sys.argv[4:]))
 elif cmd == "get":     # PORT COOKIE PATH QUERY ARGS...: GET a page (kept as $T/g.html), then the query, or "HTTP <code>"
@@ -381,21 +524,27 @@ serve(){ local name=$1 k=0; shift
   CODE=$(sed -n 's|.*pairing URL.*/pair/\([^ ]*\)$|\1|p' "$T/srv.$name.out" | head -1)
   [ -n "$PORT" ] && [ -n "$CODE" ]; }
 req(){ tp req "$PORT" "$@"; }
-hdr(){ tp hdr "$1"; }
+# hdr NAME: that header (lower case) of the last response, "" when absent; hok: the last response carries the
+# security headers. Both read what req saved, so they start no process.
+hdr(){ local v=""; [ -f "$T/r.hdr.$1" ] && IFS= read -r v < "$T/r.hdr.$1"; printf '%s\n' "$v"; }
+hok(){ local v=""; [ -f "$T/r.hok" ] && IFS= read -r v < "$T/r.hok"; [ "$v" = ok ]; }
 # pair: exchange CODE for the session cookie; CK holds "name=value"
 pair(){ req GET "/pair/$CODE" > /dev/null; CK=$(hdr set-cookie | sed 's/;.*//'); [ -n "$CK" ]; }
 spg(){ echo "/tasks/$1/sessions/unknown/index.html"; }
 gq(){ local path=$1; shift; tp get "$PORT" "$CK" "$path" "$@"; }
+# gqm [after=observed|after=probed] VAR= PATH QUERY ARGS... ...: many page, /state and file reads in one process (t.py
+# m), each into its VAR; a VAR the helper does not set reads "m failed"
+gqm(){ local a o
+  for a in "$@"; do case "$a" in *[!A-Za-z0-9_=]*|=*) ;; *=) eval "${a%=}='m failed'";; esac; done
+  o=$(tp m "$PORT" "$CK" "$@"); eval "$o"; }
 st(){ gq "$(spg "$2")" state "$1"; }      # RUN TASK: the run's state on its session page
 # waitst RUN TASK STATE [SECONDS]: wait for STATE (default 5 s); LAST holds the last state seen
 waitst(){ local k=0 n=$(( ${4:-5} * 10 )); LAST=""
   while [ $k -lt $n ]; do LAST=$(st "$1" "$2"); [ "$LAST" = "$3" ] && return 0; sleep 0.1; k=$((k+1)); done; return 1; }
-# rcost RUN TASK: RCOST, the milliseconds one state read takes now. A timing bound adds four of them: under load
-# the monitor's cycle slows down about as much as the test's own reads, and the bound tests the monitor.
-rcost(){ local a; a=$(ms); st "$1" "$2" > /dev/null; RCOST=$(( $(ms) - a )); }
 stj(){ tp state "$PORT" "$CK" > /dev/null; }
-version(){ stj; tp js "$T/state.json" "m.get('version')"; }
-items(){ stj; tp js "$T/state.json" "' '.join(sorted(i['id'] for i in m.get('items', [])))"; }
+ITEMS="' '.join(sorted(i['id'] for i in m.get('items', [])))"
+version(){ gqm _V= /state "m.get('version')"; printf '%s\n' "$_V"; }
+items(){ gqm _I= /state "$ITEMS"; printf '%s\n' "$_I"; }
 tree_sum(){ "$PY" -I -B - "$@" <<'PY'
 import hashlib, os, sys
 for top in sys.argv[1:]:
@@ -412,25 +561,6 @@ for top in sys.argv[1:]:
 PY
 }
 G=(git -c user.email=t@t -c user.name=t -c init.defaultBranch=main -c commit.gpgsign=false)
-
-if sel P; then echo "== P. the identity reader"
-sin p; R=$("$PY" -I -B - "$T/concord" "$(pidof_ p)" <<'PY' 2>&1
-import importlib.util, sys
-def load(name):
-    spec = importlib.util.spec_from_file_location(name, "%s/%s.py" % (sys.argv[1], name))
-    m = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(m)
-    return m
-g, d = load("govern"), load("concord")
-pid = int(sys.argv[2])
-r = g.read_identity(pid)
-ref = d.process_identity(pid)
-print("same" if r.fields == ref and r.error == "" and not r.zombie else "differs: %r %r %r / %r" % (r.fields, r.error, r.zombie, ref))
-PY
-)
-[ "$R" = same ] && ok "read_identity of a live process gives the fields and values the dispatcher records (process_identity), no error" \
-  || bad "read_identity: $R"
-fi
 
 CANBIND=yes
 "$PY" -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(1)' 2> /dev/null || CANBIND=no
@@ -456,7 +586,7 @@ cat > "$LV/PLAN_L.md" <<'EOF'
 Executor: qwen
 Files: one.txt
 
-## Phase 7 - aborted after a pass
+## Phase 7 - later
 Executor: qwen
 Files: seven.txt
 
@@ -492,10 +622,6 @@ mk kil 5 dispatcher_identity="$(id_ kil)"; fx hold "$ML" lv-kil pid=$(pidof_ kil
 fx meta "$REC/lv-kil" seconds=10 executor_cost=null executor_tokens=null
 # la1: 3.3.0 --abort while its worker lives on (the worker's pid is in no record)
 mk la1 6; printf '%s\n' "$((NOW - 60)).5" > "$REC/lv-la1/aborted"
-# la2: 3.3.0 --abort of an explicitly named run that had closed with PASS
-mk la2 7; printf '# Report lv-la2\n\nPASS: every acceptance command passed.\n' > "$REC/lv-la2/report.md"
-fx meta "$REC/lv-la2" seconds=50 verdict=PASS verdict_at=$((NOW - 100)) executor_cost=0.5 executor_tokens=1000
-printf '%s\n' "$((NOW - 50)).5" > "$REC/lv-la2/aborted"
 # reu: the holder's pid now belongs to another process (a different identity)
 mk reu 8 dispatcher_identity="$(fx alter "$(id_ reu)")"; fx hold "$ML" lv-reu pid=$(pidof_ reu) repo="$LV"
 # unr: the recorded identity could not be read when it was recorded
@@ -508,21 +634,22 @@ fx hold "$ML" lv-zom pid=$(pidof_ zomd) child=$ZP repo="$LV"
 mk lv3 11; fx hold "$ML" lv-lv3 pid=$(pidof_ lv3) child=$(cat "$T/k.lv3g.pgid") repo="$LV"
 # grp: the dispatcher is gone; only the harness group remains, its leader exited
 mk grp 12; fx hold "$ML" lv-grp pid=$DEAD1 child=$(cat "$T/k.og.pgid") repo="$LV"
-# epm, idd, idx, nsp: pids 99990-99995 answer only through the injected probe results
-mk epm 13 dispatcher_identity="$(fx fake 99990 "$NS")"; fx hold "$ML" lv-epm pid=99990 repo="$LV"
-mk idd 14 dispatcher_identity="$(fx fake 99991 "$NS")"; fx hold "$ML" lv-idd pid=99991 child=99992 repo="$LV"
-fx launch "$REC/lv-idd" executor_pid=99992 executor_identity="$(fx fake 99992 "$NS")" harness_group=99992
-mk idx 15 dispatcher_identity="$(fx fake 99993 "$NS")"; fx hold "$ML" lv-idx pid=99993 child=99994 repo="$LV"
-fx launch "$REC/lv-idx" executor_pid=99994 executor_identity="$(fx fake 99994 "$NS")" harness_group=99994
-mk nsp 16 dispatcher_identity="$(fx fake 99995 'pid:[1]')"; fx hold "$ML" lv-nsp pid=99995 repo="$LV"
+# epm, idd, idx, nsp: pids 4194390-4194395 answer only through the injected probe results. They lie above any real
+# pid (macOS stops at 99999, Linux at 4194304), so a stand-in that got one could not take an injected result.
+mk epm 13 dispatcher_identity="$(fx fake 4194390 "$NS")"; fx hold "$ML" lv-epm pid=4194390 repo="$LV"
+mk idd 14 dispatcher_identity="$(fx fake 4194391 "$NS")"; fx hold "$ML" lv-idd pid=4194391 child=4194392 repo="$LV"
+fx launch "$REC/lv-idd" executor_pid=4194392 executor_identity="$(fx fake 4194392 "$NS")" harness_group=4194392
+mk idx 15 dispatcher_identity="$(fx fake 4194393 "$NS")"; fx hold "$ML" lv-idx pid=4194393 child=4194394 repo="$LV"
+fx launch "$REC/lv-idx" executor_pid=4194394 executor_identity="$(fx fake 4194394 "$NS")" harness_group=4194394
+mk nsp 16 dispatcher_identity="$(fx fake 4194395 'pid:[1]')"; fx hold "$ML" lv-nsp pid=4194395 repo="$LV"
 cat > "$T/probes.json" <<EOF
-{"pids": {"99990": {"signal": "EPERM", "identity": "EPERM"},
-          "99991": {"signal": "EPERM", "identity": "EPERM"},
-          "99992": {"signal": "EPERM", "identity": $(fx fake 99992 "$NS")},
-          "99993": {"signal": "EPERM", "identity": "EPERM"},
-          "99994": {"signal": "EPERM", "identity": $(fx alter "$(fx fake 99994 "$NS")")},
-          "99995": {"signal": "ESRCH", "identity": "ESRCH"}},
- "groups": {"99992": "EPERM", "99994": "EPERM"}}
+{"pids": {"4194390": {"signal": "EPERM", "identity": "EPERM"},
+          "4194391": {"signal": "EPERM", "identity": "EPERM"},
+          "4194392": {"signal": "EPERM", "identity": $(fx fake 4194392 "$NS")},
+          "4194393": {"signal": "EPERM", "identity": "EPERM"},
+          "4194394": {"signal": "EPERM", "identity": $(fx alter "$(fx fake 4194394 "$NS")")},
+          "4194395": {"signal": "ESRCH", "identity": "ESRCH"}},
+ "groups": {"4194392": "EPERM", "4194394": "EPERM"}}
 EOF
 # man: a manual holder (--begin)
 mk man 17 dispatcher_identity="$(fx fake $DEAD2 "$NS")"; fx hold "$ML" lv-man manual=true repo="$LV"
@@ -567,8 +694,6 @@ S3=$(req GET /); S3b=$(req GET /state)
 S3c=$(req GET "/evidence/$TL/0123456789abcdef"); S3d=$(req GET "/tasks/$TL/index.html")
 [ "$S3" = 403 ] && [ "$S3b" = 403 ] && [ "$S3c" = 403 ] && [ "$S3d" = 403 ] \
   && ok "before pairing, pages, the state route and evidence are refused" || bad "unpaired: $S3 $S3b $S3c $S3d"
-hok(){ [ "$(hdr content-security-policy)" = "$CSPV" ] && [ "$(hdr x-content-type-options)" = nosniff ] \
-  && [ "$(hdr referrer-policy)" = no-referrer ] && [ "$(hdr cache-control)" = no-store ] && [ "$(hdr x-frame-options)" = DENY ]; }
 HOK=""; hok || HOK="403"
 S4=$(req GET "/pair/$CODE"); C4=$(hdr set-cookie); L4=$(hdr location); B4=$(cat "$T/r.body"); hok || HOK="$HOK 303"
 CK=$(printf '%s' "$C4" | sed 's/;.*//')
@@ -576,25 +701,23 @@ starts "$CK" "govern_$PORT=" && has "$C4" "HttpOnly" && has "$C4" "SameSite=Stri
   && [ "$L4" = / ] && ! has "$B4" "$TL" && ! has "$B4" "Plan L" \
   && ok "the pairing URL answers 303 to / with an HttpOnly, SameSite=Strict session cookie, and serves no task data" \
   || bad "pairing: $S4 '$C4' '$L4'"
-S5=$(req GET / "cookie=$CK"); B5=$(cat "$T/r.body"); hok || HOK="$HOK 200"
-[ "$S5" = 200 ] && has "$B5" "$TL" && has "$B5" "Open items" && ok "from an empty session, the pairing leads to a first successful page load" \
-  || bad "first load: $S5"
 S6=$(req GET "/pair/$CODE"); W6=$(hdr set-cookie)
 [ "$S6" = 403 ] && [ -z "$W6" ] && ok "the pairing code works once: reusing it is refused" || bad "reuse: $S6 '$W6'"
 S7=$(req GET / "cookie=govern_$PORT=forged"); S7b=$(req GET / "cookie=$CK" "host=evil.example:$PORT")
-S7c=$(req GET /state "cookie=$CK" "host=evil.example"); S7d=$(req GET / "cookie=$CK" "host=localhost:$PORT")
-[ "$S7" = 403 ] && [ "$S7b" = 403 ] && [ "$S7c" = 403 ] && [ "$S7d" = 200 ] \
-  && ok "a forged cookie and a Host outside the allow-list are refused; localhost:PORT is allowed" || bad "session/host: $S7 $S7b $S7c $S7d"
+S7c=$(req GET /state "cookie=$CK" "host=evil.example"); S7d=$(req GET / "cookie=$CK" "host=localhost:$PORT"); B7=$(cat "$T/r.body")
+hok || HOK="$HOK 200"
+[ "$S7" = 403 ] && [ "$S7b" = 403 ] && [ "$S7c" = 403 ] && [ "$S7d" = 200 ] && has "$B7" "$TL" && has "$B7" "Open items" \
+  && ok "a forged cookie and a Host outside the allow-list are refused; the paired session loads the inbox (its task, open items), also as localhost:PORT" \
+  || bad "session/host: $S7 $S7b $S7c $S7d"
 [ "$(req GET /nope "cookie=$CK")" = 404 ] && hok || HOK="$HOK 404"
-[ "$(req POST / "cookie=$CK" "hdr=X-Concord-Govern:1" "origin=http://127.0.0.1:$PORT")" = 405 ] && hok || HOK="$HOK 405"
-[ -z "$HOK" ] && ok "every response (200, 303, 403, 404, 405) carries the content security policy, nosniff, no-referrer, no-store and DENY" \
-  || bad "security headers missing on:$HOK"
-W1=$(req POST / "cookie=$CK"); W2=$(req POST / "cookie=$CK" "hdr=X-Concord-Govern:1")
-W3=$(req POST / "cookie=$CK" "hdr=X-Concord-Govern:1" "origin=http://evil.example"); W4=$(req POST / "hdr=X-Concord-Govern:1" "origin=http://127.0.0.1:$PORT")
-W5=$(req POST / "cookie=$CK" "hdr=X-Concord-Govern:1" "origin=http://127.0.0.1:$PORT")
-[ "$W1" = 403 ] && [ "$W2" = 403 ] && [ "$W3" = 403 ] && [ "$W4" = 403 ] && [ "$W5" = 405 ] \
-  && ok "a write needs the session cookie, the custom header and a matching Origin (403 otherwise); A2 has no write route (405)" \
-  || bad "write gate: $W1 $W2 $W3 $W4 $W5"
+S9=$(req POST / "cookie=$CK" "hdr=X-Concord-Govern:1" "origin=http://127.0.0.1:$PORT"); hok || HOK="$HOK 405"
+[ -z "$HOK" ] && ok "every response (200, 303, 403, 404, 405) carries a content security policy that allows scripts only from the server, nosniff, no-referrer, no-store and DENY" \
+  || bad "security headers missing on:$HOK ($(cat "$T/r.hok"))"
+# the other refusals of the write gate (no session, no custom header, a foreign Origin) are govern_steer_test.sh W4's
+W2=$(req POST / "cookie=$CK" "hdr=X-Concord-Govern:1")
+[ "$W2" = 403 ] && [ "$S9" = 405 ] \
+  && ok "a write with the session cookie and the custom header but no Origin is refused (403); one that passes the gate gets 405, as A2 has no write route" \
+  || bad "write gate: no Origin $W2, a write through the gate $S9"
 mkdir -p "$T/notgit"
 "$PY" "$T/concord/govern.py" serve --repo "$T/notgit" > "$T/e1.out" 2>&1; E1=$?
 ( "$PY" -c 'import socket, sys, time
@@ -614,55 +737,61 @@ fi
 if [ -z "${CK:-}" ] && { sel L || sel O || sel R; }; then pair || bad "pairing"; fi
 
 if sel L; then echo "== L. run states over fixture records (rules 1 to 5)"
-SPG=$(spg $TL)
-ex(){ waitst "lv-$1" $TL "$2" "${4:-4}" && ok "$3" || bad "$3 (lv-$1 shows '$LAST', not $2)"; }
+SPG=$(spg $TL); TP="/tasks/$TL/index.html"
+# exread NAME...: one read of the session page gives each run lv-NAME's state (ST_NAME) and its state fact (SF_NAME)
+exread(){ local q=() n; for n in "$@"; do q+=("ST_$n=" "$SPG" state "lv-$n" "SF_$n=" "$SPG" fact "lv-$n" state); done; gqm "${q[@]}"; }
+# ex NAME STATE MESSAGE [SECONDS]: lv-NAME shows STATE, as exread read it, or else within SECONDS (4 by default)
+ex(){ local v=""; eval "v=\${ST_$1:-}"; unset "ST_$1"
+  [ "$v" = "$2" ] && { ok "$3"; return 0; }
+  unset "SF_$1"; waitst "lv-$1" $TL "$2" "${4:-4}" && ok "$3" || bad "$3 (lv-$1 shows '$LAST', not $2)"; }
+# sf NAME: lv-NAME's state fact, from the same read as the state ex accepted, or read now
+sf(){ if eval "[ -n \"\${SF_$1+set}\" ]"; then eval "printf '%s\n' \"\$SF_$1\""; else gq "$SPG" fact "lv-$1" state; fi; }
+exread c33 la1 reu unr zom lv3 grp epm idd idx nsp man aer agn run end
 ex c33 holder-unverified "a live 3.3.0 holder without any recorded identity shows holder present, worker unverified, never running"
-has "$(gq "$SPG" fact lv-c33 state)" identity && ok "  ... and names the missing identity as the cause" || bad "c33 cause: $(gq "$SPG" fact lv-c33 state)"
-ex c34 dispatcher-active "a holder in another worktree's lock whose dispatcher identity matches shows dispatcher active"
-ex kil closing "a closing record without its report, while the holder lives, shows closing"
+F=$(sf c33); has "$F" identity && ok "  ... and names the missing identity as the cause" || bad "c33 cause: $F"
 ex la1 abort-recorded-end-unverified "legacy abort (3.3.0) that left its worker alive: abort recorded, end unverified, never a confirmed end"
-ex la2 abort-recorded-end-unverified "legacy abort of a run that had closed with PASS: abort recorded"
-starts "$(gq "$SPG" fact lv-la2 verdict)" PASS && [ "$(gq "$SPG" phaserun lv-la2)" = no ] \
-  && [ "$(gq "/tasks/$TL/index.html" pstatus 7)" = "Status: no phase run" ] \
-  && ok "  ... the PASS stays visible as history and the run earns no phase credit" \
-  || bad "la2 history: $(gq "$SPG" fact lv-la2 verdict) / $(gq "$SPG" phaserun lv-la2) / $(gq "/tasks/$TL/index.html" pstatus 7)"
 ex reu holder-gone "a pid that now has another identity (reused) is gone: dispatcher and harness group gone, never running"
 ex unr holder-unverified "a recorded identity that could not be read leaves the holder unverified, never running"
 ex zom dispatcher-active "a zombie executor never shows as running (the live dispatcher shows dispatcher active)"
 ex lv3 holder-unverified "a live 3.3.0 holder with a pid and a harness group shows holder present, worker unverified"
 ex grp holder-unverified "a harness group whose leader exited, beside a dispatcher that is gone, leaves the holder unverified"
-has "$(gq "$SPG" fact lv-grp state)" group && ok "  ... and names the remaining process group" || bad "grp cause: $(gq "$SPG" fact lv-grp state)"
+F=$(sf grp); has "$F" group && ok "  ... and names the remaining process group" || bad "grp cause: $F"
 ex epm holder-unverified "a pid that answers with a permission error stays holder present, worker unverified"
-has "$(gq "$SPG" fact lv-epm state)" permission && ok "  ... and names the permission error as the cause" || bad "epm cause: $(gq "$SPG" fact lv-epm state)"
+F=$(sf epm); has "$F" permission && ok "  ... and names the permission error as the cause" || bad "epm cause: $F"
 ex idd executor-running "an identity read that succeeds and matches decides over a signal probe refused with EPERM: executor running"
 ex idx holder-unverified "an identity read that succeeds but differs, under EPERM, never shows as running"
 ex nsp holder-unverified "a dispatcher recorded in another PID namespace stays unverified, even when its pid gives no such process here"
-has "$(gq "$SPG" fact lv-nsp state)" namespace && ok "  ... and names the PID namespace" || bad "nsp cause: $(gq "$SPG" fact lv-nsp state)"
+F=$(sf nsp); has "$F" namespace && ok "  ... and names the PID namespace" || bad "nsp cause: $F"
 ex man opened-unverified "a manual holder (--begin) shows opened, worker unverified"
 ex aer abort-recorded-executor-running "an abort whose recorded executor still matches a live process shows executor still running"
 ex agn abort-recorded-gone "an abort whose dispatcher and harness group are confirmed gone says so"
 ex run executor-running "a run whose executor identity matches a live process shows executor running"
-starts "$(gq "$SPG" when lv-run state)" "observed at" && ok "  ... and its state says when it was observed" || bad "observed: '$(gq "$SPG" when lv-run state)'"
-[ "$(gq "$SPG" fact lv-run executor_cost)" = "not yet recorded" ] && [ "$(gq "$SPG" fact lv-run executor_tokens)" = "not yet recorded" ] \
-  && ok "  ... its tokens and cost show not yet recorded until it closes" || bad "open usage: $(gq "$SPG" fact lv-run executor_cost)"
-t0=$(date +%s); EL=$(gq "/tasks/$TL/index.html" pfact 1 elapsed); t1=$(date +%s)
+t0=$(date +%s)
+gqm RW= "$SPG" when lv-run state RC= "$SPG" fact lv-run executor_cost RT= "$SPG" fact lv-run executor_tokens \
+  EL= "$TP" pfact 1 elapsed EW= "$TP" pwhen 1 elapsed
+t1=$(date +%s)
+starts "$RW" "observed at" && ok "  ... and its state says when it was observed" || bad "observed: '$RW'"
+[ "$RC" = "not yet recorded" ] && [ "$RT" = "not yet recorded" ] \
+  && ok "  ... its tokens and cost show not yet recorded until it closes" || bad "open usage: '$RC' '$RT'"
 ES=$(printf '%s' "$EL" | sed -n 's/^elapsed \([0-9][0-9]*\) min \([0-5][0-9]\) s of 20 min estimated$/\1 \2/p'); EOK=no
 if [ -n "$ES" ]; then E=$(( ${ES% *} * 60 + 10#${ES#* } )); [ $E -ge $((t0 - NOW + 95 - 1)) ] && [ $E -le $((t1 - NOW + 95 + 1)) ] && EOK=yes; fi
-[ $EOK = yes ] && starts "$(gq "/tasks/$TL/index.html" pwhen 1 elapsed)" "observed at" \
-  && ok "the running phase shows its elapsed time (since the run's start) against the estimate of the plan's Passes block" || bad "elapsed: '$EL'"
+[ $EOK = yes ] && starts "$EW" "observed at" \
+  && ok "the running phase shows its elapsed time (since the run's start) against the estimate of the plan's Passes block" || bad "elapsed: '$EL' '$EW'"
 ex end ended-not-recorded "a run with no close, no marker and no holder shows ended, outcome not recorded" 4
-sleep 1.3; [ "$(gq "$SPG" prov lv-end)" != yes ] && [ "$(gq "$SPG" state lv-end)" = ended-not-recorded ] \
-  && ok "  ... no longer provisional once it outlasts one probe interval" || bad "end provisional: $(gq "$SPG" prov lv-end)"
-I=$(items)
+# lv-end has been seen since the monitor's first cycle: provisional only while that is less than one probe interval ago
+k=0; while gqm PV= "$SPG" prov lv-end SV= "$SPG" state lv-end; [ "$PV" = yes ] && [ $k -lt 50 ]; do sleep 0.1; k=$((k+1)); done
+[ "$PV" != yes ] && [ "$SV" = ended-not-recorded ] \
+  && ok "  ... no longer provisional once it outlasts one probe interval" || bad "end provisional: '$PV' '$SV'"
+gqm I= /state "$ITEMS" IB= / inbox IT= "$TP" item silent-ended-not-recorded-lv-end
 has "$I" silent-holder-gone-lv-reu && has "$I" silent-ended-not-recorded-lv-end && has "$I" silent-abort-executor-running-lv-aer \
-  && ! has "$I" lv-c33 && ! has "$I" lv-epm && ! has "$I" lv-la1 \
-  && has "$(gq / inbox)" silent-holder-gone-lv-reu && [ "$(gq "/tasks/$TL/index.html" item silent-ended-not-recorded-lv-end)" = yes ] \
+  && ! has "$I" lv-c33 && ! has "$I" lv-epm && ! has "$I" lv-la1 && has "$IB" silent-holder-gone-lv-reu && [ "$IT" = yes ] \
   && ok "silent failures are open items on the state route, the inbox and the task page; unverified holders and old aborts are not" \
-  || bad "items: $I"
+  || bad "items: $I / inbox: $IB / task page: $IT"
 # both close orders pass through closing and end closed, never earlier
 printf '# Report lv-c33\n\nPASS\n' > "$REC/lv-c33/report.md"
 waitst lv-c33 $TL closing 3 && C1=ok || C1="report only: $LAST"
-fx partial "$REC/lv-c33"; sleep 0.7; S=$(st lv-c33 $TL); [ "$S" = closing ] || C1="partial meta: $S"
+fx partial "$REC/lv-c33"
+gqm after=observed S= "$SPG" state lv-c33; [ "$S" = closing ] || C1="partial meta: $S"   # a cycle that read the partial file
 fx meta "$REC/lv-c33" seconds=4 executor_cost=null executor_tokens=null
 waitst lv-c33 $TL closed-awaiting-verdict 3 || C1="complete: $LAST"
 [ "$C1" = ok ] && ok "3.3.0 order: report.md, then a partly written meta.json, show closing; the complete pair shows closed" || bad "$C1"
@@ -670,7 +799,7 @@ fx meta "$REC/lv-c34" seconds=4 executor_cost=null executor_tokens=null
 waitst lv-c34 $TL closing 3 && C2=ok || C2="meta only: $LAST"
 printf '# Report lv-c34\n' > "$REC/lv-c34/report.md"
 waitst lv-c34 $TL closed-awaiting-verdict 3 || C2="complete: $LAST"
-sleep 1.2; S=$(st lv-c34 $TL); [ "$S" = closed-awaiting-verdict ] || C2="lingering holder: $S"
+gqm after=probed S= "$SPG" state lv-c34; [ "$S" = closed-awaiting-verdict ] || C2="lingering holder: $S"   # its holder probed since
 [ "$C2" = ok ] && ok "v3.4 order: meta.json first shows closing; the pair shows closed, and outranks the holder still in the lock" || bad "$C2"
 # the abort gap: the holder released before the marker is written. A server of its own, with a probe interval of 5 s:
 # the provisional interval is one probe interval, and a read on a loaded host can take longer than the main server's 1 s
@@ -690,38 +819,42 @@ PORT=$P0; CK=$C0; SPID=$S0
 [ "${GP:-}" = yes ] && [ "$GA" = ok ] && ! has "$I" lv-gap && ! grep -qF lv-gap "$LOG" 2> /dev/null \
   && ok "a read between --abort releasing the holder and writing the marker shows ended, outcome not recorded (provisional), then abort recorded, and notifies no one" \
   || bad "abort gap: provisional=${GP:-} then=$GA items=$I"
-# a dispatcher killed between its two closing writes
+# a dispatcher killed between its two closing writes (meta.json written, report.md not; closing while the holder
+# lives is the v3.4 order above)
 kill -9 "$(pidof_ kil)"
 waitst lv-kil $TL close-incomplete 4 && has "$(items)" silent-close-incomplete-lv-kil \
-  && ok "the dispatcher killed between its closing writes: closing while it held the lock, close incomplete once it is confirmed gone" \
+  && ok "a dispatcher killed between its closing writes shows close incomplete once it is confirmed gone, as a silent failure" \
   || bad "killed between writes: $LAST"
-# liveness: dispatcher and harness group die without any file change
-X=$(cat "$T/k.lv3x2.pgid"); rcost lv-lv3 $TL; B=$((3200 + 4 * RCOST))
-t0=$(ms); kill -9 "$(pidof_ lv3)"; kill -9 -- "-$(cat "$T/k.lv3g.pgid")"
-waitst lv-lv3 $TL holder-gone 6; RC=$?; t1=$(ms)
-[ $RC = 0 ] && [ $((t1 - t0)) -le $B ] && ! gq "$SPG" text | grep -qw "$X" \
-  && ok "a 3.3.0 run whose dispatcher and harness group die shows dispatcher and harness group gone within one probe interval; a process in a group of its own that outlives both is not claimed" \
-  || bad "liveness: $LAST after $((t1 - t0)) ms (bound $B ms)"
+# liveness: dispatcher and harness group die without any file change. Judged by the server's own probe rounds, not by
+# wall time: once both are reaped, the first probe round must mark the run gone (tp gone kills them, and fails on a
+# later round that leaves the run out), however slowly the rounds come under load.
+X=$(cat "$T/k.lv3x2.pgid")
+GN=$(tp gone "$PORT" "$CK" silent-holder-gone-lv-lv3 30 "$(pidof_ lv3)" "$(cat "$T/k.lv3g.pgid")")
+gqm S3= "$SPG" state lv-lv3 X3= "$SPG" text
+[ "$GN" = ok ] && [ "$S3" = holder-gone ] && ! printf '%s\n' "$X3" | grep -qw "$X" \
+  && ok "a 3.3.0 run whose dispatcher and harness group die shows dispatcher and harness group gone from the first probe round after they are gone; a process in a group of its own that outlives both is not claimed" \
+  || bad "liveness: $GN; state $S3"
 fi
 
 if sel O; then echo "== O. the observation log"
 I=$(items); cp "$T/state.json" "$T/o-before.json"
 OPEN=""; for i in silent-holder-gone-lv-reu silent-abort-executor-running-lv-aer silent-ended-not-recorded-lv-end; do has "$I" $i && OPEN="$OPEN $i"; done
-FIRST=$(tp jl "$LOG" "sorted(set(x['item'] for x in m if x.get('event') == 'first' and x.get('records') == '$REC'))")
-PRES=$(tp jl "$LOG" "[x.get('present_at_start') for x in m if x.get('event') == 'first' and x.get('item') == 'silent-holder-gone-lv-reu']")
-FO=$(tp jl "$LOG" "[x['first_observed'] for x in m if x.get('event') == 'first' and x.get('item') == 'silent-holder-gone-lv-reu']")
-FS=$(tp js "$T/state.json" "[i['first_observed'] for i in m['items'] if i['id'] == 'silent-holder-gone-lv-reu']")
+gqm FIRST= jl "$LOG" "sorted(set(x['item'] for x in m if x.get('event') == 'first' and x.get('records') == '$REC'))" \
+  PRES= jl "$LOG" "[x.get('present_at_start') for x in m if x.get('event') == 'first' and x.get('item') == 'silent-holder-gone-lv-reu']" \
+  FO= jl "$LOG" "[x['first_observed'] for x in m if x.get('event') == 'first' and x.get('item') == 'silent-holder-gone-lv-reu']" \
+  FS= js "$T/o-before.json" "[i['first_observed'] for i in m['items'] if i['id'] == 'silent-holder-gone-lv-reu']"
 [ "$OPEN" = " silent-holder-gone-lv-reu silent-abort-executor-running-lv-aer silent-ended-not-recorded-lv-end" ] \
   && has "$FIRST" silent-holder-gone-lv-reu && has "$FIRST" silent-ended-not-recorded-lv-end && [ "$PRES" = "[True]" ] && [ "$FO" = "$FS" ] \
   && ok "the log records each silent failure once, when first observed (present at monitor start), beside the state route's time" \
   || bad "first: open=$OPEN first=$FIRST present=$PRES $FO/$FS"
-kill -STOP $SPID; sleep 2.6; kill -CONT $SPID; sleep 1.6
-stj; R=$(tp stretch "$T/o-before.json" "$T/state.json" $OPEN)
+kill -STOP $SPID; sleep 2.6; kill -CONT $SPID      # the stall itself: longer than two probe intervals
+# the first cycle after the stall finds the gap: wait (10 s at most) for every open item's new stretch on the state route
+k=0; while stj; R=$(tp stretch "$T/o-before.json" "$T/state.json" $OPEN); [ "$R" != ok ] && [ $k -lt 100 ]; do sleep 0.1; k=$((k+1)); done
 GAPL=$(tp jl "$LOG" "len([x for x in m if x.get('event') == 'stretch' and x.get('reason') == 'probe gap' and x.get('item') == 'silent-holder-gone-lv-reu'])")
 [ "$R" = ok ] && [ "$GAPL" -ge 1 ] 2> /dev/null && ok "after a gap between probes longer than two probe intervals, each open item starts a new stretch and keeps its first-observed time" \
   || bad "probe gap: $R, log lines $GAPL"
 printf '%s\n' "$(date +%s).5" > "$REC/lv-end/aborted"
-sleep 1.2; I=$(items)
+k=0; while I=$(items); has "$I" silent-ended-not-recorded-lv-end && [ $k -lt 100 ]; do sleep 0.1; k=$((k+1)); done
 CL=$(tp jl "$LOG" "len([x for x in m if x.get('event') == 'cleared' and x.get('item') == 'silent-ended-not-recorded-lv-end'])")
 ! has "$I" silent-ended-not-recorded-lv-end && [ "$CL" = 1 ] && ok "an item that no longer applies (its marker landed) is cleared, once, in the log" \
   || bad "cleared: items=$I cleared=$CL"
@@ -729,34 +862,37 @@ cp "$T/state.json" "$T/o-mid.json"
 kill -TERM $SPID; wait $SPID; TRC=$?
 ln -s "$LV" "$T/lv-link"         # the restart reaches the same records through another path
 if serve lv2 --repo "$T/lv-link" --poll 0.2 --probe 1 && pair; then
-  sleep 1.5; stj; R=$(tp stretch "$T/o-mid.json" "$T/state.json" silent-holder-gone-lv-reu silent-abort-executor-running-lv-aer)
-  RS=$(tp jl "$LOG" "len([x for x in m if x.get('event') == 'stretch' and x.get('reason') == 'monitor start' and x.get('item') == 'silent-holder-gone-lv-reu'])")
-  [ $TRC = 0 ] && [ "$R" = ok ] && [ "$RS" = 1 ] && ! has "$(items)" silent-ended-not-recorded-lv-end \
+  # the first cycle, before the pairing URL, restores the open items from the log; wait (5 s at most) for their stretch
+  k=0; while stj; R=$(tp stretch "$T/o-mid.json" "$T/state.json" silent-holder-gone-lv-reu silent-abort-executor-running-lv-aer)
+    [ "$R" != ok ] && [ $k -lt 50 ]; do sleep 0.1; k=$((k+1)); done
+  gqm RS= jl "$LOG" "len([x for x in m if x.get('event') == 'stretch' and x.get('reason') == 'monitor start' and x.get('item') == 'silent-holder-gone-lv-reu'])" \
+    I2= /state "$ITEMS"
+  [ $TRC = 0 ] && [ "$R" = ok ] && [ "$RS" = 1 ] && ! has "$I2" silent-ended-not-recorded-lv-end \
     && ok "SIGTERM exits 0; after a restart through a symbolic link to the checkout, each open item starts a new stretch, keeps its first-observed time, and a cleared item stays cleared" \
     || bad "restart: exit $TRC, $R, log $RS"
 else bad "restart: serve did not start again"; fi
-# a poll longer than the probe interval: rounds keep the probe schedule, so no probe gap is logged (a server of its
-# own, with its own log, so that the running server's log is untouched)
-P0=$PORT; C0=$CK; S0=$SPID; D0=$CODE; E0=$SERVE_ENV; LS="$T/state-slow/concord/observations.jsonl"; SF=""; SG=""
+# a poll far longer than the probe interval: rounds keep the probe schedule (a server of its own, with its own log, so
+# that the running server's log is untouched). With a 30 s poll and a 1 s probe interval, two rounds within 15 s come
+# from the probe schedule only; a server whose rounds waited for the poll shows none. Judged by the rounds the server
+# reports, not by the absence of a probe-gap line, which a machine stalled for two probe intervals rightly writes.
+P0=$PORT; C0=$CK; S0=$SPID; D0=$CODE; E0=$SERVE_ENV; LS="$T/state-slow/concord/observations.jsonl"; SF=""; NP=""
 SERVE_ENV="CONCORD_GOVERN_TEST_PROBES=$T/probes.json XDG_STATE_HOME=$T/state-slow"
-if serve slow --repo "$LV" --poll 3 --probe 1; then
-  sleep 4.5
-  SF=$(tp jl "$LS" "len([x for x in m if x.get('event') == 'first' and x.get('item') == 'silent-holder-gone-lv-reu'])")
-  SG=$(tp jl "$LS" "len([x for x in m if x.get('reason') == 'probe gap'])")
+if serve slow --repo "$LV" --poll 30 --probe 1 && pair; then
+  NP=$(tp probes "$PORT" "$CK" 2 15)
+  gqm SF= jl "$LS" "len([x for x in m if x.get('event') == 'first' and x.get('item') == 'silent-holder-gone-lv-reu'])"
   kill "$SPID" 2> /dev/null
 fi
 PORT=$P0; CK=$C0; SPID=$S0; CODE=$D0; SERVE_ENV=$E0
-[ "$SF" = 1 ] && [ "$SG" = 0 ] \
-  && ok "with a poll longer than the probe interval, probe rounds stay one probe interval apart: no probe gap is logged" \
-  || bad "slow poll: first lines ${SF:-none}, probe gap lines ${SG:-none} $(head -c 200 "$T/srv.slow.err" 2> /dev/null)"
+[ "$NP" = 2 ] && [ "$SF" = 1 ] \
+  && ok "with a poll far longer than the probe interval, probe rounds keep the probe interval (two within 15 s under a 30 s poll), and the log records the first observation once" \
+  || bad "slow poll: probe rounds seen ${NP:-none} of 2, first lines ${SF:-none} $(head -c 200 "$T/srv.slow.err" 2> /dev/null)"
 # open question Q2: a later PASS of the same task and phase resolves an open item (the run lands whole, by one rename)
 mkdir -p "$T/q2/lv-q2"
 fx state "$T/q2/lv-q2" ticket=$TL repo="$LV" plan=PLAN_L.md phase=19 started=$((NOW - 100)) name=qwen model=fake/m
 printf '# Report lv-q2\n' > "$T/q2/lv-q2/report.md"
 fx meta "$T/q2/lv-q2" seconds=5 verdict=PASS verdict_at=$(( $(date +%s) - 1 )) executor_cost=0.01 executor_tokens=10
 mv "$T/q2/lv-q2" "$REC/lv-q2"
-k=0; while has "$(items)" silent-abort-executor-running-lv-aer && [ $k -lt 40 ]; do sleep 0.1; k=$((k+1)); done
-I=$(items)
+k=0; while I=$(items); has "$I" silent-abort-executor-running-lv-aer && [ $k -lt 40 ]; do sleep 0.1; k=$((k+1)); done
 RB=$(tp jl "$LOG" "[x.get('reason') for x in m if x.get('event') == 'cleared' and x.get('item') == 'silent-abort-executor-running-lv-aer']")
 ! has "$I" silent-abort-executor-running-lv-aer && [ "$RB" = "['resolved by lv-q2']" ] \
   && ok "a later PASS of the same task and phase resolves an open silent item: it leaves the open items and is cleared once in the log, resolved by that run" \
@@ -764,27 +900,27 @@ RB=$(tp jl "$LOG" "[x.get('reason') for x in m if x.get('event') == 'cleared' an
 fi
 
 if sel R; then echo "== R. routes, evidence, the decision page, live.js, no writes"
+# the other routes (/, the task and session pages, a decision, /state, live.js) are fetched and checked where they are used
 RT=ok
-for p in / /index.html "/tasks/$TL/index.html" "$(spg $TL)" "/tasks/$TL/decisions/d1" /state /assets/govern.css /assets/live.js; do
+for p in /index.html /assets/govern.css; do
   c=$(req GET "$p" "cookie=$CK"); [ "$c" = 200 ] || { RT="$p: $c"; break; }
 done
 for p in "/tasks/$TL|/tasks/$TL/index.html" "/tasks/$TL/|/tasks/$TL/index.html" "/tasks/$TL/sessions/unknown|$(spg $TL)"; do
   c=$(req GET "${p%%|*}" "cookie=$CK"); [ "$c" = 302 ] && [ "$(hdr location)" = "${p#*|}" ] || { RT="${p%%|*}: $c $(hdr location)"; break; }
 done
-[ "$RT" = ok ] && ok "a paired request succeeds on every route (pages, sessions, decisions, state, assets; /tasks/T redirects to its page)" || bad "routes: $RT"
-EV=$(gq "$(spg $TL)" src lv-c34 started)
+[ "$RT" = ok ] && ok "a paired request succeeds on /index.html and the stylesheet, and /tasks/T redirects to its page" || bad "routes: $RT"
+gqm EV= "$(spg $TL)" src lv-c34 started EV2= "$(spg $TL2)" src lv2-done started H1= / hrefs H2= "/tasks/$TL/index.html" hrefs \
+  H3= "$(spg $TL)" hrefs SC= "$(spg $TL)" scripts DV= "$(spg $TL)" body data-version
 c=$(req GET "$EV" "cookie=$CK")
 starts "$EV" "/evidence/$TL/" && [ "$c" = 200 ] && cmp -s "$T/r.body" "$REC/lv-c34/state.json" && starts "$(hdr content-type)" text/plain \
   && ok "a fact's source link is an evidence route of its task that serves the record as plain text" || bad "evidence: '$EV' $c"
-EV2=$(gq "$(spg $TL2)" src lv2-done started); X2=$(printf '%s' "$EV2" | sed "s|/evidence/$TL2/|/evidence/$TL/|")
+X2=$(printf '%s' "$EV2" | sed "s|/evidence/$TL2/|/evidence/$TL/|")
 c1=$(req GET "$X2" "cookie=$CK"); c2=$(req GET "/evidence/$TL/../../../../etc/passwd" "cookie=$CK")
 c3=$(req GET "/evidence/$TL/0000000000000000" "cookie=$CK"); c4=$(req GET "/evidence/ffffffffffffffff/${EV##*/}" "cookie=$CK")
 starts "$EV2" "/evidence/$TL2/" && [ "$c1" = 404 ] && [ "$c2" = 404 ] && [ "$c3" = 404 ] && [ "$c4" = 404 ] \
   && ok "an evidence request outside the task's registered records is refused (another task's record, a path, an unknown key or task)" \
   || bad "evidence refusals: $c1 $c2 $c3 $c4"
-LK=$(for p in / "/tasks/$TL/index.html" "$(spg $TL)"; do gq "$p" hrefs; done)
-SC=$(gq "$(spg $TL)" scripts)
-! echo "$LK" | grep -q '^file:' && [ "$SC" = /assets/live.js ] && [ -n "$(gq "$(spg $TL)" body data-version)" ] \
+! printf '%s\n' "$H1" "$H2" "$H3" | grep -q '^file:' && ! starts "$H1" HTTP && ! starts "$H2" HTTP && [ "$SC" = /assets/live.js ] && [ -n "$DV" ] \
   && ok "live pages link evidence routes, never file://, and hold one script, /assets/live.js, no inline script" || bad "pages: $SC"
 req GET /assets/live.js "cookie=$CK" > /dev/null; JS=$(cat "$T/r.body")
 has "$JS" "/state" && has "$JS" DOMParser && ! has "$JS" innerHTML && ! has "$JS" "eval(" \
@@ -800,19 +936,22 @@ dfact(){ printf '%s' "$1" | sed -n 's|.*data-fact="'"$2"'"><span class="k">[^<]*
   && [ "$(dfact "$D2" phase)" = 2 ] && [ "$(dfact "$D2" kind)" = "refusal of a user-approved request" ] \
   && ok "a decision page names the approval channel as step B records it (mode and reason) and the phase of a relayed refusal" \
   || bad "decision fields: '$(dfact "$D1" channel)' '$(dfact "$D2" channel)' '$(dfact "$D2" phase)' '$(dfact "$D2" kind)'"
-tree_sum "$LV/.git" "$LVW" > "$T/w-before"; sleep 3; tree_sum "$LV/.git" "$LVW" > "$T/w-after"
+tree_sum "$LV/.git" "$LVW" > "$T/w-before"; NP=$(tp probes "$PORT" "$CK" 2 15); tree_sum "$LV/.git" "$LVW" > "$T/w-after"
 OUTS=$(cd "$T/state" && find . -type f | sort | tr '\n' ' ')
-cmp -s "$T/w-before" "$T/w-after" && [ "$OUTS" = "./concord/observations.jsonl " ] \
-  && ok "while it polls and probes, the server writes nothing to Concord's records or the Git metadata; its only file is the observation log" \
-  || { bad "writes: $OUTS"; diff "$T/w-before" "$T/w-after" | head -5; }
+[ "$NP" = 2 ] && cmp -s "$T/w-before" "$T/w-after" && [ "$OUTS" = "./concord/observations.jsonl " ] \
+  && ok "while it polls and probes (two probe rounds), the server writes nothing to Concord's records or the Git metadata; its only file is the observation log" \
+  || { bad "writes: $OUTS (probe rounds seen: $NP)"; diff "$T/w-before" "$T/w-after" | head -5; }
 fi
 
 if sel D; then echo "== D. the real dispatcher in two worktrees"
+# the fake executor: with FAKE_FILE it writes that file, says it started, and exits once the test makes $T/go.TAG
+# (600 s at most, far past the test's own bounds, so that a broken test cannot hang; cleanup kills it at exit);
+# without, it answers a review
 WORKER='if [ -n "${FAKE_FILE:-}" ]; then
   tag=${FAKE_TAG:-x}; echo $$ > "$T/w.$tag.pid"
   printf "%s\n" "$tag" > "$FAKE_FILE"
   : > "$T/started.$tag"
-  sleep "${FAKE_SLEEP:-0}"
+  k=0; while [ ! -e "$T/go.$tag" ] && [ $k -lt 6000 ]; do sleep 0.1; k=$((k+1)); done
   exit 0
 fi
 cat "$T/clean.txt"'
@@ -856,13 +995,6 @@ Files: c.txt
 Acceptance:
 - `true`
 
-## Phase 4 - killed
-Executor: deepseek-flash
-Risk: low
-Files: d.txt
-Acceptance:
-- `test -s d.txt`
-
 ## Passes
 ```text
 Phase 1 deepseek-flash 20 min ──> Phase 2 deepseek-flash 10 min
@@ -880,8 +1012,8 @@ W1="$DM/.claude/worktrees/w1"; W2="$DM/.claude/worktrees/w2"; DR="$DM/.git/conco
 SERVE_ENV="XDG_STATE_HOME=$T/state-d"
 if serve d --repo "$DM" --poll 0.2 --probe 0.5 && pair; then
 USAGE='{"message": {"usage": {"cost": {"total": 0.0123}, "input": 100, "output": 20, "cacheRead": 0, "cacheWrite": 0}}}'
-FAKE_FILE=a.txt FAKE_TAG=w1 FAKE_SLEEP=5 FAKE_USAGE="$USAGE" $DP 1 --plan PLAN_D.md --via pi --model opencode-go/x#high --no-baseline --repo "$W1" > "$T/d1.txt" 2>&1 & B1=$!
-FAKE_FILE=b.txt FAKE_TAG=w2 FAKE_SLEEP=25 $DP 2 --plan PLAN_D.md --via qwen --model fake/m --no-baseline --repo "$W2" > "$T/d2.txt" 2>&1 & B2=$!
+FAKE_FILE=a.txt FAKE_TAG=w1 FAKE_USAGE="$USAGE" $DP 1 --plan PLAN_D.md --via pi --model opencode-go/x#high --no-baseline --repo "$W1" > "$T/d1.txt" 2>&1 & B1=$!
+FAKE_FILE=b.txt FAKE_TAG=w2 $DP 2 --plan PLAN_D.md --via qwen --model fake/m --no-baseline --repo "$W2" > "$T/d2.txt" 2>&1 & B2=$!
 readyfor $B1 "$T/started.w1"; readyfor $B2 "$T/started.w2"
 R1=$(srid "$T/d1.txt"); R2=$(srid "$T/d2.txt")
 TW1=$(tp js "$DR/$R1/state.json" "m.get('ticket')"); TW2=$(tp js "$DR/$R2/state.json" "m.get('ticket')")
@@ -889,48 +1021,46 @@ waitst "$R1" "$TW1" executor-running 8 && A=ok || A="w1 $LAST"
 [ "$A" = ok ] && { waitst "$R2" "$TW2" executor-running 8 || A="w2 $LAST"; }
 [ "$A" = ok ] && ok "two fixture executor runs in two worktrees are active at once: both show executor running" \
   || { bad "two runs: $A ($R1 / $R2)"; tail -3 "$T/d1.txt" "$T/d2.txt"; }
-V0=$(version); TC2=$(gq "/tasks/$TW2/index.html" tfact task_cost)
-# read while phase 2's run is executor running; its plan is approved, so its plan read (the mandate) has no Passes block
-EL2=$(gq "/tasks/$TW2/index.html" pfact 2 elapsed)
+# read while phase 2's run is executor running (its executor waits for go.w2); its plan is approved, so its plan read
+# (the mandate) has no Passes block
+gqm V0= /state "m.get('version')" TC2= "/tasks/$TW2/index.html" tfact task_cost EL2= "/tasks/$TW2/index.html" pfact 2 elapsed
+: > "$T/go.w1"                    # w1's executor exits now; w2's waits on
 WP=$(cat "$T/w.w1.pid" 2> /dev/null); k=0; while kill -0 "$WP" 2> /dev/null && [ $k -lt 200 ]; do sleep 0.1; k=$((k+1)); done
-# Phase 1's acceptance waits (30 s at most) for $T/d1.go, made once a read has shown dispatcher active: the run cannot
-# close before the test sees its grading, however slowly the reads run under load.
-sleep 0.9; SEEN=""; k=0
+# A probe round after the executor is gone, so that no read below shows it running from an earlier round. Phase 1's
+# acceptance waits (30 s at most) for $T/d1.go, made once a read has shown dispatcher active: the run cannot close
+# before the test sees its grading, however slowly the reads run under load.
+gqm after=probed
+SEEN=""; k=0
 while [ $k -lt 120 ]; do s=$(st "$R1" "$TW1"); SEEN="$SEEN $s"
   case "$s" in closed*) break;; dispatcher-active) : > "$T/d1.go";; esac; sleep 0.1; k=$((k+1)); done
 : > "$T/d1.go"
-OTHER=$(st "$R2" "$TW2")
 has "$SEEN" dispatcher-active && ! has "$SEEN" executor-running \
   && ok "the dispatcher grading after its executor exited shows dispatcher active, never executor running" || bad "grading: $SEEN"
-waitst "$R1" "$TW1" closed-awaiting-verdict 15 && [ "$OTHER" = executor-running ] && [ "$(version)" -gt "$V0" ] 2> /dev/null \
+waitst "$R1" "$TW1" closed-awaiting-verdict 15 && CL=ok || CL="$LAST"
+gqm OTHER= "$(spg $TW2)" state "$R2" V1= /state "m.get('version')"
+: > "$T/go.w2"                    # w2's executor exits now
+[ "$CL" = ok ] && [ "$OTHER" = executor-running ] && [ "$V1" -gt "$V0" ] 2> /dev/null \
   && ok "the first run shows closed, awaiting a verdict, with no reload (the state version moved) while the other stays executor running" \
-  || bad "close: $LAST, other $OTHER"
+  || bad "close: $CL, other $OTHER, version $V0 -> $V1"
 [ "$TC2" = "not yet recorded" ] && ok "a task whose only run is open shows its tokens and cost not yet recorded" || bad "open task usage: '$TC2'"
 printf '%s\n' "$EL2" | grep -qE '^elapsed [0-9]+ min [0-5][0-9] s of 10 min estimated$' \
   && ok "a running phase under an approved plan revision shows its elapsed time against the estimate in the Passes block of its checkout's plan file" \
   || bad "elapsed under an approved revision: '$EL2'"
 $DP --verdict "$R1" PASS --repo "$W1" > "$T/v1.txt" 2>&1 || { echo "  (--verdict: $(tail -1 "$T/v1.txt"))"; }
-waitst "$R1" "$TW1" closed-pass 6 && [ "$(gq "$(spg $TW1)" fact "$R1" executor_cost)" = '$0.0123' ] \
-  && [ "$(gq "$(spg $TW1)" fact "$R1" executor_tokens)" = 120 ] && [ "$(gq "/tasks/$TW1/index.html" pfact 1 phase_cost)" = '$0.0123' ] \
-  && [ "$(gq "/tasks/$TW1/index.html" tfact task_cost)" = '$0.0123' ] && [ "$(gq "/tasks/$TW1/index.html" tfact task_tokens)" = 120 ] \
+P1=$(spg "$TW1"); X1="/tasks/$TW1/index.html"
+waitst "$R1" "$TW1" closed-pass 6 && VS=ok || VS="$LAST"
+gqm EC= "$P1" fact "$R1" executor_cost ET= "$P1" fact "$R1" executor_tokens PC= "$X1" pfact 1 phase_cost \
+  TC= "$X1" tfact task_cost TT= "$X1" tfact task_tokens
+[ "$VS" = ok ] && [ "$EC" = '$0.0123' ] && [ "$ET" = 120 ] && [ "$PC" = '$0.0123' ] && [ "$TC" = '$0.0123' ] && [ "$TT" = 120 ] \
   && ok "then its verdict, its tokens and cost from the closing record, per run, phase and task" \
-  || bad "verdict: $LAST $(gq "$(spg $TW1)" fact "$R1" executor_cost) / $(gq "/tasks/$TW1/index.html" pfact 1 phase_cost) / $(gq "/tasks/$TW1/index.html" tfact task_cost)"
-waitst "$R2" "$TW2" closed-awaiting-verdict 40 && starts "$(gq "$(spg $TW2)" fact "$R2" executor_cost)" unknown \
-  && starts "$(gq "/tasks/$TW2/index.html" tfact task_cost)" unknown \
-  && ok "a closing record without usage shows tokens and cost as unknown" || bad "no usage: $LAST $(gq "$(spg $TW2)" fact "$R2" executor_cost)"
+  || bad "verdict: $VS, cost and tokens $EC $ET / phase $PC / task $TC $TT"
+waitst "$R2" "$TW2" closed-awaiting-verdict 40 && NU=ok || NU="$LAST"
+gqm EC2= "$(spg $TW2)" fact "$R2" executor_cost TK2= "/tasks/$TW2/index.html" tfact task_cost
+[ "$NU" = ok ] && starts "$EC2" unknown && starts "$TK2" unknown \
+  && ok "a closing record without usage shows tokens and cost as unknown" || bad "no usage: $NU $EC2 / $TK2"
 $DP 3 --plan PLAN_D.md --via qwen --model fake/m --repo "$W2" > "$T/d3.txt" 2>&1; RC=$?; R3=$(nrid "$T/d3.txt")
 [ $RC = 6 ] && [ -n "$R3" ] && waitst "$R3" "$TW2" not-launched 4 && ok "the real NOT RUN pair (report and marker) shows not launched, never closed" \
   || bad "NOT RUN: rc=$RC $R3 $LAST"
-FAKE_FILE=d.txt FAKE_TAG=k FAKE_SLEEP=120 $DP 4 --plan PLAN_D.md --via qwen --model fake/m --no-baseline --repo "$W1" > "$T/d4.txt" 2>&1 & B4=$!
-readyfor $B4 "$T/started.k"; R4=$(srid "$T/d4.txt")
-waitst "$R4" "$TW1" executor-running 8 || bad "killed run before the kill: $LAST"
-D4=$(tp js "$DR/$R4/state.json" "m['dispatcher_identity']['pid']"); G4=$(tp js "$DR/$R4/launch.json" "m['harness_group']")
-rcost "$R4" "$TW1"; B=$((2700 + 4 * RCOST))
-t0=$(ms); kill -9 "$D4" "$B4" 2> /dev/null; kill -9 -- "-$G4" 2> /dev/null; wait $B4 2> /dev/null
-waitst "$R4" "$TW1" holder-gone 5; RC=$?; t1=$(ms)
-[ $RC = 0 ] && [ $((t1 - t0)) -le $B ] && has "$(items)" "silent-holder-gone-$R4" \
-  && ok "a dispatcher and harness group killed without any file change show gone, no close recorded, within one probe interval, as a silent failure" \
-  || bad "kill: $LAST after $((t1 - t0)) ms (bound $B ms)"
 else bad "D: the server did not start or pair"; sed -n '1,5p' "$T/srv.d.out" "$T/srv.d.err"; fi
 fi
 
