@@ -3182,7 +3182,8 @@ def overlay(pub: Published) -> Projection:
     "First observed", fmt_time(first_observed) + (" (already present when the monitor started)" when
     present_at_start), <the state fact's source>); Fact("since", "Observed since", fmt_time(since), <the state
     fact's source>). They go after the task's "fail" items and before its "drift-block" item. Last, phase 6:
-    add_progress(<the copy>, pub). Returns the copy."""
+    add_progress(<the copy>, pub): elapsed time against the estimate in the Passes block of the plan file in the
+    task's checkout (a plan read leaves that block out), and usage. Returns the copy."""
     proj = copy.deepcopy(pub.proj, {id(pub.proj.records): pub.proj.records})
     for t in proj.tasks:
         for rv in t.runs:
@@ -3560,8 +3561,13 @@ def add_progress(proj: Projection, pub: Published) -> None:
     - Run usage: each RunView whose run is in pub.runs and whose run_usage(run, f, rv.slug, key)[0] is "pending"
       gets the value "not yet recorded" (and when "") on its fact named key, for key "executor_cost" and
       "executor_tokens".
-    - Elapsed: estimates = pass_estimates(<the task's plan text>), the text read from t.mandate_source as UTF-8
-      with errors="replace" ({} when mandate_source is "" or cannot be read). For each phase with runs whose newest
+    - Elapsed: estimates = pass_estimates(<plan text>), the text read as UTF-8 with errors="replace" from the plan
+      file in the checkout, os.path.join(t.checkout, t.plan) (the file impact() reads), when the task names both and
+      _file() finds that file (as step 6 of project() requires); otherwise, or when it cannot be read, from
+      t.mandate_source when it is not ""; {} when no text is read. A plan read leaves the Passes block out
+      (concord.py's approval_text: schedule prose that may change without a new approval), so a ticket with an
+      approved revision takes its phases from the revision and its estimates from the checkout's plan file. For
+      each phase with runs whose newest
       RunView (anchor ph.runs[-1]) has a slug in RUNNING and a started time, append to ph.facts Fact("elapsed",
       "Elapsed", "", <that run's state.json path, run.files["state.json"], else its first file, else run.path>,
       "started", observed=True, elapsed=(started, estimates.get(ph.key))).
@@ -3607,7 +3613,10 @@ def add_progress(proj: Projection, pub: Published) -> None:
                 for fact in rv.facts:
                     if fact.name == key:
                         fact.value, fact.when, fact.observed = "not yet recorded", "", True
-        plan_text = _read_text(t.mandate_source) if t.mandate_source else None
+        plan_file = _file(os.path.join(t.checkout, t.plan)) if t.checkout and t.plan else ""
+        plan_text = _read_text(plan_file) if plan_file else None
+        if plan_text is None and t.mandate_source:     # fallback: the mandate; a plan read has no Passes block
+            plan_text = _read_text(t.mandate_source)
         estimates = pass_estimates(plan_text) if plan_text is not None else {}
         for ph in t.phases:
             if not ph.runs:
