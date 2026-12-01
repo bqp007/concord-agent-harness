@@ -336,14 +336,14 @@ cmd, a = sys.argv[1], sys.argv[2:]
 if cmd == "group":        # PGIDFILE: a process group leader (its pid is its group id) that sleeps
     os.setsid()
     write(a[0], str(os.getpid()))
-    time.sleep(300)
+    time.sleep(3600)
 elif cmd == "orphan":     # PGIDFILE MEMBERFILE: a group whose leader exits while a member sleeps on
     if os.fork():
         sys.exit(0)
     os.setsid()
     member = os.fork()
     if member == 0:
-        time.sleep(300)
+        time.sleep(3600)
         os._exit(0)
     write(a[1], str(member))
     write(a[0], str(os.getpid()))
@@ -356,12 +356,14 @@ elif cmd == "zombie":     # PARENTFILE ZPIDFILE IDENTFILE: a child that exits af
     write(a[2], json.dumps(ident(child)))
     write(a[1], str(child))
     write(a[0], str(os.getpid()))
-    time.sleep(300)
+    time.sleep(3600)
 PY
 tp(){ "$PY" -B "$T/t.py" "$@"; }
 fx(){ "$PY" -B "$T/fx.py" "$@"; }
 # sin NAME: a stand-in process (sleep) whose parent is init, so that its death is never a zombie; pid in $T/k.NAME.pid
-sin(){ ( sleep 300 > /dev/null 2>&1 & echo $! > "$T/k.$1.pid" ); }
+# Stand-ins live an hour, longer than any run of the suite (a loaded CI runner took over five minutes to reach
+# the middle of L); cleanup kills them at exit.
+sin(){ ( sleep 3600 > /dev/null 2>&1 & echo $! > "$T/k.$1.pid" ); }
 # grp NAME: a stand-in process group leader; its pid (= its group id) in $T/k.NAME.pgid
 grp(){ ( "$PY" -B "$T/procs.py" group "$T/k.$1.pgid" > /dev/null 2>&1 & ); wfile "$T/k.$1.pgid"; }
 pidof_(){ cat "$T/k.$1.pid"; }
