@@ -203,9 +203,10 @@ f6(){ FAKE_ACTIONS='echo "x = 2" >> a.py' $DP 1 --plan PLAN_f.md --via qwen --mo
   [ -n "$RID6" ] && [ "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["acceptance_after_rc"])' "$H6/.git/concord/$RID6/meta.json")" = "[1]" ] \
     || { echo "setup failed: the run of PLAN_f did not reach a failed acceptance command"; cat "$T/out.txt"; exit 1; }; }
 f6; RA="$RID6"; $DP --verdict "$RA" PASS --force --repo "$H6" > "$T/v.txt" 2>&1; grep -qF "PASS (forced)" "$T/v.txt" || { echo "setup failed: forced PASS without a note"; cat "$T/v.txt"; exit 1; }
-f6; RB="$RID6"; $DP --verdict "$RB" PASS --force --note "owner accepts the failing NEVER check" --repo "$H6" > "$T/v.txt" 2>&1; grep -qF "PASS (forced)" "$T/v.txt" || { echo "setup failed: forced PASS with a note"; cat "$T/v.txt"; exit 1; }
 $DP --report --plan PLAN_f.md --repo "$H6" > "$T/rep.txt" 2>&1; REP6=$(sed -n 's/^report: //p' "$T/rep.txt" | head -1); [ -f "$REP6" ] || { echo "setup failed: --report"; cat "$T/rep.txt"; exit 1; }
-LA=$(sed -n '/^## Overrides/,/^## [^O]/p' "$REP6" | grep -F "$RA"); LB=$(sed -n '/^## Overrides/,/^## [^O]/p' "$REP6" | grep -F "$RB")
+LA=$(sed -n '/^## Overrides/,/^## [^O]/p' "$REP6" | grep -F "$RA")
+# The forced PASS with a --note is section 4's run $RID: its failed command is grep -q NEVER a.py, its note the same.
+LB=$(sed -n '/^## Overrides/,/^## [^O]/p' "$REP" | grep -F "$RID")
 echo "$LA" | grep -qF "grep -q NEVER a.py" && echo "$LA" | grep -qF "reason: not recorded" \
   && ok "6 a forced PASS with no --note: the failed command is listed and the reason reads 'reason: not recorded'" || { bad "6 forced PASS without a note"; echo "$LA"; }
 echo "$LB" | grep -qF "grep -q NEVER a.py" && echo "$LB" | grep -qF "reason: owner accepts the failing NEVER check" && ! echo "$LB" | grep -qF "forced:" \
@@ -254,7 +255,7 @@ p8(){ RID8=""   # a planner run of phase $1 that writes $3 into $2 and passes
   { $DP --end "$RID8" --repo "$H8" > "$T/e8.txt" 2>&1 && $DP --verdict "$RID8" PASS --repo "$H8" > "$T/v8.txt" 2>&1; } \
     || { echo "setup failed: planner run of phase $1"; cat "$T/e8.txt" "$T/v8.txt"; exit 1; }; }
 p8 1 a.py "x = 2"; P81=$RID8; p8 2 b.py "y = 2"; P82=$RID8; p8 3 c.py "z = 2"; p8 5 e.py "w = 1"; P85=$RID8
-p8 6 f.py "v = 1"; P86=$RID8; p8 7 g.py "u = 1"; P87=$RID8; p8 8 h.py "t = 1"; P88=$RID8; p8 9 i.py "s = 1"; P89=$RID8
+cp -p "$H8/PLAN_r.md" "$T/plan_r1.md"     # revision 1, for 8.6 to 8.9
 perl -0pi -e 's/Executor: planner\nFiles: a\.py/Executor: implementer\nSize: ~1 lines\nNotes:\n- a.py:1-1 - the line to change\nFiles: a.py/; s/grep -q 2 b\.py/grep -q 3 b.py/; s/grep -q 2 c\.py/grep -q 3 c.py/; s/one line\./two lines./; s/size: 512/size: 1024/; s/under 3 lines/under 4 lines/; s/h\.py short\./h.py shorter./; s/one assignment/two assignments/' "$H8/PLAN_r.md"
 $DP --phases --plan PLAN_r.md --repo "$H8" > "$T/ph8.txt" 2>&1; RC=$?
 [ $RC -eq 11 ] && grep -qxF "phase 2: PASS (run $P82, revision 1)" "$T/ph8.txt" && grep -q "^NOTE: the plan on disk has no recorded APPROVE.* revision 1" "$T/ph8.txt" \
@@ -270,14 +271,25 @@ grep -qxF "phase 2: CHANGED (run $P82 passed revision 1; revision 2 changed the 
   && ok "8.4 a phase whose acceptance changed after its PASS reads CHANGED, not PASS" || { bad "8.4 changed acceptance"; cat "$T/ph8.txt"; }
 grep -qxF "phase 5: CHANGED (run $P85 passed revision 1; revision 2 changed the phase)" "$T/ph8.txt" \
   && ok "8.5 a requirement line below the Executor: line is part of what the PASS graded" || { bad "8.5 line after Executor:"; cat "$T/ph8.txt"; }
-grep -qxF "phase 6: CHANGED (run $P86 passed revision 1; revision 2 changed the phase)" "$T/ph8.txt" \
-  && ok "8.6 a line in a code fence that reads like a Size: field is part of what the PASS graded" || { bad "8.6 fenced line"; cat "$T/ph8.txt"; }
-grep -qxF "phase 7: CHANGED (run $P87 passed revision 1; revision 2 changed the phase)" "$T/ph8.txt" \
-  && ok "8.7 an indented line that reads like a Size: field is part of what the PASS graded" || { bad "8.7 indented line"; cat "$T/ph8.txt"; }
-grep -qxF "phase 8: CHANGED (run $P88 passed revision 1; revision 2 changed the phase)" "$T/ph8.txt" \
-  && ok "8.8 a line below a Notes: list that is no list item is part of what the PASS graded" || { bad "8.8 line after Notes:"; cat "$T/ph8.txt"; }
-grep -qxF "phase 9: CHANGED (run $P89 passed revision 1; revision 2 changed the phase)" "$T/ph8.txt" \
-  && ok "8.9 a field written as a list item ends a Notes: list" || { bad "8.9 field after Notes:"; cat "$T/ph8.txt"; }
+# 8.6 to 8.9 are rules of phase_requirements(), the text a PASS stands for, which --phases compares (8.4 and 8.5 above
+# run it there): the requirements of phases 6 to 9 in revision 1 (a run's phase.md) and in revision 2 differ.
+python3 -I -B - "$T/concord/concord.py" "$T/plan_r1.md" "$H8/PLAN_r.md" > "$T/req8.txt" 2>&1 <<'PY'
+import importlib.util, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("d", sys.argv[1]); d = importlib.util.module_from_spec(spec); spec.loader.exec_module(d)
+r1, r2 = (d.approval_text(open(p).read()) for p in sys.argv[2:4])
+for n in (6, 7, 8, 9):
+    same = d.phase_requirements(d.extract_phase(r1, n)) == d.phase_requirements(d.extract_phase(r2, n))
+    print(f"phase {n}: {'SAME' if same else 'CHANGED'}")
+PY
+grep -qxF "phase 6: CHANGED" "$T/req8.txt" \
+  && ok "8.6 a line in a code fence that reads like a Size: field is part of what the PASS graded" || { bad "8.6 fenced line"; cat "$T/req8.txt"; }
+grep -qxF "phase 7: CHANGED" "$T/req8.txt" \
+  && ok "8.7 an indented line that reads like a Size: field is part of what the PASS graded" || { bad "8.7 indented line"; cat "$T/req8.txt"; }
+grep -qxF "phase 8: CHANGED" "$T/req8.txt" \
+  && ok "8.8 a line below a Notes: list that is no list item is part of what the PASS graded" || { bad "8.8 line after Notes:"; cat "$T/req8.txt"; }
+grep -qxF "phase 9: CHANGED" "$T/req8.txt" \
+  && ok "8.9 a field written as a list item ends a Notes: list" || { bad "8.9 field after Notes:"; cat "$T/req8.txt"; }
 grep -qxF "phase 3: PASS (run $P83, revision 2)" "$T/ph8.txt" && grep -qxF "phase 4: NOT RUN" "$T/ph8.txt" \
   && ok "8.10 a run under the new revision restores the PASS; a phase that never ran reads NOT RUN" || { bad "8.10 rerun"; cat "$T/ph8.txt"; }
 p8 5 e.py "w = 1"; P85B=$RID8

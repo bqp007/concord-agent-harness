@@ -27,7 +27,7 @@ t(){ local name=$1; shift; if "$@" > /dev/null 2>&1; then ok "$name"; else bad "
 eq(){ [ "$1" = "$2" ]; }
 starts(){ case "$1" in "$2"*) return 0;; esac; return 1; }
 has(){ case "$1" in *"$2"*) return 0;; esac; return 1; }
-rc2(){ local word=$1; shift; "$@" > "$T/rc2.out" 2>&1; [ $? = 2 ] && grep -qF -- "$word" "$T/rc2.out"; }   # exit 2, naming WORD
+rc2(){ local word=$1; shift; "$@" > "$T/rc2.out" 2>&1; [ $? = 2 ] && has "$(< "$T/rc2.out")" "$word"; }   # exit 2, naming WORD
 
 # ---------- fixtures: one git repository with live records, three snapshots ----------
 cat > "$T/mkfix.py" <<'PY'
@@ -290,14 +290,6 @@ sel(){ case "$SEL" in *$1*) return 0;; esac; return 1; }
 FX="$T/fx"; mkdir -p "$FX"
 "$PY" -I -B "$T/mkfix.py" "$FX" || { echo "setup failed: fixtures"; exit 1; }
 R="$FX/repo"; REC="$R/.git/concord"
-j(){ "$PY" -I -B -c 'import json, sys
-d = json.load(open(sys.argv[1]))
-for k in sys.argv[2:]:
-    d = d[k]
-print(d)' "$FX/ids.json" "$@"; }
-T0=$(j T0); T1=$(j T1)
-at(){ "$PY" -I -B -c 'import sys; print(repr(float(sys.argv[1]) + float(sys.argv[2])))' "$1" "$2"; }
-isoat(){ "$PY" -I -B -c 'import sys, datetime as d; print(d.datetime.fromtimestamp(float(sys.argv[1]) + float(sys.argv[2]), d.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))' "$1" "$2"; }
 view(){ "$PY" -B "$T/concord/govern.py" view "$@"; }
 
 # HTML queries over the rendered pages (the render contract):
@@ -308,7 +300,7 @@ view(){ "$PY" -B "$T/concord/govern.py" view "$@"; }
 #   task page     <article class="item" id="item-ITEM" data-open>, <section class="split" data-split>,
 #                 <li class="split-child" data-child>, <li class="phase" data-phase data-after> with .planned and .observed
 cat > "$T/q.py" <<'PY'
-import os, re, sys
+import datetime, hashlib, json, os, re, sys
 from html.parser import HTMLParser
 from urllib.parse import unquote, urlparse
 VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
@@ -344,11 +336,24 @@ class P(HTMLParser):
             self.cur = n.parent
     def handle_data(self, data):
         self.cur.kids.append(data)
-def load(path):
-    p = P()
-    with open(path, encoding="utf-8") as fh:
-        p.feed(fh.read())
-    return p.root
+PARSED, JSON = {}, {}
+def stamp(path):
+    st = os.stat(path)
+    return (path, st.st_ino, st.st_size, st.st_mtime_ns)
+def load(path):                            # parsed once while the file stays the same
+    key = stamp(path)
+    if key not in PARSED:
+        p = P()
+        with open(path, encoding="utf-8") as fh:
+            p.feed(fh.read())
+        PARSED[key] = p.root
+    return PARSED[key]
+def load_json(path):
+    key = stamp(path)
+    if key not in JSON:
+        with open(path) as fh:
+            JSON[key] = json.load(fh)
+    return JSON[key]
 def sel(root, tag, cls=None, **attrs):
     return [e for e in root.walk() if e.tag == tag and (cls is None or cls in e.cls())
             and all(e.attrs.get(k.replace("_", "-")) == v for k, v in attrs.items())]
@@ -366,113 +371,170 @@ def pages(out):
         for f in sorted(fs):
             if f.endswith(".html"):
                 yield os.path.join(d, f)
-cmd, args = sys.argv[1], sys.argv[2:]
-if cmd == "runattr":                       # PAGE RUN ATTR -> the attribute, or "-" when the article is missing
-    e = run_el(args[0], args[1]) if os.path.exists(args[0]) else None
-    print(e.attrs.get(args[2], "") if e is not None else "-")
-elif cmd == "runtext":                     # PAGE RUN -> the article's text
-    e = run_el(args[0], args[1]) if os.path.exists(args[0]) else None
-    print(" ".join(e.text().split()) if e is not None else "-")
-elif cmd == "fact":                        # PAGE RUN|- NAME -> the fact's value
-    if not os.path.exists(args[0]):
-        print("-"); sys.exit(0)
-    scope = load(args[0]) if args[1] == "-" else run_el(args[0], args[1])
-    v = fact_v(scope, args[2]) if scope is not None else None
-    print("-" if v is None else v)
-elif cmd == "attrs":                       # PAGE TAG CLASS ATTR -> the values in document order
-    print(" ".join(e.attrs.get(args[3], "") for e in sel(load(args[0]), args[1], args[2])) if os.path.exists(args[0]) else "-")
-elif cmd == "prattr":                      # PAGE RUN ATTR|text -> the attribute (or text) of that PR review entry
-    found = [e for e in sel(load(args[0]), "li", "pr-review") if e.attrs.get("data-run") == args[1]] if os.path.exists(args[0]) else []
-    print(("-" if not found else " ".join(found[0].text().split()) if args[2] == "text" else found[0].attrs.get(args[2], "")))
-elif cmd == "tasklast":                    # PAGE TASK -> data-last of that inbox entry's last observation
-    found = [e for e in sel(load(args[0]), "li", "task") if e.attrs.get("data-task") == args[1]] if os.path.exists(args[0]) else []
-    last = sel(found[0], "span", "last") if found else []
-    print(last[0].attrs.get("data-last", "") if last else "-")
-elif cmd == "taskattr":                    # PAGE KEY ATTR -> the attribute of the inbox entry whose data-key is KEY
-    found = [e for e in sel(load(args[0]), "li", "task") if e.attrs.get("data-key") == args[1]] if os.path.exists(args[0]) else []
-    print(found[0].attrs.get(args[2], "") if found else "-")
-elif cmd == "taskitems":                   # PAGE TASK -> data-item of every item inside that task's inbox entry
-    found = [e for e in sel(load(args[0]), "li", "task") if e.attrs.get("data-task") == args[1]] if os.path.exists(args[0]) else []
-    print(" ".join(i.attrs.get("data-item", "") for i in sel(found[0], "li", "item")) if found else "-")
-elif cmd == "itemlinks":                   # OUT -> every inbox item link resolves to a page holding its fragment
-    out, bad = args[0], 0
-    for e in sel(load(os.path.join(out, "index.html")), "li", "item"):
-        links = [a.attrs.get("href", "") for a in sel(e, "a")]
-        good = False
-        for h in links:
-            path, _, frag = h.partition("#")
-            target = os.path.normpath(os.path.join(out, path))
-            if frag and os.path.exists(target) and sel(load(target), "article", "item", id=frag):
-                good = True
-        if not good:
-            print("item without a working link:", e.attrs.get("data-item"), links); bad = 1
-    sys.exit(bad)
-elif cmd == "hrefs":                       # PAGE -> every href
-    print("\n".join(a.attrs.get("href", "") for a in sel(load(args[0]), "a")) if os.path.exists(args[0]) else "")
-elif cmd == "factsok":                     # OUT -> every fact has one value and a file:// source link to an existing file
-    bad, n = 0, 0
-    for page in pages(args[0]):
-        for f in sel(load(page), "div", "fact"):
-            n += 1
-            vals = [e for e in f.walk() if e.tag == "span" and "v" in e.cls()]
-            srcs = [e.attrs.get("href", "") for e in sel(f, "a", "src")]
-            files = [unquote(urlparse(h).path) for h in srcs if h.startswith("file://")]
-            if len(vals) != 1 or not files or not all(os.path.isfile(p) for p in files):
-                print("%s: fact %s: values %d, sources %s" % (page, f.attrs.get("data-fact"), len(vals), srcs)); bad = 1
-    if n == 0:
-        print("no facts"); bad = 1
-    sys.exit(bad)
-elif cmd == "access":                      # OUT -> every page: language, viewport, skip link, main, stylesheet, CSP, no script
-    bad = 0 if list(pages(args[0])) else 1
-    for page in pages(args[0]):
-        root, raw = load(page), open(page, encoding="utf-8").read()
-        html_el = sel(root, "html")
-        csp = [m.attrs.get("content", "") for m in sel(root, "meta") if (m.attrs.get("http-equiv") or "").lower() == "content-security-policy"]
-        sheets = [l.attrs.get("href", "") for l in sel(root, "link") if l.attrs.get("rel") == "stylesheet"]
-        why = []
-        if not html_el or not html_el[0].attrs.get("lang"): why.append("no lang")
-        if not any("width=device-width" in (m.attrs.get("content") or "") for m in sel(root, "meta") if m.attrs.get("name") == "viewport"): why.append("no viewport")
-        if not any(a.attrs.get("href") == "#main" for a in sel(root, "a", "skip")): why.append("no skip link")
-        if not sel(root, "main", id="main"): why.append("no main")
-        if not sheets or not all(os.path.isfile(os.path.normpath(os.path.join(os.path.dirname(page), s))) for s in sheets): why.append("stylesheet %s" % sheets)
-        if not csp or not all(d in csp[0] for d in ("default-src 'self'", "object-src 'none'", "frame-ancestors 'none'")): why.append("csp %s" % csp)
-        if re.search(r"<\s*(script|object|embed|iframe|img)\b", raw, re.I): why.append("script, object, embed, iframe or img element")
-        for e in root.walk():
-            for k, v in e.attrs.items():
-                if k.startswith("on") or k == "style": why.append("attribute %s" % k)
-                if k == "tabindex" and (v or "0").lstrip("-").isdigit() and int(v) > 0: why.append("positive tabindex")
-            if e.tag == "a" and "href" not in e.attrs and "id" not in e.attrs: why.append("link without href")
-        if why:
-            print(page, "; ".join(sorted(set(why)))); bad = 1
-    sys.exit(bad)
-elif cmd == "phases":                      # PAGE -> "N:after:planned:observed" per phase entry
-    out = []
-    for e in sel(load(args[0]), "li", "phase") if os.path.exists(args[0]) else []:
-        kinds = set(c for x in e.walk() for c in x.cls())
-        out.append("%s:%s:%s:%s" % (e.attrs.get("data-phase"), e.attrs.get("data-after", ""), "planned" in kinds, "observed" in kinds))
-    print(" ".join(out))
+def main(cmd, args):
+    if cmd == "runattr":                       # PAGE RUN ATTR -> the attribute, or "-" when the article is missing
+        e = run_el(args[0], args[1]) if os.path.exists(args[0]) else None
+        print(e.attrs.get(args[2], "") if e is not None else "-")
+    elif cmd == "runtext":                     # PAGE RUN -> the article's text
+        e = run_el(args[0], args[1]) if os.path.exists(args[0]) else None
+        print(" ".join(e.text().split()) if e is not None else "-")
+    elif cmd == "fact":                        # PAGE RUN|- NAME -> the fact's value
+        if not os.path.exists(args[0]):
+            print("-"); sys.exit(0)
+        scope = load(args[0]) if args[1] == "-" else run_el(args[0], args[1])
+        v = fact_v(scope, args[2]) if scope is not None else None
+        print("-" if v is None else v)
+    elif cmd == "attrs":                       # PAGE TAG CLASS ATTR -> the values in document order
+        print(" ".join(e.attrs.get(args[3], "") for e in sel(load(args[0]), args[1], args[2])) if os.path.exists(args[0]) else "-")
+    elif cmd == "prattr":                      # PAGE RUN ATTR|text -> the attribute (or text) of that PR review entry
+        found = [e for e in sel(load(args[0]), "li", "pr-review") if e.attrs.get("data-run") == args[1]] if os.path.exists(args[0]) else []
+        print(("-" if not found else " ".join(found[0].text().split()) if args[2] == "text" else found[0].attrs.get(args[2], "")))
+    elif cmd == "tasklast":                    # PAGE TASK -> data-last of that inbox entry's last observation
+        found = [e for e in sel(load(args[0]), "li", "task") if e.attrs.get("data-task") == args[1]] if os.path.exists(args[0]) else []
+        last = sel(found[0], "span", "last") if found else []
+        print(last[0].attrs.get("data-last", "") if last else "-")
+    elif cmd == "taskattr":                    # PAGE KEY ATTR -> the attribute of the inbox entry whose data-key is KEY
+        found = [e for e in sel(load(args[0]), "li", "task") if e.attrs.get("data-key") == args[1]] if os.path.exists(args[0]) else []
+        print(found[0].attrs.get(args[2], "") if found else "-")
+    elif cmd == "taskitems":                   # PAGE TASK -> data-item of every item inside that task's inbox entry
+        found = [e for e in sel(load(args[0]), "li", "task") if e.attrs.get("data-task") == args[1]] if os.path.exists(args[0]) else []
+        print(" ".join(i.attrs.get("data-item", "") for i in sel(found[0], "li", "item")) if found else "-")
+    elif cmd == "itemlinks":                   # OUT -> every inbox item link resolves to a page holding its fragment
+        out, bad = args[0], 0
+        for e in sel(load(os.path.join(out, "index.html")), "li", "item"):
+            links = [a.attrs.get("href", "") for a in sel(e, "a")]
+            good = False
+            for h in links:
+                path, _, frag = h.partition("#")
+                target = os.path.normpath(os.path.join(out, path))
+                if frag and os.path.exists(target) and sel(load(target), "article", "item", id=frag):
+                    good = True
+            if not good:
+                print("item without a working link:", e.attrs.get("data-item"), links); bad = 1
+        sys.exit(bad)
+    elif cmd == "hrefs":                       # PAGE -> every href
+        print("\n".join(a.attrs.get("href", "") for a in sel(load(args[0]), "a")) if os.path.exists(args[0]) else "")
+    elif cmd == "factsok":                     # OUT -> every fact has one value and a file:// source link to an existing file
+        bad, n = 0, 0
+        for page in pages(args[0]):
+            for f in sel(load(page), "div", "fact"):
+                n += 1
+                vals = [e for e in f.walk() if e.tag == "span" and "v" in e.cls()]
+                srcs = [e.attrs.get("href", "") for e in sel(f, "a", "src")]
+                files = [unquote(urlparse(h).path) for h in srcs if h.startswith("file://")]
+                if len(vals) != 1 or not files or not all(os.path.isfile(p) for p in files):
+                    print("%s: fact %s: values %d, sources %s" % (page, f.attrs.get("data-fact"), len(vals), srcs)); bad = 1
+        if n == 0:
+            print("no facts"); bad = 1
+        sys.exit(bad)
+    elif cmd == "access":                      # OUT -> every page: language, viewport, skip link, main, stylesheet, CSP, no script
+        bad = 0 if list(pages(args[0])) else 1
+        for page in pages(args[0]):
+            root, raw = load(page), open(page, encoding="utf-8").read()
+            html_el = sel(root, "html")
+            csp = [m.attrs.get("content", "") for m in sel(root, "meta") if (m.attrs.get("http-equiv") or "").lower() == "content-security-policy"]
+            sheets = [l.attrs.get("href", "") for l in sel(root, "link") if l.attrs.get("rel") == "stylesheet"]
+            why = []
+            if not html_el or not html_el[0].attrs.get("lang"): why.append("no lang")
+            if not any("width=device-width" in (m.attrs.get("content") or "") for m in sel(root, "meta") if m.attrs.get("name") == "viewport"): why.append("no viewport")
+            if not any(a.attrs.get("href") == "#main" for a in sel(root, "a", "skip")): why.append("no skip link")
+            if not sel(root, "main", id="main"): why.append("no main")
+            if not sheets or not all(os.path.isfile(os.path.normpath(os.path.join(os.path.dirname(page), s))) for s in sheets): why.append("stylesheet %s" % sheets)
+            if not csp or not all(d in csp[0] for d in ("default-src 'self'", "object-src 'none'", "frame-ancestors 'none'")): why.append("csp %s" % csp)
+            if re.search(r"<\s*(script|object|embed|iframe|img)\b", raw, re.I): why.append("script, object, embed, iframe or img element")
+            for e in root.walk():
+                for k, v in e.attrs.items():
+                    if k.startswith("on") or k == "style": why.append("attribute %s" % k)
+                    if k == "tabindex" and (v or "0").lstrip("-").isdigit() and int(v) > 0: why.append("positive tabindex")
+                if e.tag == "a" and "href" not in e.attrs and "id" not in e.attrs: why.append("link without href")
+            if why:
+                print(page, "; ".join(sorted(set(why)))); bad = 1
+        sys.exit(bad)
+    elif cmd == "phases":                      # PAGE -> "N:after:planned:observed" per phase entry
+        out = []
+        for e in sel(load(args[0]), "li", "phase") if os.path.exists(args[0]) else []:
+            kinds = set(c for x in e.walk() for c in x.cls())
+            out.append("%s:%s:%s:%s" % (e.attrs.get("data-phase"), e.attrs.get("data-after", ""), "planned" in kinds, "observed" in kinds))
+        print(" ".join(out))
+    elif cmd == "json":                        # FILE KEY... -> the value under those keys (j)
+        d = load_json(args[0])
+        for k in args[1:]:
+            d = d[k]
+        print(d)
+    elif cmd == "at":                          # EPOCH SECONDS -> their sum (at)
+        print(repr(float(args[0]) + float(args[1])))
+    elif cmd == "isoat":                       # EPOCH SECONDS -> their sum as ISO-8601 UTC (isoat)
+        print(datetime.datetime.fromtimestamp(float(args[0]) + float(args[1]), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    elif cmd == "treesum":                     # OUT TOP... -> OUT lists every file (size, mtime, mode, hash) and folder under each TOP
+        with open(args[0], "w") as out:
+            for top in args[1:]:
+                for d, dirs, files in os.walk(top):
+                    dirs.sort()
+                    for f in sorted(files):
+                        p = os.path.join(d, f)
+                        st = os.lstat(p)
+                        h = ""
+                        if os.path.isfile(p) and not os.path.islink(p):
+                            with open(p, "rb") as fh:
+                                h = hashlib.sha256(fh.read()).hexdigest()
+                        print(p, st.st_size, st.st_mtime_ns, oct(st.st_mode), h, file=out)
+                    for x in dirs:
+                        st = os.lstat(os.path.join(d, x))
+                        print(os.path.join(d, x) + "/", st.st_mtime_ns, oct(st.st_mode), file=out)
+def serve():                               # one question per line (its words end in \x1f); each answer ends with \x1e<exit code>
+    import io, traceback
+    out = sys.stdout
+    for line in sys.stdin:
+        words = line.rstrip("\n").split("\x1f")[:-1]
+        sys.stdout = buf = io.StringIO()
+        rc = 0
+        try:
+            main(words[0], words[1:])
+        except SystemExit as e:
+            rc = e.code if isinstance(e.code, int) else 0 if e.code is None else 1
+            if isinstance(e.code, str):
+                print(e.code, file=sys.stderr)
+        except Exception:
+            traceback.print_exc()
+            rc = 1
+        finally:
+            sys.stdout = out
+        text = buf.getvalue()
+        out.write(text if not text or text.endswith("\n") else text + "\n")
+        out.write("\x1e%d\n" % rc)
+        out.flush()
+if sys.argv[1] == "serve":
+    serve()
+else:
+    main(sys.argv[1], sys.argv[2:])
 PY
-q(){ "$PY" -I -B "$T/q.py" "$@"; }
+# q CMD ARGS...: one q.py process answers every question of the run (it parses each page once), with the output and exit
+# code a q.py run of its own gives; j, at, isoat and tree_sum ask it too. A question unanswered after 120 s stops it.
+# q reads the whole answer before it prints it, so a reader that stops early (grep -q) leaves nothing in the pipe; two
+# questions must never be asked at once (not in two parts of one pipeline): they share the pipe.
+mkfifo "$T/q.in" "$T/q.out" || { echo "setup failed: the query pipes"; exit 1; }
+"$PY" -I -B "$T/q.py" serve < "$T/q.in" > "$T/q.out" & QP=$!
+exec 7> "$T/q.in" 8< "$T/q.out"
+q(){ local line out=
+  [ ! -e "$T/q.dead" ] && kill -0 "$QP" 2> /dev/null || { echo "q: the query process is gone" >&2; return 1; }
+  printf '%s\037' "$@" >&7; printf '\n' >&7
+  while IFS= read -r -t 120 line <&8; do
+    case "$line" in $'\036'*) printf '%s' "$out"; return "${line#?}";; esac
+    out="$out$line"$'\n'
+  done
+  : > "$T/q.dead"; echo "q: no answer to: $*" >&2; return 1; }
+j(){ q json "$FX/ids.json" "$@"; }                  # j KEY...: a value of the fixture's ids.json
+at(){ q at "$1" "$2"; }                             # at EPOCH SECONDS: the --at value that many seconds later
+isoat(){ q isoat "$1" "$2"; }                       # isoat EPOCH SECONDS: the same time in ISO-8601 UTC
+tree_sum(){ q treesum "$@"; }                       # tree_sum OUT TOP...: every file and folder under each TOP into OUT
+T0=$(j T0); T1=$(j T1)
 TA=$(j ids A); TB=$(j ids B); TC=$(j ids C); TE=$(j ids E); TF=$(j ids F)
 sp(){ echo "$1/tasks/$2/sessions/unknown/index.html"; }      # the session page of runs with no session record
-tree_sum(){ "$PY" -I -B - "$@" <<'PY'
-import hashlib, os, sys
-for top in sys.argv[1:]:
-    for d, dirs, files in os.walk(top):
-        dirs.sort()
-        for f in sorted(files):
-            p = os.path.join(d, f)
-            st = os.lstat(p)
-            h = hashlib.sha256(open(p, "rb").read()).hexdigest() if os.path.isfile(p) and not os.path.islink(p) else ""
-            print(p, st.st_size, st.st_mtime_ns, oct(st.st_mode), h)
-        for x in dirs:
-            st = os.lstat(os.path.join(d, x))
-            print(os.path.join(d, x) + "/", st.st_mtime_ns, oct(st.st_mode))
-PY
-}
 
 # The live view at the default cutoff, used by most letters.
 O="$T/out-live"; view --repo "$R" --out "$O" > "$T/live.out" 2>&1; LIVE_RC=$?
+# The snapshot snap-cut viewed without --at, read by F and H.
+SV="$T/out-snap"; if sel F || sel H; then view --records "$FX/snap-cut" --out "$SV" > /dev/null 2>&1; fi
 
 if sel A; then echo "A: command line and the --out guard"
   t "A view renders the live records (exit 0)" eq "$LIVE_RC" 0
@@ -486,8 +548,7 @@ if sel A; then echo "A: command line and the --out guard"
   mkdir -p "$T/a-foreign" && echo mine > "$T/a-foreign/keep.txt"
   t "A --out holding files this command did not write: exit 2 naming --out" rc2 --out view --repo "$R" --out "$T/a-foreign"
   t "A ... and the folder is untouched" eq "$(ls "$T/a-foreign")" "keep.txt"
-  t "A --out inside the records: exit 2 naming --out" rc2 --out view --repo "$R" --out "$REC/view"
-  t "A ... and nothing is created there" test ! -e "$REC/view"
+  # --out inside the records (.git/concord) lies inside the Git metadata: govern_view "A --out inside the Git metadata: exit 2 naming --out" and its "A ... and nothing is created there"
   t "A --out inside the Git metadata: exit 2 naming --out" rc2 --out view --repo "$R" --out "$R/.git/view"
   t "A ... and nothing is created there" test ! -e "$R/.git/view"
   if [ -d "$R/.GIT" ]; then   # a case-insensitive file system (the macOS default) also spells .git as .GIT
@@ -501,12 +562,12 @@ if sel A; then echo "A: command line and the --out guard"
 fi
 
 if sel B; then echo "B: no writes to the records or the Git metadata"
-  tree_sum "$R/.git" > "$T/b-before"; tree_sum "$FX/snap-cut" > "$T/b-snap-before"
+  tree_sum "$T/b-before" "$R/.git"; tree_sum "$T/b-snap-before" "$FX/snap-cut"
   view --repo "$R" --out "$T/b-out" > /dev/null 2>&1; rc1=$?
   view --repo "$R" --at "$(at "$T1" 500)" --out "$T/b-out2" > /dev/null 2>&1; rc2=$?
   view --records "$FX/snap-cut" --out "$T/b-out3" > /dev/null 2>&1; rc3=$?
   t "B three views ran (exit 0)" eq "$rc1$rc2$rc3" 000
-  tree_sum "$R/.git" > "$T/b-after"; tree_sum "$FX/snap-cut" > "$T/b-snap-after"
+  tree_sum "$T/b-after" "$R/.git"; tree_sum "$T/b-snap-after" "$FX/snap-cut"
   t "B the record tree and the Git metadata are identical before and after" cmp -s "$T/b-before" "$T/b-after"
   t "B the snapshot is identical before and after" cmp -s "$T/b-snap-before" "$T/b-snap-after"
 fi
@@ -524,7 +585,8 @@ if sel C; then echo "C: run classification"
   t "C the PR-gate folder is no run of the ticket" eq "$(q runattr "$P" "$(j runs A_pr)" data-run)" -
   t "C the PR-gate folder is listed as a PR review" has " $(q attrs "$O/index.html" li pr-review data-run) " " $(j runs A_pr) "
   t "C a PR review gets no run state: without a gate verdict it shows none recorded" eq "$(q prattr "$O/index.html" "$(j runs A_pr)" data-state)" pr-no-verdict
-  t "C ... and links the PR gate's meta.json" has "$(q hrefs "$O/index.html" | grep -F "/$(j runs A_pr)/")" "/$(j runs A_pr)/meta.json"
+  RPR=$(j runs A_pr)
+  t "C ... and links the PR gate's meta.json" has "$(q hrefs "$O/index.html" | grep -F "/$RPR/")" "/$RPR/meta.json"
   t "C a PR review with a gate verdict shows that verdict" eq "$(q prattr "$O/index.html" "$(j runs A_prv)" text | sed 's/ meta\.json$//')" "$(j runs A_prv) PR verdict PASS"
   view --repo "$R" --at "$(at "$T0" 240)" --out "$T/c-pr" > /dev/null 2>&1
   t "C at a cutoff before the gate verdict, that PR review is unknown" eq "$(q prattr "$T/c-pr/index.html" "$(j runs A_prv)" data-state)" unknown
@@ -577,11 +639,10 @@ if sel F; then echo "F: 3.0.x and 3.3.0 record shapes"
   t "F a 3.3.0 closing record with a cost shows it" has "$(q fact "$(sp "$O" "$TE")" "$(j runs E_p1)" executor_cost)" 0.0123
   t "F a 3.3.0 start state shows its plan revision" has "$(q fact "$(sp "$O" "$TE")" "$(j runs E_p1)" revision)" 5e5e5e5e5e5e5e5e
   t "F a 3.0.x start state joins the ticket its checkout id and plan make" eq "$(q runattr "$(sp "$O" "$TF")" "$(j runs F_p1)" data-state)" closed-pass
-  view --records "$FX/snap-cut" --out "$T/f-snap" > /dev/null 2>&1
-  t "F in a snapshot (no live checkout read) the same run is listed under its 3.0.x key" test "$(q taskattr "$T/f-snap/index.html" "$R::PLAN_F.md" data-task)" != -
+  t "F in a snapshot (no live checkout read) the same run is listed under its 3.0.x key" test "$(q taskattr "$SV/index.html" "$R::PLAN_F.md" data-task)" != -
   q30="Grouped under the Concord 3.0.x key"
   t "F a task grouped under its 3.0.x key says so on its page" grep -qF "$q30" "$O/tasks/$TD/index.html"
-  t "F ... in a snapshot too" grep -qF "$q30" "$T/f-snap/tasks/$(q taskattr "$T/f-snap/index.html" "$R::PLAN_F.md" data-task)/index.html"
+  t "F ... in a snapshot too" grep -qF "$q30" "$SV/tasks/$(q taskattr "$SV/index.html" "$R::PLAN_F.md" data-task)/index.html"
   t "F ... and a 3.0.x run that joined its ticket does not" eq "$(grep -cF "$q30" "$O/tasks/$TF/index.html")" 0
   t "F a closing record with NaN or Infinity usage (hand-edited) shows it as unknown" eq "$(q fact "$(sp "$O" "$TC")" "$(j runs C_nan)" executor_tokens | cut -c1-7)/$(q fact "$(sp "$O" "$TC")" "$(j runs C_nan)" executor_cost | cut -c1-7)" "unknown/unknown"
 fi
@@ -605,11 +666,10 @@ if sel H; then echo "H: cutoff, provable from a snapshot"
   P="$(sp "$T/h" "$TE")"; RE=$(j runs E_p1)
   t "H the run closed before the snapshot shows closed, awaiting a verdict" eq "$(q runattr "$P" "$RE" data-state)" closed-awaiting-verdict
   t "H the executor usage in the snapshot is kept" eq "$(q fact "$P" "$RE" executor_tokens)" 4242
-  t "H no frontier tokens are shown" eq "$(q runtext "$P" "$RE" | grep -c 97531)" 0
-  view --records "$FX/snap-cut" --out "$T/h2" > /dev/null 2>&1
-  t "H without --at, a snapshot's cutoff moves back to its capture time and says so" eq "$(q attrs "$T/h2/index.html" p cutoff data-moved)" yes
-  hz=$(q attrs "$T/h2/index.html" p cutoff data-horizon)
-  t "H ... the cutoff is the capture time" eq "$(q attrs "$T/h2/index.html" p cutoff data-cutoff)/$hz" "$hz/$(q attrs "$T/h/index.html" p cutoff data-cutoff)$([ "$hz" = - ] && echo /none)"
+  # (H no frontier tokens are shown) the snapshot holds none to show; keepers: govern_view "I the frontier tokens of the later verdict are withheld" and, for a read of the live records instead, "H the run closed before the snapshot shows closed, awaiting a verdict"
+  t "H without --at, a snapshot's cutoff moves back to its capture time and says so" eq "$(q attrs "$SV/index.html" p cutoff data-moved)" yes
+  hz=$(q attrs "$SV/index.html" p cutoff data-horizon)
+  t "H ... the cutoff is the capture time" eq "$(q attrs "$SV/index.html" p cutoff data-cutoff)/$hz" "$hz/$(q attrs "$T/h/index.html" p cutoff data-cutoff)$([ "$hz" = - ] && echo /none)"
   # A newer revision of ticket A, approved before the capture, whose plan read the copy does not hold.
   cp -R "$FX/snap-cut" "$T/h-rev"
   "$PY" -I -B - "$T/h-rev/drift.json" "$TA" "$T0" <<'PY'

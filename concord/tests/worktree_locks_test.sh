@@ -25,7 +25,14 @@ M="$T/main"; mkdir -p "$M"
 printf '# Plan\n## Phase 1 - change a\nExecutor: deepseek-flash\nFiles: a.py\nAcceptance:\n- `grep -q y a.py`\n' > "$T/PLAN_E.md"
 
 echo "== done refuses while a Concord run holds the worktree's run lock, even with --force"
-$WT new TD --repo "$M" --no-fetch --base main > /dev/null 2>&1; WD="$M/.claude/worktrees/TD"
+$WT new TD --repo "$M" --no-fetch --base main > /dev/null 2>&1; WD="$M/.claude/worktrees/TD"; GD=$(gd "$WD")
+# a run lock that cannot be read may hold live runs: concord.py refuses beside it, and so does done (checked on the new
+# worktree before anything else is in it; done reads the lock before it touches anything)
+printf '{"holders": [' > "$GD/concord.lock"
+$WT done TD --repo "$M" --force > "$T/d4.txt" 2>&1; D4=$?
+[ $D4 -ne 0 ] && [ -d "$WD" ] && grep -qF "cannot be read as a lock" "$T/d4.txt" \
+  && ok "a damaged run lock: done refuses even with --force and removes nothing" || { bad "done beside a damaged lock rc=$D4"; cat "$T/d4.txt"; }
+rm -f "$GD/concord.lock"
 cp "$T/PLAN_E.md" "$WD/PLAN_E.md"; approve PLAN_E.md "$WD" || exit 1
 $DP --begin 1 --label implementer --plan PLAN_E.md --repo "$WD" > "$T/b.txt" 2>&1
 OB=$(sed -n 's/^BEGIN \([^ ]*\)$/\1/p' "$T/b.txt" | head -1)
@@ -38,13 +45,6 @@ $WT done TD --repo "$M" --force > "$T/d2.txt" 2>&1; D2=$?
 $DP --abort "$OB" --repo "$WD" > /dev/null 2>&1
 $WT done TD --repo "$M" > "$T/d3.txt" 2>&1 && [ ! -e "$WD" ] && ok "after --abort the same done removes the worktree" \
   || { bad "done after --abort"; cat "$T/d3.txt"; }
-# a run lock that cannot be read may hold live runs: concord.py refuses beside it, and so does done
-$WT new TL --repo "$M" --no-fetch --base main > /dev/null 2>&1; WL="$M/.claude/worktrees/TL"
-printf '{"holders": [' > "$(gd "$WL")/concord.lock"
-$WT done TL --repo "$M" --force > "$T/d4.txt" 2>&1; D4=$?
-[ $D4 -ne 0 ] && [ -d "$WL" ] && grep -qF "cannot be read as a lock" "$T/d4.txt" \
-  && ok "a damaged run lock: done refuses even with --force and removes nothing" || { bad "done beside a damaged lock rc=$D4"; cat "$T/d4.txt"; }
-rm -f "$(gd "$WL")/concord.lock"; $WT done TL --repo "$M" > /dev/null 2>&1
 
 echo "== join checks the fork's work once it holds both run locks"
 # A process holds the destination's run-lock mutex, as concord.py does while a run starts or ends there. join creates the
@@ -53,7 +53,7 @@ echo "== join checks the fork's work once it holds both run locks"
 # the locks would apply the working file and drop the staged content with the fork.
 $WT new TJ --repo "$M" --no-fetch --base main > /dev/null 2>&1; WJ="$M/.claude/worktrees/TJ"
 $WT fork TJ 1 --repo "$WJ" > /dev/null 2>&1; FJ="$M/.claude/worktrees/TJ-p1"; [ -d "$FJ" ] || { echo "setup failed: fork"; exit 1; }
-[ ! -e "$(gd "$FJ")/concord.lock.mutex" ] || { echo "setup failed: the fork already has a run-lock mutex"; exit 1; }
+FG=$(gd "$FJ"); [ ! -e "$FG/concord.lock.mutex" ] || { echo "setup failed: the fork already has a run-lock mutex"; exit 1; }
 python3 -I -c '
 import fcntl, os, sys, time
 fd = os.open(sys.argv[1], os.O_CREAT | os.O_RDWR, 0o644); fcntl.flock(fd, fcntl.LOCK_EX)
@@ -62,7 +62,7 @@ while not os.path.exists(sys.argv[3]):
     time.sleep(0.05)' "$(gd "$WJ")/concord.lock.mutex" "$T/held" "$T/release" & HP=$!
 i=0; until [ -e "$T/held" ] || [ $i -ge 600 ]; do sleep 0.1; i=$((i+1)); done
 $WT join TJ 1 --repo "$WJ" --ungraded > "$T/j1.txt" 2>&1 & JP=$!
-i=0; until [ -e "$(gd "$FJ")/concord.lock.mutex" ] || [ $i -ge 600 ]; do sleep 0.1; i=$((i+1)); done
+i=0; until [ -e "$FG/concord.lock.mutex" ] || [ $i -ge 600 ]; do sleep 0.1; i=$((i+1)); done
 printf 'x = 10\n' > "$FJ/a.py"; git -C "$FJ" add a.py; printf 'x = 11\n' > "$FJ/a.py"
 touch "$T/release"; wait $HP; wait $JP; RJ=$?
 [ $RJ -ne 0 ] && [ -d "$FJ" ] && [ "$(cat "$WJ/a.py")" = "x = 1" ] && grep -qF "a.py: staged content differs from the working file" "$T/j1.txt" \

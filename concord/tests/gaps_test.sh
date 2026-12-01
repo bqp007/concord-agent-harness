@@ -96,31 +96,44 @@ if sel B; then echo "== B. the EXECUTOR BLOCKED report line"
 newrepo b; { phase 1; phase 2; } > "$R/PLAN_B.md"; approve PLAN_B.md "$R" || exit 1
 Q='1. Should parse() strip a BOM or reject it?'
 SUF=" (answer it in the phase's Decisions, record FAIL --cause BLOCKED: not an attempt; a second BLOCKED on this phase is a PLAN_GAP)"
-# brun CONTENT: one phase-1 run whose executor log is CONTENT (printf %b); BR = its run id
+# brun CONTENT: one phase-1 run whose executor log is CONTENT (printf %b); BR = its run id. Runs check what only the
+# report shows: its line 2 and the suffix (B.1), the ANSI codes it strips from the log before the parse (B.3), no line
+# when the parse finds no BLOCKED status (B.4) and the order of its lines (B.10).
 brun(){ printf '%b' "$1" > "$T/blog.txt"; FA="echo '# r' >> a.py; cat '$T/blog.txt'" run 1 PLAN_B.md; BR=$(rid); }
 noblk(){ [ -n "$BR" ] && [ -f "$RUNS/$BR/report.md" ] && ! grep -q '^EXECUTOR BLOCKED' "$RUNS/$BR/report.md"; }
+# The other cases are the parse alone: executor_blocked() of the dispatcher under test, the function the report line
+# shows, over each case's log (printf %b, the bytes a run's log would hold), all in one Python start.
+# bq CASE CONTENT: queue a log; blocked CASE TEXT: the parse of that log found the question TEXT ("None": no BLOCKED status)
+bq(){ printf '%b' "$2" > "$T/bq-$1.log"; }
+blocked(){ grep -qxF -- "$1 $2" "$T/bq.out"; }
+Y=$(printf 'y%.0s' $(seq 1 400))
+bq B2 "**STATUS:** BLOCKED\n**QUESTIONS:** which file?\n"; bq B5 "STATUS: BLOCKED | waiting\n"
+bq B6 "STATUS: BLOCKED\nQUESTIONS: x\nSTATUS: PASS\n"; bq B7 "STATUS: BLOCKED\nQUESTIONS:\n1. first part\n2. second part\n\nFILES: a.py\n"
+bq B8 "STATUS: BLOCKED\nQUESTIONS: $Y\n"; bq B9a "STATUS: BLOCKED\n"; bq B9b "STATUS: BLOCKED\nQUESTIONS: None.\n"
+bq B12 "a\rb\rQUESTIONS: STALE\nSTATUS: BLOCKED\nQUESTIONS: real\n"
+python3 -I -B - "$T/concord/concord.py" "$T"/bq-*.log > "$T/bq.out" 2>&1 <<'PY'
+import importlib.util, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("d", sys.argv[1]); d = importlib.util.module_from_spec(spec); spec.loader.exec_module(d)
+for f in sys.argv[2:]:
+    print(f.rsplit("/bq-", 1)[1][:-len(".log")], d.executor_blocked(open(f, "rb").read().decode("utf-8", "replace")))
+PY
 brun "work done\nSTATUS: BLOCKED\nQUESTIONS: $Q\nFILES: a.py\n"
 [ "$(rline "$BR" 2)" = "EXECUTOR BLOCKED: $Q$SUF" ] && ok "B.1 report line 2 names the question" || { bad "B.1"; rline "$BR" 2; }
-brun "**STATUS:** BLOCKED\n**QUESTIONS:** which file?\n"
-[ "$(rline "$BR" 2)" = "EXECUTOR BLOCKED: which file?$SUF" ] && ok "B.2 markdown-decorated STATUS and QUESTIONS" || { bad "B.2"; rline "$BR" 2; }
+blocked B2 "which file?" && ok "B.2 markdown-decorated STATUS and QUESTIONS" || { bad "B.2"; grep "^B2 " "$T/bq.out"; }
 brun "\033[1mSTATUS: BLOCKED - need a decision\033[0m\nQUESTIONS: q3\n"
 [ "$(rline "$BR" 2)" = "EXECUTOR BLOCKED: q3$SUF" ] && ok "B.3 ANSI colour and text after BLOCKED" || { bad "B.3"; rline "$BR" 2; }
 brun "STATUS: PASS | FAIL | BLOCKED\n"; noblk && ok "B.4 the contract's template line is not a status" || bad "B.4"
-brun "STATUS: BLOCKED | waiting\n"; noblk && ok "B.5 a pipe right after BLOCKED is not a status" || bad "B.5"
-brun "STATUS: BLOCKED\nQUESTIONS: x\nSTATUS: PASS\n"; noblk && ok "B.6 a later STATUS PASS wins" || bad "B.6"
-brun "STATUS: BLOCKED\nQUESTIONS:\n1. first part\n2. second part\n\nFILES: a.py\n"
-[ "$(rline "$BR" 2)" = "EXECUTOR BLOCKED: 1. first part 2. second part$SUF" ] && ok "B.7 continuation lines after an empty QUESTIONS" || { bad "B.7"; rline "$BR" 2; }
-Y=$(printf 'y%.0s' $(seq 1 400))
-brun "STATUS: BLOCKED\nQUESTIONS: $Y\n"
-[ "$(rline "$BR" 2)" = "EXECUTOR BLOCKED: ${Y:0:297}...$SUF" ] && ok "B.8 a question over 300 characters is cut" || { bad "B.8"; rline "$BR" 2 | cut -c1-80; }
-brun "STATUS: BLOCKED\n"; N1="$(rline "$BR" 2)"
-brun "STATUS: BLOCKED\nQUESTIONS: None.\n"; N2="$(rline "$BR" 2)"
-[ "$N1" = "EXECUTOR BLOCKED: (no question given)$SUF" ] && [ "$N2" = "$N1" ] && ok "B.9 no question / None. -> (no question given)" || { bad "B.9"; echo "$N1"; echo "$N2"; }
+blocked B5 None && ok "B.5 a pipe right after BLOCKED is not a status" || { bad "B.5"; grep "^B5 " "$T/bq.out"; }
+blocked B6 None && ok "B.6 a later STATUS PASS wins" || { bad "B.6"; grep "^B6 " "$T/bq.out"; }
+blocked B7 "1. first part 2. second part" && ok "B.7 continuation lines after an empty QUESTIONS" || { bad "B.7"; grep "^B7 " "$T/bq.out"; }
+blocked B8 "${Y:0:297}..." && ok "B.8 a question over 300 characters is cut" || { bad "B.8"; grep "^B8 " "$T/bq.out" | cut -c1-80; }
+blocked B9a "(no question given)" && blocked B9b "(no question given)" && ok "B.9 no question / None. -> (no question given)" \
+  || { bad "B.9"; grep "^B9" "$T/bq.out"; }
 brun "usage limit exceeded\nSTATUS: BLOCKED\nQUESTIONS: q\n"
 case "$(rline "$BR" 2)" in "PROVIDER LIMIT: "*) [ "$(rline "$BR" 3)" = "EXECUTOR BLOCKED: q$SUF" ] && ok "B.10 a provider refusal line sits above the BLOCKED line" || { bad "B.10"; rline "$BR" 3; } ;;
   *) bad "B.10"; rline "$BR" 2 ;; esac
-brun "a\rb\rQUESTIONS: STALE\nSTATUS: BLOCKED\nQUESTIONS: real\n"
-[ "$(rline "$BR" 2)" = "EXECUTOR BLOCKED: real$SUF" ] && ok "B.12 a bare carriage return before STATUS does not shift the question" || { bad "B.12"; rline "$BR" 2; }
+blocked B12 real && ok "B.12 a bare carriage return before STATUS does not shift the question" || { bad "B.12"; grep "^B12 " "$T/bq.out"; }
 fi
 
 if sel C; then echo "== C. one BLOCKED per phase"

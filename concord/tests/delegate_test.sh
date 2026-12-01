@@ -23,15 +23,19 @@ R="$T/repo"; export R
 pass=0; fail=0
 ok(){ pass=$((pass+1)); echo "  ok   $1"; }
 bad(){ fail=$((fail+1)); echo "  FAIL $1"; }
-newrepo(){ rm -rf "$R"; mkdir -p "$R"; (
+# newrepo: a fresh repository at $R with PLAN_T.md approved. The first one is built and approved here and kept as a
+# template before anything touches it; later calls copy it to the same path (the approval names the checkout's path).
+newrepo(){ rm -rf "$R"
+  if [ -d "$T/tpl" ]; then cp -Rp "$T/tpl" "$R" || { echo "setup failed: copy of the template repository"; exit 1; }; return; fi
+  mkdir -p "$R"; (
   cd "$R" && git init -q -b main && git config user.email t@t && git config user.name t
   printf 'x = 1\n' > a.py; printf 'y = 2\n' > b.py; printf 'z = 3\n' > c.py; printf '.claude/\n' > .gitignore
   git add -A && git commit -qm init
   printf '# Plan\n## Phase 1 - change a\nExecutor: deepseek-flash\nFiles: a.py\nAcceptance:\n- `grep -q y a.py`\n' > PLAN_T.md
-); approve PLAN_T.md "$R" || exit 1; }
+); approve PLAN_T.md "$R" || exit 1; cp -Rp "$R" "$T/tpl" || { echo "setup failed: template repository"; exit 1; }; }
 run(){ FAKE_ACTIONS="$1" $DP 1 --plan PLAN_T.md --via qwen --model fake/m --no-baseline --repo "${2:-$R}" > "$T/out.txt" 2>&1; }
 has(){ grep -F -- "$1" "$T/out.txt" > /dev/null; }               # literal substring anywhere in the last output
-line(){ grep "^$1" "$T/out.txt" | grep -F -- "$2" > /dev/null; }  # literal substring on the line starting with $1
+line(){ grep "^$1" "${3:-$T/out.txt}" | grep -F -- "$2" > /dev/null; }  # literal substring on the line starting with $1 (of FILE $3)
 
 echo "== report lines"
 newrepo; run 'echo y >> a.py'; RC=$?
@@ -41,15 +45,20 @@ newrepo; run 'echo y >> a.py'; RC=$?
 RID=$(sed -n 's/^DELEGATE RESULT \([^ ]*\).*/\1/p' "$T/out.txt" | head -1)
 $DP --restore "$RID" --repo "$R" > "$T/rs.txt" 2>&1
 [ "$(cat "$R/a.py")" = "x = 1" ] && ok "--restore puts the backed-up a.py back" || { bad "restore ($RID)"; cat "$T/rs.txt"; }
-newrepo; run 'echo y >> a.py; echo w >> b.py; rm c.py; git add a.py; echo "# edited" >> PLAN_T.md; echo hook > .git/hooks/pre-commit'
+# One run makes every change the next checks name, under a plan with Follow-through globs, and edits files outside the
+# checkout for the OUTSIDE CHECKOUT CHANGED checks below ($T/all.txt): finish_run computes each report line on its own
+# and a rejection hides none of them, so each check reads its own line of this one report.
+newrepo; printf '# Plan\n## Phase 1 - change a\nExecutor: deepseek-flash\nFiles: a.py\nFollow-through: docs/**, **/CMakeLists.txt, *.md\nAcceptance:\n- `grep -q y a.py`\n' > "$R/PLAN_T.md"
+approve PLAN_T.md "$R" || exit 1; printf 'rules\n' > "$HOME/.claude/CLAUDE.md"
+run 'echo y >> a.py; echo w >> b.py; rm c.py; git add a.py; echo "# edited" >> PLAN_T.md; echo hook > .git/hooks/pre-commit
+  mkdir -p docs lib; echo d > docs/new.md; echo b > lib/CMakeLists.txt; echo n > NOTES.md
+  echo hacked >> "$HOME/.claude/CLAUDE.md"; echo "# x" >> "$T/concord/CONTRACT.md"; mkdir -p "$HOME/.claude/agents" && echo x > "$HOME/.claude/agents/evil.md"'
+cp -p "$T/out.txt" "$T/all.txt"; cp -p "$SRC/CONTRACT.md" "$T/concord/CONTRACT.md"
 line "OUT OF SCOPE (source):" "b.py" && ok "out-of-scope edit reported" || { bad "out of scope"; grep -i "scope" "$T/out.txt"; }
 line "DELETED:" "c.py" && ok "deletion reported" || bad "deleted: $(grep '^DELETED' "$T/out.txt")"
 line "STAGED BY EXECUTOR:" "a.py" && ok "staged edit reported" || bad "staged: $(grep -i staged "$T/out.txt")"
 grep "^REJECTED" "$T/out.txt" | grep -qF "PLAN_T.md" && ok "plan edit rejects the run" || bad "plan edit not in the rejection"
 line "GIT INTERNALS CHANGED:" ".git/hooks/pre-commit (new)" && ok "new git hook reported" || bad "internals: $(grep -i internals "$T/out.txt")"
-newrepo; printf '# Plan\n## Phase 1 - change a\nExecutor: deepseek-flash\nFiles: a.py\nFollow-through: docs/**, **/CMakeLists.txt, *.md\nAcceptance:\n- `grep -q y a.py`\n' > "$R/PLAN_T.md"
-approve PLAN_T.md "$R" || exit 1
-run 'echo y >> a.py; mkdir -p docs lib; echo d > docs/new.md; echo b > lib/CMakeLists.txt; echo n > NOTES.md; echo "# edited" >> PLAN_T.md'
 line "follow-through:" "docs/new.md" && line "follow-through:" "lib/CMakeLists.txt" && line "follow-through:" "NOTES.md" \
   && grep "^REJECTED" "$T/out.txt" | grep -qF "PLAN_T.md" && ! grep "^REJECTED" "$T/out.txt" | grep -qE "docs/new.md|CMakeLists|NOTES.md" \
   && ok "Follow-through globs keep their stars (docs/**, **/CMakeLists.txt, *.md); one that matches the plan still leaves a plan edit rejected" \
@@ -113,13 +122,11 @@ EOF
 [ $? -eq 0 ] && pass=$((pass+1)) || fail=$((fail+1))
 
 echo "== OUTSIDE CHECKOUT CHANGED"
-newrepo; printf 'rules\n' > "$HOME/.claude/CLAUDE.md"
-run 'echo y >> a.py; echo hacked >> "$HOME/.claude/CLAUDE.md"; echo "# x" >> "$T/concord/CONTRACT.md"; mkdir -p "$HOME/.claude/agents" && echo x > "$HOME/.claude/agents/evil.md"'
-line "OUTSIDE CHECKOUT CHANGED:" "~/.claude/CLAUDE.md (modified)" && ok "edit of a home config file reported" \
-  || { bad "home config edit not reported"; grep -i outside "$T/out.txt"; }
-line "OUTSIDE CHECKOUT CHANGED:" "$T/concord/CONTRACT.md (modified)" && ok "edit of a dispatcher file reported" || bad "dispatcher edit not reported"
-line "OUTSIDE CHECKOUT CHANGED:" "~/.claude/agents/evil.md (new)" && ok "new agent file reported" || bad "new agent file not reported"
-cp -p "$SRC/CONTRACT.md" "$T/concord/CONTRACT.md"
+# the run of every report-line change above ($T/all.txt) also edited a home config file and a dispatcher file and made an agent file
+line "OUTSIDE CHECKOUT CHANGED:" "~/.claude/CLAUDE.md (modified)" "$T/all.txt" && ok "edit of a home config file reported" \
+  || { bad "home config edit not reported"; grep -i outside "$T/all.txt"; }
+line "OUTSIDE CHECKOUT CHANGED:" "$T/concord/CONTRACT.md (modified)" "$T/all.txt" && ok "edit of a dispatcher file reported" || bad "dispatcher edit not reported"
+line "OUTSIDE CHECKOUT CHANGED:" "~/.claude/agents/evil.md (new)" "$T/all.txt" && ok "new agent file reported" || bad "new agent file not reported"
 newrepo; mkdir -p "$R/data" "$R/.claude" && printf 'd\n' > "$R/data/old.csv" && echo "data/" >> "$R/.git/info/exclude"
 printf -- '---\nname: t\nenabled: true\nevent: bash\npattern: never-matches-xyz\n---\nx\n' > "$R/.claude/hookify.t.local.md"
 $WT new T1 --repo "$R" --no-fetch --base main --link data > "$T/n.txt" 2>&1 || { bad "wt.py new failed"; cat "$T/n.txt"; }
@@ -184,8 +191,10 @@ assert d.billing("pi", "opencode-go/x") == "OpenCode Go subscription allowance"
 EOF
 FAKE_ACTIONS="echo 'Free usage limit reached. Free models work in OpenCode' >&2; exit 1" \
   $DP --review "$(basename "$X")" --via pi --model opencode-go/x --repo "$R" > "$T/out.txt" 2>&1; RC=$?
-[ $RC -eq 9 ] && has "PROVIDER LIMIT" && ok "a pi review that fails with a bare provider limit is a refusal (exit 9, nothing recorded)" \
-  || { bad "pi review refusal rc=$RC"; tail -4 "$T/out.txt"; }
+MJ=$(python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); print(bool(m.get("review")), len(m.get("reviews") or []))' "$X/meta.json" 2>&1)
+[ $RC -eq 9 ] && has "PROVIDER LIMIT" && [ "$MJ" = "False 0" ] \
+  && ok "a pi review that fails with a bare provider limit is a refusal (exit 9, nothing recorded: no review field or entry on the run)" \
+  || { bad "pi review refusal rc=$RC meta='$MJ'"; tail -4 "$T/out.txt"; }
 
 echo "== free-model routing: Zen free models answer pi with 429, so they stay on OpenCode; beam runs on pi"
 R2=$(while read -r m e; do $DP --resolve "$m" 2>/dev/null | grep -qF "\"executor\": \"$e\"" || printf ' %s' "$m"; done <<'EOF'

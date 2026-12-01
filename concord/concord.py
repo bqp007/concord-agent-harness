@@ -3673,7 +3673,8 @@ def ticket_governed(root, task, text):
 def decision_lock(root):
     """The decision lock: <runs root>/drift.lock through the re-entrant file_lock. Decisions commit, assignments are
     recorded, runs register, credit is recorded, forks join and the report closes under it. Lock order: a checkout's
-    run lock, then this lock, then a run's meta lock."""
+    run lock, then this lock, then a run's meta lock. The test pause "drift" comes right before the lock is taken."""
+    test_pause("drift")
     return file_lock(Path(root) / "drift.lock")
 
 
@@ -3871,8 +3872,9 @@ def test_pause(point):
     <dir>/<point>.go: between a fence's first check and its locked final check (points: run, join; wt.py pauses at
     join-ungraded); in --verdict after meta.json is read and before its locks are taken, past a governed PASS's first
     check (point: verdict); in a review's record under the ledger lock, after the ledger is read and extended and
-    before it is written (point: record); and in commit_decision under the decision lock, after its checks and before
-    its append (point: commit)."""
+    before it is written (point: record); in commit_decision under the decision lock, after its checks and before its
+    append (point: commit); and in decision_lock right before drift.lock is taken, so before drift_update reads
+    drift.json under it (point: drift)."""
     points, _, folder = (os.environ.get("CONCORD_TEST_PAUSE") or "").partition(":")
     if not folder or point not in points.split(","):
         return
