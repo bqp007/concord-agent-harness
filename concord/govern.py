@@ -1314,7 +1314,7 @@ def project(records: Records, asked: float, now: float, cids: Optional[Dict[str,
 # ---------- render: pages; record text is plain text ----------
 
 CSP = "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
-VOID = frozenset(("br", "hr", "link", "meta", "wbr"))
+VOID = frozenset(("br", "hr", "input", "link", "meta", "wbr"))
 
 
 class Raw(str):
@@ -1514,18 +1514,25 @@ def _folder_source(proj: Projection, run_id: str) -> str:
     return proj.records.root
 
 
-def _inbox_page(proj: Projection) -> str:
+def _inbox_page(proj: Projection, decisions: Optional[List[dict]] = None) -> str:
     open_items = sum(1 for t in proj.tasks for i in t.items if i.open)
     tasks = []
-    for t in proj.tasks:
+    flows = {t.task_id: flow_model(proj, t, decisions) for t in proj.tasks}       # step A3: the board
+    for t in sorted(proj.tasks, key=lambda t: (flows[t.task_id].needs == 0, not any(i.open for i in t.items))):
         href = "tasks/%s/index.html" % t.task_id
+        fl = flows[t.task_id]
         mine = [h("li", {"class": "item", "data-item": i.item_id, "data-kind": i.kind},
                   h("a", {"href": href + "#" + anchor_id("item-", i.item_id)}, i.title))
                 for i in t.items if i.open]
         last = ("last observation " + fmt_time(t.latest) if t.latest is not None
                 else "no observation placed at or before the cutoff")
-        tasks.append(h("li", {"class": "task", "data-task": t.task_id, "data-key": t.key, "data-state": t.state},
-                       h("a", {"href": href}, t.title or t.task_id), " ", h("span", {"class": "key"}, t.key), " ",
+        tasks.append(h("li", {"class": "task", "data-task": t.task_id, "data-key": t.key, "data-state": t.state,
+                             "data-needs": fl.needs},
+                       h("a", {"href": "tasks/%s/flow.html" % t.task_id}, t.title or t.task_id), " ",
+                       rail_svg(fl.rail), " ",
+                       h("p", {"class": "status"}, "%d of %d phases passed" % (fl.done, fl.phases)
+                         + (" · %d needs you" % fl.needs if fl.needs else "")),
+                       h("span", {"class": "key"}, t.key), " ",
                        h("span", {"class": "state"}, t.state), " ",
                        h("span", {"class": "last", "data-last": iso(t.latest) if t.latest is not None else ""}, last),
                        h("ul", {"class": "items"}, *mine) if mine else None))
@@ -1569,7 +1576,7 @@ def _phase_item(ph: PhaseView, runs_by_anchor: Dict[str, RunView]) -> Raw:
 
 def _task_page(proj: Projection, t: TaskView) -> str:
     by_anchor = {rv.anchor: rv for rv in t.runs}
-    nav = h("nav", None, h("a", {"href": "../../index.html"}, "Open items"))
+    nav = task_tabs(t, "records")
     if t.split == "table":
         split_body = join(h("p", None, "The plan has a split table; it names these children."),
                           h("ul", {"class": "split-children"},
@@ -1643,7 +1650,10 @@ def render(proj: Projection) -> Dict[str, str]:
       observation (<span class="last" data-last=ISO>), and a ul of <li class="item" data-item=ITEM data-kind=KIND> per
       OPEN item with a link to "tasks/ID/index.html#" + anchor_id("item-", ITEM); a section with a
       <li class="pr-review" data-run=RUN data-state=SLUG> per PR review (its run id, its label and a src_link to its
-      folder's meta.json or first file); a section with a <li class="gap" data-gap=SLUG> per gap.
+      folder's meta.json or first file); a section with a <li class="gap" data-gap=SLUG> per gap. Step A3: each task
+      links "tasks/ID/flow.html" instead, carries data-needs (its open asks), a p.status and an svg.rail, and the
+      tasks that need you come first.
+    - "tasks/ID/flow.html" (depth 2, step A3): flow_page with the decision records placed at the cutoff.
     - "tasks/ID/index.html" (depth 2), the task: a link back to "../../index.html"; the title; its facts; its gaps;
       each item (open or resolved) as <article class="item" id=anchor_id("item-", ITEM) data-open=yes|no> with its
       title, facts and, when resolved, a link to the resolving run; <section class="split" data-split=table|none|
@@ -1659,12 +1669,707 @@ def render(proj: Projection) -> Dict[str, str]:
       non-empty excerpt in a <details><summary>name</summary><pre>text</pre></details>.
     - "assets/govern.css": the stylesheet: light and dark by prefers-color-scheme, :focus-visible outlines, a
       narrow-screen @media (max-width: ...) layout, long words and paths wrapped, a colour per data-tone."""
-    files = {"index.html": _inbox_page(proj), "assets/govern.css": GOVERN_CSS}
+    decisions = [d for d in read_decisions(proj.records.root)
+                 if placed_at(num(d.get("at")), proj.cutoff, proj.horizon) is True]      # step A3, Q3
+    files = {"index.html": _inbox_page(proj, decisions), "assets/govern.css": GOVERN_CSS + FLOW_CSS}
     for t in proj.tasks:
         files["tasks/%s/index.html" % t.task_id] = _task_page(proj, t)
+        files["tasks/%s/flow.html" % t.task_id] = flow_page(proj, t, decisions=decisions)
         if t.runs:
             files["tasks/%s/sessions/unknown/index.html" % t.task_id] = _session_page(proj, t)
     return files
+
+
+# ---------- step A3: the flow view (each task's Flow tab) ----------
+
+LANES = ("you", "concord", "executors", "reviewers")
+LANE_TITLE = {"you": "You", "concord": "Concord", "executors": "Executors", "reviewers": "Reviewers"}
+ATTEMPT_CAP = 4                 # the newest attempts of a phase drawn on the flow; the Records tab keeps every run
+STATE_LABEL = {"pass": "passed", "fail": "failed", "running": "running", "open": "started, no close on record",
+               "awaiting": "awaiting the planner's verdict", "needs": "needs you", "blocked": "blocked on a question",
+               "superseded": "superseded by a decision", "aborted": "aborted", "unknown": "unknown",
+               "future": "not started", "done": "done", "decision": "decision", "refused": "refused",
+               "outside": "outside the records"}
+LOOP_WORDS = {"ok": "yes", "fail": "failed", "run": "running", "wait": "waiting for the verdict", "none": "not yet",
+              "unknown": "unknown (the grading line lies past the report excerpt)"}
+EDGE_KINDS = ("flow", "future", "retry", "ask", "answer", "decision")
+FAIL_SLUGS = ("not-launched", "close-incomplete", "ended-not-recorded", "holder-gone")
+ASK_PREFIX, ASK_SUFFIX = "EXECUTOR BLOCKED: ", " (answer it in the phase's Decisions"
+COL_W, ROW_H, NODE_W, NODE_H, HEAD_H, LEFT = 176, 66, 150, 50, 30, 96
+WHY_ROUTE = re.compile(r"/why-([A-Za-z0-9._-]+)\.html")
+
+
+@dataclass
+class FlowNode:
+    nid: str                  # [A-Za-z0-9._-]: plan, verify, fork-S, join-S, run-<id>, future-<k>, next-<k>, ask-<id>,
+    kind: str                 # review-<id>, pr-<id>, pr-none, decision-<first id>, merge, report, note (S from 1)
+    lane: str                 # one of LANES
+    col: int
+    row: int
+    title: str
+    state: str                # a key of STATE_LABEL
+    why: str                  # plain sentences: why the node is in its state
+    phase: str = ""
+    run: Optional[RunView] = None
+    loop: Optional[Tuple[str, str, str]] = None   # attempts: ran, graded, verdict (loop_of)
+    ask: str = ""             # asks: the executor's question
+    assignment: str = ""      # the assignment the run's start state names ("" when none)
+    answerable: bool = False  # live: an open ask of an assignment the task's views hold
+    decisions: List[dict] = field(default_factory=list)
+    earlier: int = 0          # the oldest drawn attempt: how many older attempts are not drawn
+    facts: List[Fact] = field(default_factory=list)
+
+
+@dataclass
+class Flow:
+    columns: List[Tuple[str, str]]          # (kind, label): plan, fork, attempt, join, other, pr, close
+    nodes: List[FlowNode]
+    edges: List[List[str]]                  # [src, dst, kind, label], kind one of EDGE_KINDS
+    chips: List[Tuple[str, str]]            # (data-chip, text): phases, stages, runs, needs, decisions
+    needs: int                              # open asks
+    done: int                               # phases done
+    phases: int
+    rail: List[Tuple[str, str]]             # (step, state): plan, verified, stage-1..n, pr, report
+    lenses: List[Tuple[str, str]]           # (nid, question), at most 3
+
+
+def _hold_text(hold: dict) -> str:
+    """'held by <id> (released by the owner only | released when phase N passes | release condition unknown)'."""
+    cond = hold.get("release_condition")
+    if cond == "owner":
+        what = "released by the owner only"
+    elif isinstance(cond, str) and cond.startswith("phase:"):
+        what = "released when phase %s passes" % cond[len("phase:"):]
+    else:
+        what = "release condition unknown"
+    return "held by %s (%s)" % (hold.get("id"), what)
+
+
+def flow_stages(phases: List[PhaseView]) -> List[List[str]]:
+    """Concord's schedule rule: a phase that waits for no phase of the plan is stage 0, else 1 + the largest stage of
+    the phases it waits for (a wait on itself, on a phase the plan does not hold, or along a cycle is ignored). Each
+    stage lists its phase keys in plan order; a repeated key counts once, at its first heading (concord.py's readers
+    take the first)."""
+    keys = list(dict.fromkeys(p.key for p in phases))
+    after: Dict[str, List[str]] = {}
+    for p in phases:
+        after.setdefault(p.key, [a for a in p.after if a in keys and a != p.key])
+    level: Dict[str, int] = {}
+    stack: set = set()
+
+    def lv(k: str) -> int:
+        if k not in level:
+            stack.add(k)
+            level[k] = 1 + max([lv(a) for a in after[k] if a not in stack] or [-1])
+            stack.discard(k)
+        return level[k]
+
+    for k in keys:
+        lv(k)
+    stages: List[List[str]] = [[] for _ in range(1 + max(level.values(), default=-1))]
+    for k in keys:
+        stages[level[k]].append(k)
+    return stages
+
+
+def blocked_question(report: str) -> Optional[str]:
+    """The executor's question from concord.py's report line "EXECUTOR BLOCKED: <q> (answer it in the phase's
+    Decisions, ...)": the text of the first such line without the advice; None when the excerpt has none (an excerpt
+    not placed at the cutoff is empty, so the cutoff gates the question)."""
+    for line in (report or "").splitlines():
+        if line.startswith(ASK_PREFIX):
+            return line[len(ASK_PREFIX):].split(ASK_SUFFIX, 1)[0].strip()
+    return None
+
+
+def loop_of(rv: RunView) -> Tuple[str, str, str]:
+    """(ran, graded, verdict), each ok, fail, run, wait, none or unknown. ran: run for a running or open run, ok once
+    closed, fail when refused, aborted or ended unrecorded. graded: concord.py's line "acceptance after run:" (ok) or
+    "ACCEPTANCE AFTER RUN:" (fail) in the report excerpt; unknown when the excerpt is cut at REPORT_HEAD without one.
+    verdict: ok (PASS), fail (FAIL), wait (closed, awaiting the verdict)."""
+    s = rv.slug
+    ran = ("run" if s in RUNNING or s in ("closing", "open") else "ok" if s.startswith("closed-")
+           else "fail" if s in FAIL_SLUGS or s.startswith("abort-recorded") else "none")
+    lines = rv.report_excerpt.splitlines()
+    graded = ("ok" if any(x.startswith("acceptance after run:") for x in lines)
+              else "fail" if any(x.startswith("ACCEPTANCE AFTER RUN:") for x in lines)
+              else "unknown" if len(rv.report_excerpt) >= REPORT_HEAD else "none")
+    verdict = {"PASS": "ok", "FAIL": "fail"}.get(rv.verdict, "wait" if s == "closed-awaiting-verdict" else "none")
+    return ran, graded, verdict
+
+
+def flow_model(proj: Projection, t: TaskView, decisions: Optional[List[dict]] = None,
+               views: Optional[List["AssignmentView"]] = None) -> Flow:
+    """The task's flow: columns left to right (plan; per stage a fork column when it holds more than one phase, as
+    many attempt columns as its longest row of drawn attempts plus a pending card, a join column; other runs; PR;
+    close), the nodes in four lanes and the edges between them. Pure: the static export passes the decision records
+    placed at its cutoff and no views, a live page the task's records and its assignment views; only records whose
+    task is t's are read (assignment ids repeat across tasks). The rules are the plan's (PLAN_gov-a3.md): an attempt
+    is superseded when more committed amends list its assignment than its start state's instruction_rev, else blocked
+    when its report holds an EXECUTOR BLOCKED line, else its verdict, else its run state; an ask is open until a later
+    counted run of its phase (phase_run True) or an answering amend; a phase is done when its newest attempt with a
+    verdict passed and is not superseded."""
+    decs = [d for d in (decisions or []) if d.get("task") == t.task_id]
+    amends = sorted((d for d in decs if d.get("kind") == "amend" and type(d.get("seq")) is int), key=lambda d: d["seq"])
+    folders = {f.run_id: f for f in proj.records.runs}
+    by_key: Dict[str, PhaseView] = {}
+    for ph in t.phases:
+        by_key.setdefault(ph.key, ph)
+
+    def start(rv: RunView) -> dict:
+        f = folders.get(rv.run_id)
+        return f.state if f is not None and isinstance(f.state, dict) else {}
+
+    def aid_of(rv: RunView) -> str:
+        a = start(rv).get("assignment")
+        return a if isinstance(a, str) else ""
+
+    def amends_of(aid: str) -> List[dict]:
+        return [d for d in amends if aid and isinstance(d.get("affected"), list) and aid in d["affected"]]
+
+    def superseder(rv: RunView) -> Optional[dict]:
+        k = start(rv).get("instruction_rev")
+        if type(k) is not int:
+            return None
+        later = amends_of(aid_of(rv))
+        return later[max(k, 0)] if len(later) > max(k, 0) else None
+
+    runs = {k: [rv for rv in t.runs if rv.kind == "phase" and rv.phase == k] for k in by_key}
+    other = [rv for rv in t.runs if rv.kind == "phase" and rv.phase not in by_key][-ATTEMPT_CAP:]
+    aid_phase: Dict[str, str] = {}
+    for v in views or []:
+        if v.phases and v.phases[0] in by_key:
+            aid_phase.setdefault(v.aid, v.phases[0])
+    for rv in t.runs:
+        if aid_of(rv) and rv.phase in by_key:
+            aid_phase.setdefault(aid_of(rv), rv.phase)
+    phase_aid = {k: next((a for a, p in aid_phase.items() if p == k), "") for k in by_key}
+    held = {v.aid: v.holds for v in views or []}
+
+    def holds_note(k: str) -> str:
+        hs = held.get(phase_aid[k]) or []
+        return " Assignment %s is %s." % (phase_aid[k], ", ".join(_hold_text(x) for x in hs)) if hs else ""
+
+    def done(k: str) -> bool:
+        decided = [rv for rv in runs[k] if rv.verdict in ("PASS", "FAIL")]
+        return bool(decided) and decided[-1].verdict == "PASS" and superseder(decided[-1]) is None
+
+    def next_amend(k: str) -> Optional[dict]:
+        pend = [d for d in amends_of(phase_aid[k]) if runs[k] and not any(
+            rv.started is not None and num(d.get("at")) is not None and rv.started >= num(d.get("at")) for rv in runs[k])]
+        return pend[-1] if pend else None
+
+    def attempt(rv: RunView) -> Tuple[str, str]:
+        sup = superseder(rv)
+        if sup is not None:
+            return "superseded", ("Decision %s amended assignment %s after this run started at instruction revision %d "
+                                  "(now %d); its result earns no credit." % (sup["id"], aid_of(rv),
+                                  start(rv)["instruction_rev"], len(amends_of(aid_of(rv)))))
+        q = blocked_question(rv.report_excerpt)
+        if q is not None:
+            return "blocked", "The executor stopped with a question: " + q
+        if rv.verdict in ("PASS", "FAIL"):
+            fact = next((f.value for f in rv.facts if f.name == "verdict"), "")
+            return rv.verdict.lower(), "Verdict %s. %s" % (rv.verdict, fact)
+        s, why = rv.slug, rv.label + (": " + rv.detail if rv.detail else ".")
+        state = ("running" if s in RUNNING or s == "closing" else "open" if s == "open"
+                 else "awaiting" if s == "closed-awaiting-verdict" else "aborted" if s.startswith("abort-recorded")
+                 else "fail" if s in FAIL_SLUGS else "unknown")
+        return state, why
+
+    nodes: List[FlowNode] = []
+    edges: List[List[str]] = []
+    cols: List[Tuple[str, str]] = [("plan", "Plan")]
+    asks: List[Tuple[FlowNode, Optional[dict]]] = []
+
+    def add(n: FlowNode) -> FlowNode:
+        nodes.append(n)
+        return n
+
+    def edge(a: str, b: str, kind: str = "flow", label: str = "") -> None:
+        edges.append([a, b, kind, label])
+
+    plan_state = "done" if t.mandate_source else "unknown"
+    add(FlowNode("plan", "plan", "concord", 0, 0, "Plan", plan_state,
+                 "The plan text is on record." if t.mandate_source else "No plan text is on record at the cutoff.",
+                 facts=list(t.facts)))
+    rev = next((f for f in t.facts if f.name == "revision"), None)
+    add(FlowNode("verify", "verify", "reviewers", 0, 0, "Plan approved", "pass" if rev else "unknown",
+                 rev.value if rev else "No approved plan revision with its plan read is placed at or before the cutoff; "
+                 "Concord 3.3.0 records no verifier rejection.", facts=[rev] if rev else []))
+    edge("plan", "verify")
+    if not t.phases:
+        add(FlowNode("note", "note", "executors", 0, 0, "No phases", "unknown",
+                     "No phase is on record: the plan text is missing or holds no phase heading."))
+    stages = flow_stages(t.phases)
+    pos = {k: i for stage in stages for i, k in enumerate(stage)}
+    exit_ = "verify"
+    for si, stage in enumerate(stages, 1):
+        par = len(stage) > 1
+        if par:
+            cols.append(("fork", "Fork"))
+            fork = add(FlowNode("fork-%d" % si, "fork", "concord", len(cols) - 1, 0, "Fork: stage %d" % si,
+                                "done" if any(runs[k] for k in stage) else "future",
+                                "Phases %s run side by side." % ", ".join(stage)))
+            edge(exit_, fork.nid)
+        width = max([len(runs[k][-ATTEMPT_CAP:]) + (1 if not runs[k] or next_amend(k) else 0) for k in stage] + [1])
+        first = len(cols)
+        cols += [("attempt", "Stage %d" % si if j == 0 else "Attempt %d" % (j + 1)) for j in range(width)]
+        lasts = []
+        for i, k in enumerate(stage):
+            drawn = runs[k][-ATTEMPT_CAP:]
+            cards: List[str] = []
+            for j, rv in enumerate(drawn):
+                state, why = attempt(rv)
+                n = add(FlowNode("run-" + anchor_id("", rv.run_id), "attempt", "executors", first + j, i,
+                                 "Phase %s · try %d" % (k, len(runs[k]) - len(drawn) + j + 1), state, why, phase=k, run=rv, loop=loop_of(rv), assignment=aid_of(rv),
+                                 earlier=len(runs[k]) - len(drawn) if j == 0 else 0, facts=list(rv.facts)))
+                if cards:
+                    edge(cards[-1], n.nid, "retry")
+                cards.append(n.nid)
+                q = blocked_question(rv.report_excerpt)
+                if q is not None:
+                    later = next((r for r in runs[k][runs[k].index(rv) + 1:] if r.phase_run is True), None)
+                    sup = superseder(rv) if later is None else None
+                    st, w = (("done", "Retried by %s." % later.run_id) if later is not None else
+                             ("done", "Answered by %s: %s" % (sup["id"], first_line(str(sup.get("text") or ""))))
+                             if sup is not None else ("needs", "The executor asks: " + q))
+                    report = folders[rv.run_id].files.get("report.md", "") if rv.run_id in folders else ""
+                    a = add(FlowNode("ask-" + anchor_id("", rv.run_id), "ask", "you", first + j, 2 * i, "Question",
+                                     st, w, phase=k, run=rv, ask=q, assignment=aid_of(rv),
+                                     answerable=views is not None and st == "needs"
+                                     and aid_of(rv) in [v.aid for v in views],
+                                     facts=[Fact("question", "Question", q, report, "EXECUTOR BLOCKED")] if report else []))
+                    edge(n.nid, a.nid, "ask")
+                    asks.append((a, sup))
+                f = folders.get(rv.run_id)
+                meta = f.meta if f is not None and isinstance(f.meta, dict) and f.meta.get("run_id") in (None, rv.run_id) else {}
+                reviews = meta.get("reviews") if isinstance(meta.get("reviews"), list) else []
+                placed = [e for e in reviews if isinstance(e, dict) and isinstance(e.get("verdict"), str)
+                          and placed_at(_epoch(e.get("at")), proj.cutoff, proj.horizon) is True]
+                if placed and f is not None and "meta.json" in f.files:
+                    last = placed[-1]["verdict"]
+                    r = add(FlowNode("review-" + anchor_id("", rv.run_id), "review", "reviewers", first + j, i, "Review",
+                                     {"CLEAN": "pass", "FIX": "fail", "BLOCK": "fail"}.get(last, "unknown"),
+                                     "Review verdict %s." % last, phase=k, run=rv,
+                                     facts=[Fact("review", "Review", "%s by %s" % (e["verdict"], e.get("reviewer")
+                                                 or e.get("model") or "unknown reviewer"), f.files["meta.json"], "reviews")
+                                            for e in placed]))
+                    edge(n.nid, r.nid)
+            pend = next_amend(k)
+            if not runs[k]:
+                waits = [a for a in by_key[k].after if a in by_key and a != k and not done(a)]
+                why = ("Waits for phase%s %s: no PASS yet." % ("s" if len(waits) > 1 else "", ", ".join(waits)) if waits
+                       else "Ready: every phase it waits for passed (or it waits for none); no run is on record yet.")
+                cards.append(add(FlowNode("future-" + anchor_id("", k), "future", "executors", first, i,
+                                          "Phase %s: %s" % (k, by_key[k].title), "future", why + holds_note(k),
+                                          phase=k, assignment=phase_aid[k])).nid)
+            elif pend is not None:
+                n = add(FlowNode("next-" + anchor_id("", k), "next", "executors", first + len(drawn), i,
+                                 "Phase %s again" % k, "future", "Decision %s amended assignment %s (now revision %d); no "
+                                 "attempt has started since." % (pend["id"], phase_aid[k], len(amends_of(phase_aid[k])))
+                                 + holds_note(k), phase=k, assignment=phase_aid[k]))
+                edge(cards[-1], n.nid, "future")
+                cards.append(n.nid)
+            if par:
+                edge(fork.nid, cards[0])
+            else:
+                edge(exit_, cards[0])
+            lasts.append(cards[-1])
+        if par:
+            cols.append(("join", "Join"))
+            waiting = [k for k in stage if not done(k)]
+            join_ = add(FlowNode("join-%d" % si, "join", "concord", len(cols) - 1, 0, "Join: stage %d" % si,
+                                 "future" if waiting else "pass",
+                                 ("Waits for phase%s %s: no PASS yet." % ("s" if len(waiting) > 1 else "",
+                                                                          ", ".join(waiting))) if waiting
+                                 else "Every phase of the stage passed."))
+            for c in lasts:
+                edge(c, join_.nid)
+            exit_ = join_.nid
+        else:
+            exit_ = lasts[0]
+    if other:
+        cols.append(("other", "Other runs"))
+        for i, rv in enumerate(other):
+            state, why = attempt(rv)
+            add(FlowNode("run-" + anchor_id("", rv.run_id), "attempt", "executors", len(cols) - 1, i, rv.run_id, state,
+                         why, run=rv, loop=loop_of(rv), facts=list(rv.facts)))
+    cols.append(("pr", "PR"))
+    mine, prs = {rv.run_id for rv in t.runs}, []
+    for rv in proj.pr_reviews:
+        f = next((x for x in proj.records.pr_folders if x.run_id == rv.run_id), None)
+        named = f.meta.get("runs") if f is not None and isinstance(f.meta, dict) else None
+        if rv.slug != "unknown" and isinstance(named, list) and any(isinstance(r, str) and r in mine for r in named):
+            prs.append(add(FlowNode("pr-" + anchor_id("", rv.run_id), "pr", "reviewers", len(cols) - 1, len(prs),
+                                    "PR gate", {"PASS": "pass", "FAIL": "fail"}.get(rv.verdict, "awaiting"),
+                                    rv.label + ".", facts=[Fact("pr_gate", "PR gate", "%s: %s" % (rv.run_id, rv.label),
+                                                                _folder_source(proj, rv.run_id), "runs")])))
+    if not prs:
+        prs.append(add(FlowNode("pr-none", "pr", "reviewers", len(cols) - 1, 0, "PR gate", "future",
+                                "No PR gate record placed at the cutoff names a run of this task.")))
+    cols.append(("close", "Close"))
+    rep = next((f for f in t.facts if f.name == "test_report"), None)
+    rstate = ("done" if rep is not None and not rep.value.startswith("unknown") else
+              "unknown" if t.state == "closed" else "future")
+    add(FlowNode("report", "report", "concord", len(cols) - 1, 0, "Test report", rstate,
+                 {"done": "The test report is on record.", "unknown": "The ticket is closed, but no test report is placed "
+                  "at the cutoff.", "future": "Written when the ticket closes."}[rstate], facts=[rep] if rep else []))
+    add(FlowNode("merge", "merge", "you", len(cols) - 1, 0, "Merge", "outside",
+                 "Concord keeps no record of a merge: you merge the PR once --pr-status prints REVIEWED."))
+    for n in prs:
+        edge(exit_, n.nid)
+        edge(n.nid, "merge", "future", "REVIEWED")
+    edge(exit_, "report")
+
+    groups: Dict[Tuple[str, int], List[dict]] = {}
+    for d in decs:
+        k = aid_phase.get(d.get("assignment")) if isinstance(d.get("assignment"), str) else None
+        cards_k = [n for n in nodes if n.phase == k and n.lane == "executors"]
+        if not cards_k:
+            continue
+        at = num(d.get("at"))
+        later = [n for n in cards_k if n.kind == "attempt" and at is not None and n.run.started is not None
+                 and n.run.started >= at]
+        pending = [n for n in cards_k if n.kind in ("next", "future")]
+        groups.setdefault((k, (later or pending or cards_k[-1:])[0].col), []).append(d)
+    for (k, c), ds in groups.items():
+        labels = [("rev %d" % (1 + [x["id"] for x in amends_of(d["assignment"])].index(d["id"]))
+                   if d.get("kind") == "amend" and type(d.get("seq")) is int and d in amends_of(d["assignment"])
+                   else d.get("kind") if d.get("kind") in ("hold", "release") and type(d.get("seq")) is int
+                   else "refused") for d in ds]
+        src = os.path.join(proj.records.root, "governance", "decisions.jsonl")
+        dn = add(FlowNode("decision-" + ds[0]["id"], "decision", "you", c, 2 * pos[k] + 1, "Decision " + ", ".join(labels),
+                          "refused" if all(x == "refused" for x in labels) else "decision",
+                          " ".join("%s (%s): %s" % (d["id"], x, first_line(str(d.get("text") or ""))) for d, x in zip(ds, labels)),
+                          phase=k, decisions=ds,
+                          facts=[Fact("decision", "Decision", "%s (%s): %s" % (d["id"], x, d.get("text") or ""), src,
+                                      "id " + d["id"]) for d, x in zip(ds, labels)]))
+        card = next((n for n in nodes if n.lane == "executors" and n.col == c and n.row == pos[k]), None)
+        if card is not None:
+            edge(dn.nid, card.nid, "decision", ", ".join(labels))
+    for a, sup in asks:
+        if a.state == "done" and sup is not None:
+            dn = next((n for n in nodes if n.kind == "decision" and sup in n.decisions), None)
+            if dn is not None:
+                edge(a.nid, dn.nid, "answer")
+    state = {n.nid: n.state for n in nodes}
+    for e in edges:
+        if e[2] not in ("retry", "ask", "answer", "decision") and "future" in (state[e[0]], state[e[1]]):
+            e[2] = "future"
+
+    needs = sum(1 for n in nodes if n.kind == "ask" and n.state == "needs")
+    chips = [("phases", _count(len(by_key), "phase")), ("stages", _count(len(stages), "stage")),
+             ("runs", _count(len(t.runs), "run"))]
+    chips += [("needs", "%d needs you" % needs)] if needs else []
+    chips += [("decisions", _count(len(decs), "decision"))] if decs else []
+    rail = [("plan", plan_state), ("verified", state["verify"])]
+    for si, stage in enumerate(stages, 1):
+        mine_ = [n for n in nodes if n.phase in stage]
+        newest = [n for k in stage for n in [x for x in mine_ if x.kind == "attempt" and x.phase == k][-1:]]
+        rail.append(("stage-%d" % si,
+                     "needs" if any(n.kind == "ask" and n.state == "needs" for n in mine_) else
+                     "pass" if all(done(k) for k in stage) else
+                     "running" if any(n.kind == "attempt" and n.state in ("running", "open") for n in mine_) else
+                     "fail" if any(n.state in ("fail", "blocked") for n in newest) else "future"))
+    rail += [("pr", prs[-1].state), ("report", rstate)]
+    retried = {e[1] for e in edges if e[2] == "retry"}
+    ordered = sorted(nodes, key=lambda n: (n.col, LANES.index(n.lane), n.row))
+    lenses = [(n.nid, "Why is phase %s running again?" % n.phase) for n in ordered
+              if n.kind == "attempt" and n.state in ("running", "open") and n.nid in retried][:1]
+    lenses += [(n.nid, "What is the join of stage %s waiting for?" % n.nid.split("-", 1)[1]) for n in ordered
+               if n.kind == "join" and n.state == "future"][:1]
+    lenses += [(n.nid, "What is phase %s waiting for?" % n.phase) for n in ordered if n.kind == "future"][:1]
+    return Flow(cols, nodes, edges, chips, needs, sum(1 for k in by_key if done(k)), len(by_key), rail, lenses)
+
+
+def flow_causes(flow: Flow, nid: str) -> List[str]:
+    """What led to nid: walking incoming edges other than ask edges, each source not passed or done (and on from it),
+    then the asks those nodes raised; in flow order (column, lane, row)."""
+    by = {n.nid: n for n in flow.nodes}
+    into: Dict[str, List[str]] = {}
+    for a, b, kind, _ in flow.edges:
+        if kind != "ask":
+            into.setdefault(b, []).append(a)
+    seen: List[str] = []
+    todo = [nid]
+    while todo:
+        for a in into.get(todo.pop(), []):
+            if a not in seen and a != nid and by[a].state not in ("pass", "done"):
+                seen.append(a)
+                todo.append(a)
+    seen += [b for a, b, kind, _ in flow.edges if kind == "ask" and a in [nid] + seen and b not in seen]
+    return sorted(seen, key=lambda x: (by[x].col, LANES.index(by[x].lane), by[x].row))
+
+
+def _short(text: str, n: int = 22) -> str:
+    return text if len(text) <= n else text[:n - 1] + "…"
+
+
+def flow_svg(flow: Flow, lens: Optional[str] = None, causes: Tuple[str, ...] = ()) -> Raw:
+    """The map: lanes top to bottom, column heads, edges (a path with an arrowhead and its label) and nodes (an <a>
+    to the node's drawer with its shape, title, state and loop dots). A lens page adds sel, cause or dim to each node
+    and dim to each edge not between them."""
+    rows = {lane: 1 + max([n.row for n in flow.nodes if n.lane == lane] or [0]) for lane in LANES}
+    top, y = {}, HEAD_H
+    for lane in LANES:
+        top[lane], y = y, y + rows[lane] * ROW_H
+    width = LEFT + len(flow.columns) * COL_W
+    at = {n.nid: (LEFT + n.col * COL_W + (COL_W - NODE_W) // 2, top[n.lane] + n.row * ROW_H + (ROW_H - NODE_H) // 2)
+          for n in flow.nodes}
+    keep = {lens, *causes} if lens else None
+    state, ctx = {n.nid: n.state for n in flow.nodes}, live_ctx()
+    parts = [h("defs", None, h("marker", {"id": "arrow", "viewBox": "0 0 10 10", "refX": "9", "refY": "5",
+                                          "markerWidth": "7", "markerHeight": "7", "orient": "auto-start-reverse"},
+                               h("path", {"d": "M0,0 L10,5 L0,10 z", "class": "arrowhead"})))]
+    for lane in LANES:
+        parts.append(h("g", {"class": "lane", "data-lane": lane},
+                       h("rect", {"x": 0, "y": top[lane], "width": width, "height": rows[lane] * ROW_H}),
+                       h("text", {"x": 10, "y": top[lane] + 22}, LANE_TITLE[lane])))
+    for i, (kind, label) in enumerate(flow.columns):
+        parts.append(h("text", {"class": "col-head", "data-col": i, "data-col-kind": kind, "text-anchor": "middle",
+                                "x": LEFT + i * COL_W + COL_W // 2, "y": 20}, label))
+    for a, b, kind, label in flow.edges:
+        (x1, y1), (x2, y2) = at[a], at[b]
+        if x1 == x2:
+            down = y2 > y1
+            sx, sy, ex, ey = x1 + NODE_W // 2, y1 + (NODE_H if down else 0), x2 + NODE_W // 2, y2 + (0 if down else NODE_H)
+            d = "M%d,%d L%d,%d" % (sx, sy, ex, ey)
+        else:
+            sx, sy, ex, ey = x1 + NODE_W, y1 + NODE_H // 2, x2, y2 + NODE_H // 2
+            d = "M%d,%d C%d,%d %d,%d %d,%d" % (sx, sy, sx + 30, sy, ex - 30, ey, ex, ey)
+        dim = keep is not None and not (a in keep and b in keep)
+        parts.append(h("g", {"class": "edge %s%s%s" % (kind, " into-running" if state[b] == "running" else "",
+                                                       " dim" if dim else ""), "data-from": a, "data-to": b,
+                             "data-kind": kind},
+                       h("path", {"d": d, "marker-end": "url(#arrow)"}),
+                       h("text", {"x": (sx + ex) // 2 if x1 == x2 else ex - 8, "y": (sy + ey) // 2 - 4 if x1 == x2
+                                  else ey - 8, "text-anchor": "middle" if x1 == x2 else "end"}, label)
+                       if label else None))
+    for n in flow.nodes:
+        x, y0 = at[n.nid]
+        mark = "" if keep is None else " sel" if n.nid == lens else " cause" if n.nid in causes else " dim"
+        body = [h("title", None, "%s: %s" % (n.title, STATE_LABEL[n.state])),
+                h("rect", {"x": x, "y": y0, "width": NODE_W, "height": NODE_H, "rx": 9}),
+                h("text", {"class": "t", "x": x + 9, "y": y0 + 19}, _short(n.title, 16 if n.loop else 22)),
+                h("text", {"class": "s", "x": x + 9, "y": y0 + 38}, STATE_LABEL[n.state])]
+        if n.loop:
+            body += [h("circle", {"class": "dot " + v, "cx": x + NODE_W - 34 + 11 * i, "cy": y0 + 14, "r": 4})
+                     for i, v in enumerate(n.loop)]
+        if n.earlier:
+            body.append(h("text", {"class": "earlier", "x": x, "y": y0 - 3}, "+%d earlier" % n.earlier))
+        el = (next((f.elapsed for f in n.run.facts if f.elapsed is not None), None)
+              if ctx is not None and n.run is not None and n.state == "running" else None)
+        if el is not None and el[1]:
+            full, by = NODE_W - 18, y0 + NODE_H - 8
+            body += [h("rect", {"class": "pbg", "x": x + 9, "y": by, "width": full, "height": 3}),
+                     h("rect", {"class": "pfg", "x": x + 9, "y": by, "height": 3,
+                                "width": int(full * min(1.0, max(0.0, ctx.now - el[0]) / (el[1] * 60))),
+                                "data-elapsed-since": format(el[0], ".3f"), "data-estimate-min": format(el[1], "g"),
+                                "data-full": full})]
+        parts.append(h("a", {"class": "node %s %s%s" % (n.kind, n.state, mark), "id": "n-" + n.nid,
+                             "href": "#d-" + n.nid, "data-node": n.nid, "data-kind": n.kind, "data-lane": n.lane,
+                             "data-col": n.col, "data-row": n.row, "data-state": n.state,
+                             "data-run": n.run.run_id if n.run is not None else None, "data-phase": n.phase or None,
+                             "data-loop": " ".join(n.loop) if n.loop else None, "data-ask": n.ask or None,
+                             "data-earlier": n.earlier or None,
+                             "data-decision": " ".join(d["id"] for d in n.decisions) or None,
+                             "aria-label": "%s: %s" % (n.title, STATE_LABEL[n.state])}, *body))
+    return h("svg", {"class": "flow", "data-columns": len(flow.columns), "viewBox": "0 0 %d %d" % (width, y),
+                     "width": width, "height": y, "role": "group", "aria-label": "The task's flow"}, *parts)
+
+
+def answer_form(t: TaskView, n: FlowNode) -> Raw:
+    """Live, an answerable ask's drawer: the owner's words, previewed and committed as an amend of the run's
+    assignment through step B's routes by live.js (Q2: the executor's question is never copied into the decision)."""
+    base, tid = "/tasks/%s/decisions" % t.task_id, "answer-" + n.nid
+    return h("form", {"class": "answer", "data-preview": base + "/preview", "data-commit": base,
+                      "data-assignment": n.assignment, "data-kind": "amend"},
+             h("label", {"for": tid}, "Your answer, recorded as an amend of assignment %s. It becomes part of the next "
+               "run's instruction, so it must stand on its own: the question is not copied." % n.assignment),
+             h("textarea", {"id": tid, "name": "text", "rows": "3"}),
+             h("button", {"type": "button", "class": "preview"}, "Preview"),
+             h("button", {"type": "button", "class": "send", "disabled": "disabled"}, "Send"),
+             h("div", {"class": "preview-slot"}), h("p", {"class": "result", "role": "status"}))
+
+
+def drawer_html(t: TaskView, n: FlowNode) -> Raw:
+    """The node's drawer (shown by :target): title, status and why, the phase's scope, the loop in words, facts,
+    links, the ask's answer path, and a close link back to the map."""
+    ctx = live_ctx()
+    live = ctx is not None
+    ph = next((p for p in t.phases if p.key == n.phase), None)
+    rows = [(k, ph.planned[k]) for k in PLAN_FIELDS if k in ph.planned] if ph is not None else []
+    v = next((v for v in ctx.assignments or [] if v.aid == n.assignment), None) if live and n.assignment else None
+    if v is not None:
+        rows += [("Assignment", v.aid + (" (%s)" % v.label if v.label else "")), ("Revision", str(v.rev)),
+                 ("Holds", ", ".join(_hold_text(x) for x in v.holds) or "none")]
+    scope = h("dl", {"class": "scope"}, *[join(h("dt", None, k), h("dd", None, val)) for k, val in rows]) if rows else None
+    loop = h("ul", {"class": "loop"}, *[h("li", {"data-step": step, "data-dot": v}, "%s: %s" % (step, LOOP_WORDS[v]))
+                                        for step, v in zip(("ran", "graded", "verdict"), n.loop)]) if n.loop else None
+    links = [h("li", None, h("a", {"href": _run_href(n.run.anchor)}, "Run " + n.run.run_id))] if n.run is not None else []
+    links += [h("li", None, h("a", {"href": "index.html#" + anchor_id("item-", i.item_id)}, "Open item: " + i.title))
+              for i in t.items if i.open and n.run is not None and i.run_id == n.run.run_id]
+    if live:
+        links += [h("li", None, h("a", {"href": "decisions/" + d["id"]}, "Decision " + d["id"])) for d in n.decisions]
+        links.append(h("li", None, h("a", {"href": "why-%s.html" % n.nid}, "What led here")))
+    answer = None
+    if n.kind == "ask" and n.state == "needs":
+        if n.answerable:
+            answer = answer_form(t, n)
+        else:
+            answer = h("p", {"class": "answer-path"}, "Answer it in the phase's Decisions (a new plan revision) and run "
+                       "the phase again" + ("." if live else "; for a governed ticket, the live view (govern.py serve) "
+                                                             "can record your answer as an amend."))
+    return h("aside", {"class": "drawer", "id": "d-" + n.nid, "aria-label": n.title},
+             h("h2", None, n.title), h("p", {"class": "status", "data-state": n.state}, "Status: " + STATE_LABEL[n.state]),
+             h("p", {"class": "why"}, n.why), scope, loop, *[fact_html(f) for f in n.facts],
+             h("ul", {"class": "links"}, *links) if links else None, answer,
+             h("a", {"class": "close", "href": "#flow"}, "Close"))
+
+
+def task_tabs(t: TaskView, current: str) -> Raw:
+    """The task's tabs: Open items, Flow (flow.html), Records (index.html) and, live for a task that takes decisions,
+    Decide; the current tab carries aria-current="page"."""
+    ctx = live_ctx()
+    tabs = [("../../index.html", "Open items", ""), ("flow.html", "Flow", "flow"), ("index.html", "Records", "records")]
+    if ctx is not None and ctx.ticket is not None:
+        tabs.append(("decide", "Decide", "decide"))
+    return h("nav", {"class": "tabs"}, *[h("a", {"href": href, "aria-current": "page" if key == current else None},
+                                           label) for href, label, key in tabs])
+
+
+def flow_page(proj: Projection, t: TaskView, lens: Optional[str] = None, decisions: Optional[List[dict]] = None) -> str:
+    """tasks/T/flow.html (depth 2): the tabs, the header (title, LIVE badge on live pages, chips), the lens bar and
+    the lens callout (live), the map with its zoom radios, the legend and one drawer per node. The static export
+    passes the decision records placed at its cutoff; a live page reads its context's records and views."""
+    ctx = live_ctx()
+    views = None
+    if ctx is not None:
+        decisions, views = ctx.decisions, ctx.assignments
+    flow = flow_model(proj, t, decisions, views)
+    causes = tuple(flow_causes(flow, lens)) if lens else ()
+    by = {n.nid: n for n in flow.nodes}
+    head = h("header", {"class": "flow-head"}, h("h1", None, t.title or t.task_id),
+             h("span", {"class": "live-badge"}, "LIVE") if ctx is not None else None,
+             h("ul", {"class": "chips"}, *[h("li", {"class": "chip", "data-chip": k}, v) for k, v in flow.chips]))
+    lenses = callout = None
+    if ctx is not None:
+        lenses = h("nav", {"class": "lenses"}, h("a", {"href": "flow.html"}, "Map"),
+                   *[h("a", {"class": "lens", "data-lens": nid, "href": "why-%s.html" % nid}, q) for nid, q in flow.lenses])
+    if lens:
+        q = next((q for nid, q in flow.lenses if nid == lens), "What led to %s?" % by[lens].title)
+        callout = h("section", {"class": "callout", "data-lens": lens}, h("h2", None, q),
+                    h("ol", None, *[h("li", {"class": "cause", "data-cause": c}, h("a", {"href": "#d-" + c}, by[c].title),
+                                      " (%s): %s" % (STATE_LABEL[by[c].state], by[c].why)) for c in causes])
+                    if causes else h("p", None, "Nothing before it is waiting or failed."))
+    zoom = [x for key, label in (("fit", "Fit"), ("100", "100%"), ("150", "150%"))
+            for x in (h("input", {"type": "radio", "name": "zoom", "id": "z-" + key,
+                                  "checked": "checked" if key == "fit" else None}),
+                      h("label", {"for": "z-" + key}, label))]
+    legend = h("section", {"class": "legend"}, h("h2", None, "Legend"),
+               h("ul", None, *[h("li", {"class": "lg " + s}, STATE_LABEL[s]) for s in STATE_LABEL]),
+               h("ul", None, *[h("li", {"class": "lg-edge " + k}, k) for k in EDGE_KINDS]),
+               h("p", None, "Loop dots on an attempt: ran · graded · verdict."))
+    body = join(task_tabs(t, "flow"), head, lenses, callout,
+                h("section", {"class": "flow", "id": "flow", "aria-label": "Flow map"}, *zoom,
+                  h("div", {"class": "canvas"}, flow_svg(flow, lens, causes))),
+                legend, h("section", {"class": "drawers"}, *[drawer_html(t, n) for n in flow.nodes]))
+    return page((t.title or t.task_id) + ": flow", 2, cutoff_banner(proj), body)
+
+
+def rail_svg(rail: List[Tuple[str, str]]) -> Raw:
+    """The inbox's rail of a task: one step per plan, verified, stage, PR and report, coloured by state."""
+    return h("svg", {"class": "rail", "viewBox": "0 0 %d 26" % (24 * len(rail)), "width": 24 * len(rail), "height": 26,
+                     "role": "img", "aria-label": ", ".join("%s %s" % (s, STATE_LABEL.get(v, v)) for s, v in rail)},
+             *[h("g", {"class": "step " + v, "data-step": s, "data-state": v},
+                 h("title", None, "%s: %s" % (s, STATE_LABEL.get(v, v))),
+                 h("circle", {"cx": 12 + 24 * i, "cy": 13, "r": 7})) for i, (s, v) in enumerate(rail)])
+
+
+FLOW_CSS = """\
+nav.tabs { display: flex; gap: .3rem; flex-wrap: wrap; margin: 0 0 1rem; }
+nav.tabs a { padding: .3rem .8rem; border: 1px solid var(--line); border-radius: 999px; text-decoration: none; }
+nav.tabs a[aria-current="page"] { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+header.flow-head { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1rem; }
+header.flow-head h1 { margin: 0; }
+span.live-badge { background: var(--green); color: #fff; font-weight: 700; font-size: .75rem; padding: .1rem .5rem;
+  border-radius: 4px; letter-spacing: .05em; }
+ul.chips { display: flex; flex-wrap: wrap; gap: .4rem; list-style: none; margin: 0; padding: 0; }
+li.chip { border: 1px solid var(--line); border-radius: 999px; padding: .1rem .6rem; font-size: .85rem; }
+li.chip[data-chip="needs"] { background: var(--amber-soft); border-color: var(--amber); font-weight: 700; }
+nav.lenses { display: flex; flex-wrap: wrap; gap: .5rem; margin: .8rem 0; }
+nav.lenses a { border: 1px dashed var(--line); border-radius: 6px; padding: .2rem .6rem; }
+section.callout { border-left: 4px solid var(--amber); padding: .2rem 1rem; margin: .8rem 0; background: var(--surface); }
+section.flow { margin: 1rem 0; }
+section.flow > input { position: absolute; opacity: 0; }
+section.flow > label { display: inline-block; padding: .15rem .6rem; border: 1px solid var(--line); border-radius: 6px;
+  margin: 0 .3rem .5rem 0; cursor: pointer; font-size: .85rem; }
+section.flow > input:checked + label { background: var(--ink); color: var(--paper); }
+section.flow > input:focus-visible + label { outline: 2px solid var(--focus, #2563eb); outline-offset: 2px; }
+div.canvas { overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); }
+div.canvas svg { display: block; max-width: none; }
+#z-fit:checked ~ div.canvas svg { width: 100%; height: auto; }
+#z-150:checked ~ div.canvas svg { zoom: 1.5; }
+svg.flow { font: 12px system-ui, sans-serif; }
+svg.flow g.lane rect { fill: var(--surface); stroke: var(--line); }
+svg.flow g.lane:nth-of-type(odd) rect { fill: var(--paper); }
+svg.flow g.lane text, svg.flow text.col-head { fill: var(--muted); font-weight: 700; }
+svg.flow g.edge path { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg.flow g.edge text { fill: var(--muted); font-size: 11px; }
+svg.flow g.edge.future path { stroke-dasharray: 5 4; opacity: .7; }
+svg.flow g.edge.retry path { stroke: var(--red); }
+svg.flow g.edge.ask path, svg.flow g.edge.answer path { stroke: var(--amber); stroke-dasharray: 2 3; }
+svg.flow g.edge.decision path { stroke: var(--ink); stroke-width: 2; }
+svg.flow .arrowhead { fill: var(--muted); }
+svg.flow a.node rect { fill: var(--paper); stroke: var(--line); stroke-width: 1.5; }
+svg.flow a.node text.t { fill: var(--ink); font-weight: 600; }
+svg.flow a.node text.s, svg.flow a.node text.earlier { fill: var(--muted); font-size: 11px; }
+svg.flow a.node:focus-visible rect, svg.flow a.node:hover rect { stroke: var(--ink); stroke-width: 2.5; }
+svg.flow a.node.pass rect, svg.flow a.node.done rect { stroke: var(--green); }
+svg.flow a.node.fail rect, svg.flow a.node.blocked rect { stroke: var(--red); }
+svg.flow a.node.needs rect { stroke: var(--amber); stroke-width: 3; fill: var(--amber-soft); }
+svg.flow a.node.awaiting rect, svg.flow a.node.running rect, svg.flow a.node.open rect { stroke: var(--amber); }
+svg.flow a.node.future rect, svg.flow a.node.outside rect { stroke-dasharray: 5 4; }
+svg.flow a.node.superseded rect, svg.flow a.node.aborted rect { opacity: .55; }
+svg.flow a.node.decision rect { fill: var(--surface); stroke: var(--ink); }
+svg.flow a.node.refused rect { stroke: var(--red); stroke-dasharray: 2 3; }
+svg.flow .dot { fill: var(--line); }
+svg.flow .dot.ok { fill: var(--green); } svg.flow .dot.fail { fill: var(--red); }
+svg.flow .dot.run, svg.flow .dot.wait, svg.flow .dot.unknown { fill: var(--amber); }
+svg.flow a.node.dim, svg.flow g.edge.dim { opacity: .25; }
+svg.flow a.node.sel rect { stroke: var(--ink); stroke-width: 3.5; }
+svg.flow a.node.cause rect { stroke-width: 3; }
+section.legend ul { display: flex; flex-wrap: wrap; gap: .3rem .9rem; list-style: none; padding: 0; font-size: .85rem; }
+section.drawers aside.drawer { display: none; }
+section.drawers aside.drawer:target { display: block; position: fixed; top: 0; right: 0; bottom: 0; width: min(30rem, 100%);
+  overflow: auto; background: var(--paper); border-left: 1px solid var(--line); padding: 1rem 1.25rem;
+  box-shadow: -6px 0 24px rgba(0, 0, 0, .18); z-index: 10; }
+aside.drawer dl.scope { display: grid; grid-template-columns: max-content 1fr; gap: .2rem .8rem; }
+aside.drawer dl.scope dt { color: var(--muted); }
+aside.drawer dl.scope dd { margin: 0; }
+aside.drawer a.close { display: inline-block; margin-top: 1rem; }
+form.answer textarea { width: 100%; font: inherit; }
+form.answer button { margin: .5rem .5rem 0 0; font: inherit; padding: .3rem .9rem; }
+ul.tasks svg.rail { vertical-align: middle; margin-left: .5rem; }
+svg.rail g.step circle { fill: var(--line); }
+svg.rail g.step.pass circle, svg.rail g.step.done circle { fill: var(--green); }
+svg.rail g.step.fail circle { fill: var(--red); }
+svg.rail g.step.needs circle, svg.rail g.step.running circle, svg.rail g.step.awaiting circle { fill: var(--amber); }
+li.task[data-needs]:not([data-needs="0"]) { border-left: 4px solid var(--amber); padding-left: .5rem; }
+body[data-paused="yes"] p.live::after { content: " Updates paused while you write an answer."; font-weight: 700; }
+svg.flow rect.pbg { fill: var(--line); stroke: none; }
+svg.flow rect.pfg { fill: var(--amber); stroke: none; }
+@media (prefers-reduced-motion: no-preference) {
+  body[data-version] svg.flow a.node.running rect:not(.pbg):not(.pfg) { animation: flow-pulse 1.6s ease-in-out infinite; }
+  body[data-version] svg.flow g.edge.into-running path { stroke-dasharray: 6 4; animation: flow-dash 1s linear infinite; }
+  @keyframes flow-pulse { 50% { stroke-width: 4; } }
+  @keyframes flow-dash { to { stroke-dashoffset: -10; } }
+}
+@media (max-width: 40rem) {
+  section.drawers aside.drawer:target { width: 100%; }
+}
+"""
 
 
 # ---------- live: process checks (the governance plan's §4.2, step A2) ----------
@@ -2888,7 +3593,9 @@ class LiveApp:
       "text/javascript; charset=utf-8".
     - "/" and "/index.html": 200, the inbox (_inbox_page of the overlaid projection) with the context of task
       "_inbox", "text/html; charset=utf-8".
-    - "/tasks/T" and "/tasks/T/": 302 to "/tasks/T/index.html".
+    - "/tasks/T" and "/tasks/T/": 302 to "/tasks/T/flow.html" (step A3).
+    - "/tasks/T/flow.html" (step A3): flow_page with the same context as the task page; "/tasks/T/why-<nid>.html":
+      flow_page with the lens on node nid, 404 when nid is no node of the flow.
     - "/tasks/T/index.html": 200, _task_page with the context of T and its decisions (read_decisions).
     - "/tasks/T/sessions/unknown" and "/tasks/T/sessions/unknown/": 302 to ".../index.html" when T has runs, else 404.
     - "/tasks/T/sessions/unknown/index.html": 200, _session_page when T has runs, else 404.
@@ -2945,12 +3652,19 @@ class LiveApp:
             return text_response(404, "not found")
         base = "/tasks/%s" % tid
         if rest is None or rest == "/":
-            return Response(302, headers={"Location": base + "/index.html"})
-        if rest == "/index.html":
+            return Response(302, headers={"Location": base + "/flow.html"})          # step A3, Q1
+        why = WHY_ROUTE.fullmatch(rest)
+        if rest in ("/index.html", "/flow.html") or why is not None:
             decisions = [d for d in read_decisions(pub.root) if d["task"] == tid]
             ref = resolve_ticket(pub, tid)
-            return self._html(self._ctx(pub, registry, tid, decisions, ticket=ref, assignments=self._views(ref, proj)),
-                              lambda: _task_page(proj, t))
+            ctx = self._ctx(pub, registry, tid, decisions, ticket=ref, assignments=self._views(ref, proj))
+            if rest == "/index.html":
+                return self._html(ctx, lambda: _task_page(proj, t))
+            if why is None:
+                return self._html(ctx, lambda: flow_page(proj, t))
+            if why.group(1) not in {n.nid for n in flow_model(proj, t, decisions, ctx.assignments).nodes}:
+                return text_response(404, "not found")
+            return self._html(ctx, lambda: flow_page(proj, t, lens=why.group(1)))
         if rest in ("/sessions/unknown", "/sessions/unknown/"):
             if not t.runs:
                 return text_response(404, "not found")
@@ -3006,14 +3720,14 @@ class LiveApp:
             return Response(200, "application/json; charset=utf-8",
                             json.dumps(state_json(pub), sort_keys=True).encode("utf-8"))
         if path == "/assets/govern.css":
-            return Response(200, "text/css; charset=utf-8", (GOVERN_CSS + LIVE_CSS + DECIDE_CSS).encode("utf-8"))
+            return Response(200, "text/css; charset=utf-8", (GOVERN_CSS + LIVE_CSS + DECIDE_CSS + FLOW_CSS).encode("utf-8"))
         if path == "/assets/live.js":
             return Response(200, "text/javascript; charset=utf-8", LIVE_JS.encode("utf-8"))
         if path == "/assets/decide.js":
             return Response(200, "text/javascript; charset=utf-8", DECIDE_JS.encode("utf-8"))
         proj, registry = self._view(pub)
         if path in ("/", "/index.html"):
-            return self._html(self._ctx(pub, registry, "_inbox"), lambda: _inbox_page(proj))
+            return self._html(self._ctx(pub, registry, "_inbox"), lambda: _inbox_page(proj, read_decisions(pub.root)))
         task = TASK_ROUTE.fullmatch(path)
         if task is not None:
             return self._task_route(pub, proj, registry, task.group(1), task.group(2))
@@ -3225,8 +3939,9 @@ def overlay(pub: Published) -> Projection:
 def evidence_registry(proj: Projection, root: str) -> Dict[str, Dict[str, str]]:
     """{task id: {key: absolute path}}, plus the entry "_inbox": the records each page may serve through
     /evidence/<task id>/<key>. For each task: the source of every fact in its facts, in each of its items' facts,
-    in each of its phases' facts and in each of its runs' facts, and <root>/governance/decisions.jsonl. For
-    "_inbox": _folder_source(proj, run id) of each PR review. A path is registered, under the key
+    in each of its phases' facts and in each of its runs' facts, the report.md and meta.json of each of its runs and
+    _folder_source of each PR review whose gate record names one of them (the flow drawers' facts), and
+    <root>/governance/decisions.jsonl. For "_inbox": _folder_source(proj, run id) of each PR review. A path is registered, under the key
     sha16(os.path.abspath(path)), only when it is servable: os.lstat shows a regular file (stat.S_ISREG; a symbolic
     link is not one, and a path whose lstat raises OSError is not servable) and either its os.path.realpath lies
     inside os.path.realpath(root) (compare with a trailing os.sep) or it is the task's mandate_source (the plan
@@ -3252,6 +3967,14 @@ def evidence_registry(proj: Projection, root: str) -> Dict[str, Dict[str, str]]:
             paths += [f.source for f in ph.facts]
         for rv in t.runs:
             paths += [f.source for f in rv.facts]
+        mine = {rv.run_id for rv in t.runs}
+        for rf in proj.records.runs:
+            if rf.run_id in mine:
+                paths += [rf.files[n] for n in ("report.md", "meta.json") if n in rf.files]
+        for pf in proj.records.pr_folders:
+            named = pf.meta.get("runs") if isinstance(pf.meta, dict) else None
+            if isinstance(named, list) and any(isinstance(r, str) and r in mine for r in named):
+                paths.append(_folder_source(proj, pf.run_id))
         paths.append(os.path.join(root, "governance", "decisions.jsonl"))
         entries: Dict[str, str] = {}
         for path in paths:
@@ -3391,8 +4114,11 @@ LIVE_JS = """\
 (function () {
   "use strict";
   // The page script of the live view (served at /assets/live.js). It polls /state; when the version moves it fetches
-  // the page and swaps its main part and its banner for the parts it parsed, as nodes; between versions it updates the
-  // observed and elapsed texts. Every text it sets is plain text (textContent).
+  // the page and swaps its main part and its banner for the parts it parsed, as nodes, keeping the flow map's zoom,
+  // scroll and open drawer; between versions it updates the observed and elapsed texts and the progress bars. No swap
+  // happens while an answer box holds text, has focus or waits for the server (body[data-paused]). An answer box
+  // previews the owner's words through step B's preview route and sends them with the preview's sequence and key.
+  // Every text it sets is plain text (textContent).
   var version = Number(document.body.getAttribute("data-version") || "0");
   var pollMs = Number(document.body.getAttribute("data-poll-ms")) || 2000;
 
@@ -3400,8 +4126,12 @@ LIVE_JS = """\
     return new Date(epoch * 1000).toISOString().slice(0, 19).replace("T", " ") + " UTC";
   }
 
+  function since(el) {
+    return Math.max(0, Date.now() / 1000 - Number(el.getAttribute("data-elapsed-since")));
+  }
+
   function elapsed(el) {
-    var seconds = Math.max(0, Date.now() / 1000 - Number(el.getAttribute("data-elapsed-since")));
+    var seconds = since(el);
     var m = Math.floor(seconds / 60);
     var s = Math.floor(seconds % 60);
     var est = el.getAttribute("data-estimate");
@@ -3419,10 +4149,27 @@ LIVE_JS = """\
     if (probed) {
       probed.textContent = state.probed ? fmt(state.probed) : "not yet";
     }
-    var clocks = document.querySelectorAll("[data-elapsed-since]");
+    var clocks = document.querySelectorAll("span[data-elapsed-since]");
     for (var j = 0; j < clocks.length; j++) {
       elapsed(clocks[j]);
     }
+    var bars = document.querySelectorAll("rect.pfg");
+    for (var k = 0; k < bars.length; k++) {
+      var est = Number(bars[k].getAttribute("data-estimate-min")) * 60;
+      var part = est > 0 ? Math.min(1, since(bars[k]) / est) : 0;
+      bars[k].setAttribute("width", String(Math.round(Number(bars[k].getAttribute("data-full")) * part)));
+    }
+  }
+
+  function paused() {
+    var boxes = document.querySelectorAll("form.answer");
+    for (var i = 0; i < boxes.length; i++) {
+      var text = boxes[i].querySelector("textarea");
+      if (boxes[i].hasAttribute("data-busy") || (text && (text.value !== "" || text === document.activeElement))) {
+        return true;
+      }
+    }
+    return false;
   }
 
   function swap(state) {
@@ -3440,11 +4187,43 @@ LIVE_JS = """\
         if (!main || !banner || !newMain || !newBanner) {
           throw new Error("the page has no live parts");
         }
+        if (paused()) {
+          tick(state);
+          return null;
+        }
+        var zoom = document.querySelector("input[name=zoom]:checked");
+        var canvas = document.querySelector("div.canvas");
+        var left = canvas ? canvas.scrollLeft : 0;
+        var top = canvas ? canvas.scrollTop : 0;
+        var pageX = window.scrollX;
+        var pageY = window.scrollY;
         main.replaceWith(document.importNode(newMain, true));
         banner.replaceWith(document.importNode(newBanner, true));
         document.title = doc.title;
         version = Number(doc.body.getAttribute("data-version") || "0");
         document.body.setAttribute("data-version", String(version));
+        var kept = zoom ? document.getElementById(zoom.id) : null;
+        if (kept) {
+          kept.checked = true;
+        }
+        canvas = document.querySelector("div.canvas");
+        if (canvas) {
+          canvas.scrollLeft = left;
+          canvas.scrollTop = top;
+        }
+        // Only an open drawer is re-targeted (its :target died with the old node); the page keeps its scroll.
+        var open = null;
+        if (location.hash.indexOf("#d-") === 0) {
+          try {
+            open = document.getElementById(decodeURIComponent(location.hash.slice(1)));
+          } catch (err) {
+            open = null;
+          }
+        }
+        if (open && open.matches("aside.drawer")) {
+          location.replace(location.hash);
+        }
+        window.scrollTo(pageX, pageY);
         return null;
       });
     });
@@ -3461,7 +4240,9 @@ LIVE_JS = """\
       if (banner) {
         banner.removeAttribute("data-lost");
       }
-      if (state.version !== version) {
+      var hold = paused();
+      document.body.setAttribute("data-paused", hold ? "yes" : "no");
+      if (state.version !== version && !hold) {
         return swap(state);
       }
       tick(state);
@@ -3475,6 +4256,126 @@ LIVE_JS = """\
       setTimeout(poll, pollMs);
     });
   }
+
+  function post(url, body) {
+    return fetch(url, {method: "POST", credentials: "same-origin", cache: "no-store",
+      headers: {"Content-Type": "application/json", "X-Concord-Govern": "1"}, body: body});
+  }
+
+  function say(box, message) {
+    var out = box.querySelector("p.result");
+    if (out) {
+      out.textContent = message;
+    }
+  }
+
+  function proposal(box) {
+    return JSON.stringify({kind: box.getAttribute("data-kind"), assignment: box.getAttribute("data-assignment"),
+      text: box.querySelector("textarea").value});
+  }
+
+  function busy(box, request) {
+    box.setAttribute("data-busy", "yes");
+    return request.then(function () {
+      box.removeAttribute("data-busy");
+    });
+  }
+
+  function preview(box) {
+    var send = box.querySelector("button.send");
+    var text = proposal(box);
+    send.disabled = true;
+    return busy(box, post(box.getAttribute("data-preview"), text).then(function (res) {
+      return res.text().then(function (body) {
+        if (!res.ok) {
+          say(box, "The preview failed: HTTP " + res.status + " " + body);
+          return;
+        }
+        var fresh = new DOMParser().parseFromString(body, "text/html").getElementById("preview");
+        var slot = box.querySelector("div.preview-slot");
+        if (!fresh || !slot) {
+          say(box, "The preview failed: the answer holds no preview.");
+          return;
+        }
+        var shown = document.importNode(fresh, true);
+        shown.removeAttribute("id");
+        while (slot.firstChild) {
+          slot.removeChild(slot.firstChild);
+        }
+        slot.appendChild(shown);
+        box.previewed = text;
+        box.seq = Number(fresh.getAttribute("data-expected-seq"));
+        box.key = fresh.getAttribute("data-key");
+        send.disabled = fresh.getAttribute("data-ready") !== "yes";
+        say(box, send.disabled ? "This answer cannot be sent; see the preview." : "");
+      });
+    }).catch(function () {
+      say(box, "No answer from the server; nothing was previewed.");
+    }));
+  }
+
+  function send(box) {
+    var button = box.querySelector("button.send");
+    button.disabled = true;
+    if (!box.previewed || proposal(box) !== box.previewed) {
+      say(box, "The answer changed since the preview; preview again.");
+      return null;
+    }
+    var body = JSON.parse(box.previewed);
+    body.expected_seq = box.seq;
+    // After a send that got no answer, the same words keep that send's key even through a new preview: if the lost
+    // send landed, the backend answers duplicate instead of recording the decision twice.
+    body.key = box.lost && box.lost.text === box.previewed ? box.lost.key : box.key;
+    var sent = {text: box.previewed, key: body.key};
+    return busy(box, post(box.getAttribute("data-commit"), JSON.stringify(body)).then(function (res) {
+      return res.text().then(function (text) {
+        var answer = null;
+        try {
+          answer = JSON.parse(text);
+        } catch (err) {
+          answer = null;
+        }
+        if (answer && typeof answer === "object" && typeof answer.status === "string") {
+          say(box, typeof answer.message === "string" ? answer.message : "Answer: " + answer.status);
+          box.lost = null;
+          if (answer.status === "committed" || answer.status === "duplicate") {
+            box.querySelector("textarea").value = "";
+          }
+        } else {
+          say(box, "The server refused the request: HTTP " + res.status + " " + text);
+        }
+        box.previewed = null;
+      });
+    }).catch(function () {
+      box.lost = sent;
+      button.disabled = false;
+      say(box, "No answer from the server. Send again, or a new preview of the same words, keeps the same key, so " +
+          "it cannot record the answer twice.");
+    }));
+  }
+
+  document.addEventListener("click", function (event) {
+    var button = event.target.closest ? event.target.closest("form.answer button") : null;
+    if (button && !button.disabled) {
+      var box = button.closest("form.answer");
+      if (button.classList.contains("preview")) {
+        preview(box);
+      } else if (button.classList.contains("send")) {
+        send(box);
+      }
+    }
+  });
+  document.addEventListener("input", function (event) {
+    var box = event.target.closest ? event.target.closest("form.answer") : null;
+    if (box && box.previewed && proposal(box) !== box.previewed) {
+      box.querySelector("button.send").disabled = true;
+    }
+  });
+  document.addEventListener("submit", function (event) {
+    if (event.target.matches && event.target.matches("form.answer")) {
+      event.preventDefault();
+    }
+  });
 
   setTimeout(poll, pollMs);
 })();
@@ -3907,15 +4808,7 @@ def assignments_section(views: List[AssignmentView]) -> Raw:
     shown = set()
     roots = [v for v in views if v.parent is None or v.parent not in by_id]
 
-    def hold_text(hold: dict) -> str:
-        cond = hold.get("release_condition")
-        if cond == "owner":
-            what = "released by the owner only"
-        elif isinstance(cond, str) and cond.startswith("phase:"):
-            what = "released when phase %s passes" % cond[len("phase:"):]
-        else:
-            what = "release condition unknown"
-        return "held by %s (%s)" % (hold.get("id"), what)
+    hold_text = _hold_text
 
     def node(v: AssignmentView) -> Raw:
         who = "%s: phase %s%s, instruction revision %s" % (
