@@ -31,7 +31,7 @@ Over 46 days of production use by one developer, Concord recorded 1,315 verdicts
 
 ## Contents
 
-[Principles](#principles), [How it differs](#how-it-differs), [How it works](#how-it-works), [Install](#install), [Try it](#try-it-without-credentials), [Run a ticket](#run-a-ticket), [Components](#components), [Safety](#safety-and-limits), [Results](#results)
+[Principles](#principles), [How it differs](#how-it-differs), [How it works](#how-it-works), [Install](#install), [Try it](#try-it-without-credentials), [Run a ticket](#run-a-ticket), [Watch and steer](#watch-and-steer), [Components](#components), [Safety](#safety-and-limits), [Results](#results)
 
 ## Principles
 
@@ -100,6 +100,23 @@ The demo runs both modes in about a minute with a scripted executor in a tempora
 
 Commands, exit codes, causes: [docs/REFERENCE.md](docs/REFERENCE.md). The five skills also work alone ([names](docs/SETUP.md#names)).
 
+## Watch and steer
+
+The governance view shows Concord's records in your browser: every ticket, every run and every open item. It needs only Python 3.9, makes no model call and listens only on `127.0.0.1`. Run it from any checkout of the repository:
+
+```bash
+python3 ~/.claude/concord/govern.py serve                          # live: prints a pairing link that works once
+python3 ~/.claude/concord/govern.py view --out /tmp/concord-view   # static pages: open /tmp/concord-view/index.html
+```
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="site/assets/govern-dark.png"><img src="site/assets/govern-light.png" alt="The live view's page for one ticket, condensed: the task's cost and tokens so far, the owner's amendment, and the assignment tree, where the amendment superseded a run of phase 3 and the run at the new revision is running." width="760"></picture></p>
+
+- **Inbox.** Each ticket with its state and its open items: a FAIL that no later PASS resolved, a drift block, and, live, the silent failures that its process checks find, such as a dispatcher that exited without recording a close.
+- **Task pages.** The plan's phases and each run with its state and verdict; every fact links to the record it comes from, and `view --at TIME` shows the records as they stood at that time. Live, each run shows what its processes are doing (executor running, dispatcher active), a running phase shows its elapsed time, and each run, phase and task shows its tokens and cost.
+- **Decisions.** On a ticket whose plan says `Governance: on`, the live view's control page amends an assignment's instruction, holds it, or releases a hold. Before anything commits, its preview shows who is affected, which passed work must be checked again and what cannot be undone. The dispatcher then refuses credit to a superseded run or a held assignment (exit 12).
+
+The live pages update themselves. Start `serve` in your own terminal: inside Claude Code's sandbox on macOS it cannot check other commands' processes, so running work shows as unverified. The view changes no record except the decisions you commit, and that approval is advisory, since nothing proves that you and not an agent clicked. Details: [docs/REFERENCE.md](docs/REFERENCE.md#task-governance).
+
 ## Components
 
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/figures/fig0-concord-layers-dark.svg"><img src="docs/figures/fig0-concord-layers.svg" alt="Concord's governance layers and what this repository builds" width="760"></picture></p>
@@ -108,6 +125,7 @@ Commands, exit codes, causes: [docs/REFERENCE.md](docs/REFERENCE.md). The five s
 |---|---|
 | `concord/concord.py` | The dispatcher |
 | `concord/wt.py` | One git worktree per ticket |
+| `concord/govern.py` | The governance view: the records as static or live pages, and the owner's decision control |
 | `concord/*.md`, `*.conf` | Executor contract, review task, plan format, model registry, settings |
 | `adapters/claude-code/` | The plugin: command, skills, agents, hook rules |
 | `concord/tests/`, `tests/` | Suites and repository checks |
