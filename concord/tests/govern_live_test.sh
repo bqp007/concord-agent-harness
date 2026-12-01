@@ -890,6 +890,8 @@ waitst "$R1" "$TW1" executor-running 8 && A=ok || A="w1 $LAST"
 [ "$A" = ok ] && ok "two fixture executor runs in two worktrees are active at once: both show executor running" \
   || { bad "two runs: $A ($R1 / $R2)"; tail -3 "$T/d1.txt" "$T/d2.txt"; }
 V0=$(version); TC2=$(gq "/tasks/$TW2/index.html" tfact task_cost)
+# read while phase 2's run is executor running; its plan is approved, so its plan read (the mandate) has no Passes block
+EL2=$(gq "/tasks/$TW2/index.html" pfact 2 elapsed)
 WP=$(cat "$T/w.w1.pid" 2> /dev/null); k=0; while kill -0 "$WP" 2> /dev/null && [ $k -lt 200 ]; do sleep 0.1; k=$((k+1)); done
 # Phase 1's acceptance waits (30 s at most) for $T/d1.go, made once a read has shown dispatcher active: the run cannot
 # close before the test sees its grading, however slowly the reads run under load.
@@ -904,6 +906,9 @@ waitst "$R1" "$TW1" closed-awaiting-verdict 15 && [ "$OTHER" = executor-running 
   && ok "the first run shows closed, awaiting a verdict, with no reload (the state version moved) while the other stays executor running" \
   || bad "close: $LAST, other $OTHER"
 [ "$TC2" = "not yet recorded" ] && ok "a task whose only run is open shows its tokens and cost not yet recorded" || bad "open task usage: '$TC2'"
+printf '%s\n' "$EL2" | grep -qE '^elapsed [0-9]+ min [0-5][0-9] s of 10 min estimated$' \
+  && ok "a running phase under an approved plan revision shows its elapsed time against the estimate in the Passes block of its checkout's plan file" \
+  || bad "elapsed under an approved revision: '$EL2'"
 $DP --verdict "$R1" PASS --repo "$W1" > "$T/v1.txt" 2>&1 || { echo "  (--verdict: $(tail -1 "$T/v1.txt"))"; }
 waitst "$R1" "$TW1" closed-pass 6 && [ "$(gq "$(spg $TW1)" fact "$R1" executor_cost)" = '$0.0123' ] \
   && [ "$(gq "$(spg $TW1)" fact "$R1" executor_tokens)" = 120 ] && [ "$(gq "/tasks/$TW1/index.html" pfact 1 phase_cost)" = '$0.0123' ] \
