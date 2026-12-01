@@ -21,7 +21,7 @@ check() { local name=$1; shift; local out
 AGENTS="implementer implementer-opus48 reviewer-opus55 reviewer-delta plan-verifier"
 COMMANDS="run plan-then-delegate delegate rules-review"
 HOOKS="block-destructive-git block-rm-outside-scratch block-plan-md block-rm-home-paths"
-SUITES="acclint delegate delta govern_view guards papers pr_review protocol simplify testquality worktree"
+SUITES="acclint delegate delta govern_steer govern_view guards papers pr_review protocol simplify testquality worktree"
 
 # Every given markdown file exists, and every relative link, reference link and image in it names a file that would be
 # published: present, and tracked or untracked-but-not-ignored (a link into an ignored folder breaks on GitHub).
