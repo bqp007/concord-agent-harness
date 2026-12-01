@@ -186,7 +186,8 @@ $DP --begin 1 --label planner --plan PLAN_N.md --repo "$M" --parent a1 > "$T/out
 [ $R1 -eq 2 ] && [ $R2 -eq 2 ] && has "Governance: on" && grep -qF "Governance: on" "$T/out2.txt" && [ ! -e "$RUNS/governance" ] \
   && ok "a ticket without 'Governance: on' refuses --parent on dispatch and --begin (exit 2, naming the opt-in line) and records nothing" \
   || { bad "--parent on an ungoverned ticket rc=$R1/$R2"; tail -2 "$T/out.txt" "$T/out2.txt"; }
-CMUX_WORKSPACE_ID=wA FAKE_FILE=n.txt FAKE_TAG=n $DP 1 --plan PLAN_N.md --via qwen --model fake/m --repo "$M" > "$T/out.txt" 2>&1; RC=$?; RN=$(rid)
+# FAKE_SLEEP=1: the executor still lives when the dispatcher reads its identity (an exited one reads as None on macOS)
+CMUX_WORKSPACE_ID=wA FAKE_FILE=n.txt FAKE_TAG=n FAKE_SLEEP=1 $DP 1 --plan PLAN_N.md --via qwen --model fake/m --repo "$M" > "$T/out.txt" 2>&1; RC=$?; RN=$(rid)
 [ $RC -eq 0 ] && [ -n "$RN" ] && [ "$(js "$RUNS/$RN/state.json" "m.get('assignment')")" = None ] \
   && ! grep -q "^GOVERNANCE:" "$RUNS/$RN/prompt.txt" && [ ! -e "$RUNS/governance" ] \
   && ok "an ungoverned dispatch records no assignment, and its prompt carries no GOVERNANCE line" \
