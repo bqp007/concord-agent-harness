@@ -16,7 +16,8 @@
 #   R  once on, a ticket stays governed: the plan put back to an earlier approved text turns no fence off
 #   D  relayed words at a drift block are recorded as a refusal and lift nothing
 #   W  the decision control in govern.py's live view: the assignment tree, the control page, the impact preview, the
-#      write route (gate, commit once, restart, two commits at once), the decision page's states, a refused release.
+#      write route (gate, commit once, restart, two commits at once), the decision page's states, a refused release;
+#      the live flow page (a superseded run, the decision, an executor's BLOCKED question with its answer form, a lens).
 #      W needs local port binding; where it is refused (a sandbox), W prints SKIP.
 # The executor is a deterministic test double (a fake qwen, and a fake pi for the adapter that supplies an
 # acknowledgement): it records the input it received and writes "blue" under the amended instruction, "red" otherwise.
@@ -34,8 +35,9 @@ cp -p "$SRC"/concord.py "$SRC"/wt.py "$SRC"/govern.py "$SRC"/*.md "$SRC"/*.conf 
 rm -f "$T/concord/runs.jsonl"   # an installed copy holds an index
 # The test double. With FAKE_FILE set it is the executor: it records its input in $T/received.<FAKE_TAG>, writes "blue"
 # to FAKE_FILE when that input carries the amended instruction ("use blue") and "red" otherwise, marks
-# $T/started.<FAKE_TAG>, echoes the decision ids of its GOVERNANCE line as the worker's claim, then sleeps FAKE_SLEEP
-# seconds. Without FAKE_FILE it is a reviewer that answers CLEAN.
+# $T/started.<FAKE_TAG>, echoes the decision ids of its GOVERNANCE line as the worker's claim, ends with
+# "STATUS: BLOCKED" and "QUESTIONS: <FAKE_BLOCKED>" when FAKE_BLOCKED is set, then sleeps FAKE_SLEEP seconds. Without
+# FAKE_FILE it is a reviewer that answers CLEAN.
 WORKER='if [ -n "${FAKE_FILE:-}" ]; then
   tag=${FAKE_TAG:-x}; echo $$ > "$T/w.$tag.pid"
   printf "%s\n" "$@" > "$T/received.$tag"
@@ -43,6 +45,7 @@ WORKER='if [ -n "${FAKE_FILE:-}" ]; then
   printf "%s\n" "$c" > "$FAKE_FILE"
   : > "$T/started.$tag"
   printf "%s\n" "$@" | sed -n "s/^GOVERNANCE: .*decisions=\([^ ]*\).*/DECISIONS: \1/p" | head -1
+  [ -z "${FAKE_BLOCKED:-}" ] || printf "STATUS: BLOCKED\nQUESTIONS: %s\n" "$FAKE_BLOCKED"
   sleep "${FAKE_SLEEP:-0}"
   exit 0
 fi
@@ -849,6 +852,23 @@ DSC=$(hq "$DPG" script @src | tr '\n' ' ')
   && [ "$DCH" = "advisory (no enforced approval exists)" ] && [ "$DTX" = "$WORDS" ] && [ "$DSC" = "/assets/live.js " ] \
   && ok "W8. the decision page shows each instruction state from its own evidence: a2's replacement (a qwen run) recorded, prepared, opened and started, its acknowledgement not observable and never claimed; a4 recorded only; the channel advisory with its reason; the owner's words, <script> included, as text" \
   || bad "W8 decision page $DPS (replacement $RW): a2 '$SA2' a4 '$SA4' channel '$DCH' text '$DTX' scripts '$DSC'"
+
+FAKE_FILE=c2.txt FAKE_TAG=w10 FAKE_BLOCKED='Which colour wins?' $DP 3 --plan PLAN_G.md --via qwen --model fake/m --no-baseline --repo "$W" > "$T/out.txt" 2>&1; RQ=$(rid)
+# The server reads the records every 0.2 s and stamps "observed" before each read: wait for a read that began after
+# the dispatch returned, so the page shows the blocked run's close (at most 10 s)
+TA=$("$PY" -c 'import time; print(time.time())'); k=0
+until { [ "$(wr GET /state)" = 200 ] && [ "$(js "$T/r.body" "m['observed'] >= $TA")" = True ]; } || [ $k -ge 100 ]; do sleep 0.1; k=$((k+1)); done
+FS=$(wr GET "/tasks/$TK/flow.html"); FP="$T/flow.html"; cp "$T/r.body" "$FP"
+FSC=$(hq "$FP" script @src | tr '\n' ' '); LB=$(hq "$FP" span class=live-badge count); SUP=$(hq "$FP" a "data-node=run-$R2" @data-state)
+DEC=$(hq "$FP" a data-kind=decision @data-decision | tr '\n' ' '); ASK=$(hq "$FP" a "data-node=ask-$RQ" @data-state,@data-ask)
+FRM=$(hq "$FP" form class=answer "^id=d-ask-$RQ" @data-assignment,@data-kind,@data-preview,@data-commit)
+TXA=$(hq "$FP" textarea "^id=d-ask-$RQ" text); TOT=$(hq "$FP" form class=answer count)
+WY=$(wr GET "/tasks/$TK/why-ask-$RQ.html"); SELN=$(hq "$T/r.body" a class=sel @data-node); NOPE=$(wr GET "/tasks/$TK/why-nope.html")
+[ "$FS" = 200 ] && [ -n "$RQ" ] && [ "$FSC" = "/assets/live.js " ] && [ "$LB" = 1 ] && [ "$SUP" = superseded ] && in_ " $DEC" " $D1" \
+  && [ "$ASK" = "needs:Which colour wins?" ] && [ "$FRM" = "a3:amend:/tasks/$TK/decisions/preview:/tasks/$TK/decisions" ] \
+  && [ -z "$TXA" ] && [ "$TOT" = 1 ] && [ "$WY" = 200 ] && [ "$SELN" = "ask-$RQ" ] && [ "$NOPE" = 404 ] \
+  && ok "W10. the live flow page: the LIVE badge and live.js only; a2's PASS superseded by the amend, which is drawn; an executor's BLOCKED question is the one open ask, its drawer holding an empty answer form that amends its assignment through the decision routes; a lens page marks its node; an unknown node is 404" \
+  || bad "W10 flow page $FS (blocked run '$RQ'): scripts '$FSC' badge $LB superseded '$SUP' decisions '$DEC' ask '$ASK' form '$FRM' textarea '$TXA' forms $TOT / lens $WY sel '$SELN' / unknown $NOPE"
 
 LS=$(latest)
 HS=$(wr POST "/tasks/$TK/decisions" "body=$(bod hold a1 'owner stop' "\"release_condition\": \"owner\", \"expected_seq\": $LS, \"key\": \"h1\"")")
