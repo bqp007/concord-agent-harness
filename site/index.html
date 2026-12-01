@@ -22,6 +22,7 @@
     </a>
     <nav class="site-nav" aria-label="Site">
       <a class="hide-sm" href="#figure">The loop</a>
+      <a class="hide-sm" href="#govern">Live view</a>
       <a class="hide-sm" href="#principles">Principles</a>
       <a href="map/">Map</a>
       <a href="blog/">Field report</a>
@@ -351,6 +352,34 @@ note: confirm every BLOCKER and HIGH against the diff before failing the phase; 
       </div>
       <p>The session replaces the repository notes the ticket changed and merges the approved case changes into the <code>Cases:</code> file. Then you commit and merge. The dispatcher never commits to a branch, pushes or changes branches in your checkout (<code>wt.py fork</code> writes only a snapshot commit object that no branch or ref points to); the planning session is told not to, by an instruction rather than by code.</p>
     </section>
+  </section>
+
+  <!-- ============ The governance view ============ -->
+  <section class="section" id="govern" aria-labelledby="govern-h">
+    <h2 id="govern-h">Watch and steer</h2>
+    <p>The governance view shows Concord&rsquo;s records in your browser: every ticket, every run and every open item. It is <code>govern.py</code>, a standard-library Python script installed beside the dispatcher. It makes no model call and listens only on <code>127.0.0.1</code>. Run it from any checkout of the repository.</p>
+    <div class="codeblock has-copy">
+      <span class="code-label">Live, kept current</span>
+      <pre><code id="cmd-serve">python3 ~/.claude/concord/govern.py serve</code></pre>
+      <button type="button" class="copy-btn" data-copy-from="cmd-serve" aria-label="Copy the live view command"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="5" y="5" width="8.5" height="8.5" rx="1.6"/><path d="M10.5 5V3.6A1.6 1.6 0 0 0 8.9 2H3.6A1.6 1.6 0 0 0 2 3.6v5.3a1.6 1.6 0 0 0 1.6 1.6H5"/></svg><span class="label">Copy</span></button>
+    </div>
+    <div class="codeblock has-copy">
+      <span class="code-label">Static pages</span>
+      <pre><code id="cmd-view">python3 ~/.claude/concord/govern.py view --out /tmp/concord-view</code></pre>
+      <button type="button" class="copy-btn" data-copy-from="cmd-view" aria-label="Copy the static view command"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="5" y="5" width="8.5" height="8.5" rx="1.6"/><path d="M10.5 5V3.6A1.6 1.6 0 0 0 8.9 2H3.6A1.6 1.6 0 0 0 2 3.6v5.3a1.6 1.6 0 0 0 1.6 1.6H5"/></svg><span class="label">Copy</span></button>
+    </div>
+    <p><code>serve</code> prints a pairing link that works once: open it in your browser, and the pages update themselves. <code>view</code> writes the pages into the folder you name: open its <code>index.html</code>.</p>
+    <figure class="figure shot">
+      <img class="shot-light" src="assets/govern-light.png" width="902" height="854" loading="lazy" alt="The live view's page for one ticket, condensed: the task's cost and tokens so far, the owner's amendment, and the assignment tree, where the amendment superseded a run of phase 3 and the run at the new revision is running.">
+      <img class="shot-dark" src="assets/govern-dark.png" width="902" height="854" loading="lazy" alt="The live view's page for one ticket, condensed: the task's cost and tokens so far, the owner's amendment, and the assignment tree, where the amendment superseded a run of phase 3 and the run at the new revision is running.">
+      <figcaption>The live page of one ticket, condensed. The owner amended phase 3 after its first run closed: that run is marked superseded and can earn no credit, and the run at instruction revision 1 is running.</figcaption>
+    </figure>
+    <ul>
+      <li><strong>Inbox.</strong> Each ticket with its state and its open items: a FAIL that no later PASS resolved, a drift block, and, live, the silent failures that the process checks find, such as a dispatcher that exited without recording a close.</li>
+      <li><strong>Task pages.</strong> The plan&rsquo;s phases and each run with its state, verdict, tokens and cost, every fact linked to the record it comes from; <code>view --at TIME</code> shows the records as they stood at that time. Live, each run also shows what its processes are doing (executor running, dispatcher active), a running phase shows its elapsed time, and each phase and the task show their total tokens and cost.</li>
+      <li><strong>Decisions.</strong> On a governed ticket (its plan says <code>Governance: on</code>), once a phase has run, the live view&rsquo;s control page amends an assignment&rsquo;s instruction, holds it, or releases a hold. Before anything commits, its preview shows who is affected, which passed work must be checked again and what cannot be undone. The dispatcher then refuses credit to a superseded run or a held assignment (exit 12).</li>
+    </ul>
+    <p class="notice"><strong>Run it in your own terminal.</strong> Inside Claude Code&rsquo;s sandbox on macOS, <code>serve</code> cannot check other commands&rsquo; processes, so running work shows as unverified. The view changes Concord&rsquo;s records only when you commit a decision (one the advisory channel refuses is recorded as a refusal), and its only other file is an observation log. That approval is advisory, since nothing proves that you and not an agent clicked. Details: <a href="https://github.com/bqp007/concord-agent-harness/blob/main/docs/REFERENCE.md#task-governance">docs/REFERENCE.md</a>.</p>
   </section>
 
   <!-- ============ Principles ============ -->
