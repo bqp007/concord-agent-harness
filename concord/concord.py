@@ -3932,10 +3932,11 @@ def process_identity(pid):
 
 
 def launched(root, run_dir, gov, pid):
-    """The post-launch callback: the executor's process identity (read first, while it surely lives), its harness
-    group on the run's lock holder (record_child), then launch.json: the pid, the identity and the harness group (the
-    process group run_process starts it in), bound to the run, its assignment, the instruction revision and the
-    decision ids (null on an ungoverned ticket)."""
+    """The post-launch callback: the executor's process identity (read first, so that it most likely still lives;
+    an executor that has already exited reads with its fields None on macOS), its harness group on the run's lock
+    holder (record_child), then launch.json: the pid, the identity and the harness group (the process group
+    run_process starts it in), bound to the run, its assignment, the instruction revision and the decision ids (null
+    on an ungoverned ticket)."""
     ident = process_identity(pid)
     record_child(root, run_dir.name, pid)
     try:
