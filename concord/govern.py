@@ -1407,7 +1407,8 @@ def cutoff_banner(proj: Projection) -> Raw:
 
 def page(title: str, depth: int, banner: Raw, body: Raw) -> str:
     """A whole page: language, viewport, the content security policy (scripts only from the page's own origin: the
-    static view includes none, a live page only /assets/live.js), the stylesheet at `depth` folders up, a skip link,
+    static view includes none, a live page only its context's script: /assets/live.js, or /assets/decide.js on
+    the control page), the stylesheet at `depth` folders up, a skip link,
     the cutoff banner and the main landmark."""
     rel = "../" * depth
     ctx = live_ctx()
@@ -1416,7 +1417,7 @@ def page(title: str, depth: int, banner: Raw, body: Raw) -> str:
                 h("meta", {"http-equiv": "Content-Security-Policy", "content": CSP}),
                 h("meta", {"name": "referrer", "content": "no-referrer"}),
                 h("title", None, title), h("link", {"rel": "stylesheet", "href": rel + "assets/govern.css"}),
-                h("script", {"src": "/assets/live.js", "defer": "defer"}) if ctx is not None else None)
+                h("script", {"src": ctx.script, "defer": "defer"}) if ctx is not None else None)
     attrs = None if ctx is None else {"data-version": str(ctx.version), "data-poll-ms": str(ctx.poll_ms)}
     body_el = h("body", attrs, h("a", {"class": "skip", "href": "#main"}, "Skip to content"), banner,
                 h("main", {"id": "main"}, body))
@@ -1591,6 +1592,8 @@ def _task_page(proj: Projection, t: TaskView) -> str:
                                if isinstance(d.get("kind"), str) else "unknown kind")), " ",
                              first_line(d.get("text") if isinstance(d.get("text"), str) else ""))
                            for d in ctx.decisions]))]
+    assignments = ([assignments_section(ctx.assignments)]
+                   if ctx is not None and ctx.assignments is not None else [])   # step B
     body = join(
         nav,
         h("h1", None, t.title or t.task_id),
@@ -1599,6 +1602,7 @@ def _task_page(proj: Projection, t: TaskView) -> str:
         h("section", {"class": "items"}, h("h2", None, "Open items"),
           *([_item_article(i) for i in t.items] or [h("p", None, "No item is on record at the cutoff.")])),
         *decisions,
+        *assignments,
         h("section", {"class": "split", "data-split": t.split}, h("h2", None, "Split"), split_body),
         h("section", {"class": "phases"}, h("h2", None, "Phases"), *phases),
         h("section", {"class": "runs"}, h("h2", None, "Runs"),
@@ -2892,7 +2896,13 @@ class LiveApp:
       (the first one in file order), else 404.
     - "/evidence/T/K": 200, the first EVIDENCE_CAP bytes of the file registered under K for T, as they are,
       "text/plain; charset=utf-8"; 404 when K is not registered for T, or the file is no longer a regular file.
+    - "/assets/decide.js" (step B): DECIDE_JS, "text/javascript; charset=utf-8"; "/assets/govern.css" ends
+      with DECIDE_CSS.
+    - "/tasks/T/decide" and "/tasks/T/decide/aN" (step B): the control page (_decide). The task page and the
+      decision page of a task that takes decisions (resolve_ticket) get its ticket in their context, and the
+      task page its assignment tree (_views).
     - any other path: 404 "not found".
+    Writes (step B): write(method, path, body).
 
     The overlaid projection and the registry are computed once per published version: self.cached holds
     (version, overlay(pub), evidence_registry(...)), replaced under self.lock when pub.version differs. A page is
@@ -2902,6 +2912,8 @@ class LiveApp:
         self.monitor = monitor
         self.lock = threading.Lock()
         self.cached: Optional[Tuple[int, Projection, Dict[str, Dict[str, str]]]] = None
+        self.commit_lock = threading.Lock()   # step B: file_lock is re-entrant per process, so two threads'
+                                              # commits would both pass the decision lock without this one
 
     def _view(self, pub: Published) -> Tuple[Projection, Dict[str, Dict[str, str]]]:
         with self.lock:
@@ -2911,10 +2923,12 @@ class LiveApp:
             return self.cached[1], self.cached[2]
 
     def _ctx(self, pub: Published, registry: Dict[str, Dict[str, str]], task_id: str,
-             decisions: Optional[List[dict]] = None) -> "LiveContext":
+             decisions: Optional[List[dict]] = None, script: str = "/assets/live.js",
+             ticket: Optional["TicketRef"] = None,
+             assignments: Optional[List["AssignmentView"]] = None) -> "LiveContext":
         return LiveContext(task_id, {path: key for key, path in registry.get(task_id, {}).items()}, pub.version,
                            int(pub.poll * 1000), pub.observed, pub.probed, time.time(), pub.root,
-                           list(decisions or []))
+                           list(decisions or []), script, ticket, assignments)
 
     def _html(self, ctx: "LiveContext", render) -> Response:
         token = LIVE.set(ctx)
@@ -2934,7 +2948,9 @@ class LiveApp:
             return Response(302, headers={"Location": base + "/index.html"})
         if rest == "/index.html":
             decisions = [d for d in read_decisions(pub.root) if d["task"] == tid]
-            return self._html(self._ctx(pub, registry, tid, decisions), lambda: _task_page(proj, t))
+            ref = resolve_ticket(pub, tid)
+            return self._html(self._ctx(pub, registry, tid, decisions, ticket=ref, assignments=self._views(ref, proj)),
+                              lambda: _task_page(proj, t))
         if rest in ("/sessions/unknown", "/sessions/unknown/"):
             if not t.runs:
                 return text_response(404, "not found")
@@ -2943,11 +2959,15 @@ class LiveApp:
             if not t.runs:
                 return text_response(404, "not found")
             return self._html(self._ctx(pub, registry, tid), lambda: _session_page(proj, t))
+        decide = DECIDE_ROUTE.fullmatch(rest)
+        if decide is not None:
+            return self._decide(pub, proj, registry, t, decide.group(1))
         dm = re.fullmatch(r"/decisions/(.+)", rest)
         if dm is not None and DECISION_ID.fullmatch(dm.group(1)):
             d = next((r for r in read_decisions(pub.root) if r["id"] == dm.group(1) and r["task"] == tid), None)
             if d is not None:
-                return self._html(self._ctx(pub, registry, tid), lambda: decision_page(proj, d))
+                return self._html(self._ctx(pub, registry, tid, ticket=resolve_ticket(pub, tid)),
+                                  lambda: decision_page(proj, d))
         return text_response(404, "not found")
 
     def _evidence(self, registry: Dict[str, Dict[str, str]], tid: str, key: str) -> Response:
@@ -2977,6 +2997,8 @@ class LiveApp:
         return text_response(404, "not found")
 
     def get(self, path: str) -> Response:
+        if WRITE_ROUTE.fullmatch(path):              # step B: the decision routes take POST only
+            return text_response(405, "this route takes POST only", {"Allow": "POST"})
         pub = self.monitor.latest()
         if pub is None:
             return text_response(503, "the first read of the records has not finished")
@@ -2984,9 +3006,11 @@ class LiveApp:
             return Response(200, "application/json; charset=utf-8",
                             json.dumps(state_json(pub), sort_keys=True).encode("utf-8"))
         if path == "/assets/govern.css":
-            return Response(200, "text/css; charset=utf-8", (GOVERN_CSS + LIVE_CSS).encode("utf-8"))
+            return Response(200, "text/css; charset=utf-8", (GOVERN_CSS + LIVE_CSS + DECIDE_CSS).encode("utf-8"))
         if path == "/assets/live.js":
             return Response(200, "text/javascript; charset=utf-8", LIVE_JS.encode("utf-8"))
+        if path == "/assets/decide.js":
+            return Response(200, "text/javascript; charset=utf-8", DECIDE_JS.encode("utf-8"))
         proj, registry = self._view(pub)
         if path in ("/", "/index.html"):
             return self._html(self._ctx(pub, registry, "_inbox"), lambda: _inbox_page(proj))
@@ -2997,6 +3021,94 @@ class LiveApp:
         if evidence is not None:
             return self._evidence(registry, evidence.group(1), evidence.group(2))
         return text_response(404, "not found")
+
+    @staticmethod
+    def _views(ref: Optional["TicketRef"], proj: Projection) -> Optional[List["AssignmentView"]]:
+        """The task page's assignment tree: assignment_views(ref, proj); None when ref is None or the backend stops
+        (SystemExit), so the page shows no assignments section rather than failing."""
+        if ref is None:
+            return None
+        try:
+            return assignment_views(ref, proj)
+        except SystemExit:
+            return None
+
+    def _decide(self, pub: Published, proj: Projection, registry: Dict[str, Dict[str, str]], t: TaskView,
+                selected: Optional[str]) -> Response:
+        """/tasks/T/decide (depth 2) and /tasks/T/decide/aN (depth 3, aN preselected): the control page, rendered
+        with the context script /assets/decide.js; 404 when T takes no decisions or aN is not one of its
+        assignments; 500 when the backend stops."""
+        ref = resolve_ticket(pub, t.task_id)
+        if ref is None:
+            return text_response(404, "not found")
+        try:
+            views = assignment_views(ref, proj)
+            ch = backend().channel()
+        except SystemExit:
+            return text_response(500, "the backend stopped; its message is in the server's terminal")
+        if selected is not None and selected not in [v.aid for v in views]:
+            return text_response(404, "not found")
+        depth = 2 if selected is None else 3
+        return self._html(self._ctx(pub, registry, t.task_id, script="/assets/decide.js", ticket=ref),
+                          lambda: decide_page(proj, t, views, selected, ch, depth))
+
+    def write(self, method: str, path: str, body: bytes) -> Response:
+        """Step B's write routes. Handler._write calls it only once the Host, the paired session, the
+        X-Concord-Govern header and the server's Origin have passed, with the path without its query and the body
+        (at most WRITE_LIMIT bytes).
+        - POST /tasks/T/decisions/preview: 200, the impact preview (preview_section of impact()) as an HTML
+          fragment, "text/html; charset=utf-8"; it records nothing.
+        - POST /tasks/T/decisions: commit_decision(ref.checkout, ref.plan, request) under self.commit_lock, the
+          request being the body with source "owner-page"; commit_answer maps the result (201 with Location, 200,
+          409, 422, 400).
+        Either path: another method 405 (Allow: POST; get gives a GET the same answer); before the first publication
+        503; a T that resolve_ticket does not resolve 404; a body that is not a UTF-8 JSON object, holds text that
+        UTF-8 cannot encode (a lone surrogate escape such as \\ud800), or holds a field outside DECISION_FIELDS (the
+        preview) or COMMIT_FIELDS (the commit), 400, and nothing is recorded; a SystemExit from the backend 500. The
+        preview answers its errors as plain text, the commit as JSON {"status": "error", "error", "message",
+        "link": null}, which the page shows. Any other path: 405 (Allow: GET), A2's answer to a write."""
+        route = WRITE_ROUTE.fullmatch(path)
+        if route is None:
+            return text_response(405, "the live view has no write route at this path", {"Allow": "GET"})
+        preview = route.group(2) is not None
+        if method != "POST":
+            return text_response(405, "this route takes POST only", {"Allow": "POST"})
+
+        def bad(status: int, text: str) -> Response:
+            if preview:
+                return text_response(status, text)
+            return json_response(status, {"status": "error", "error": text, "message": "Not committed: %s." % text,
+                                          "link": None})
+
+        pub = self.monitor.latest()
+        if pub is None:
+            return bad(503, "the first read of the records has not finished")
+        ref = resolve_ticket(pub, route.group(1))
+        if ref is None:
+            return bad(404, "not found")
+        try:
+            request = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError, RecursionError):
+            return bad(400, "the body is not JSON")
+        if not isinstance(request, dict):
+            return bad(400, "the body must be a JSON object")
+        try:                                         # recorded, such text would make every page of the task fail
+            json.dumps(request, ensure_ascii=False).encode("utf-8")
+        except UnicodeEncodeError:
+            return bad(400, "the body holds text that UTF-8 cannot encode")
+        extra = sorted(set(request) - set(DECISION_FIELDS if preview else COMMIT_FIELDS))
+        if extra:
+            return bad(400, "the body holds fields the page never sends: " + ", ".join(extra))
+        try:
+            if preview:
+                proj, _ = self._view(pub)
+                return Response(200, "text/html; charset=utf-8",
+                                preview_section(impact(ref, proj, request)).encode("utf-8"))
+            with self.commit_lock:
+                result = backend().commit_decision(ref.checkout, ref.plan, dict(request, source="owner-page"))
+        except SystemExit:
+            return bad(500, "the backend stopped; its message is in the server's terminal")
+        return commit_answer(ref, result)
 
 
 # ---------- live: pages (step A2, phase 5) ----------
@@ -3014,6 +3126,9 @@ class LiveContext:
     now: float                    # time.time() when the page is rendered (elapsed facts)
     root: str                     # the records root
     decisions: List[dict] = field(default_factory=list)   # the task's decisions, on its task page only
+    script: str = "/assets/live.js"   # the page's one script; the control page's is /assets/decide.js (step B)
+    ticket: Optional["TicketRef"] = None   # step B: the task takes decisions (resolve_ticket)
+    assignments: Optional[List["AssignmentView"]] = None   # step B: the task page's assignment tree
 
 
 LIVE = contextvars.ContextVar("govern_live", default=None)
@@ -3037,13 +3152,19 @@ def live_banner(ctx: LiveContext) -> Raw:
     """<p class="live" data-version=V>Live view: records <span class="observed" data-observed=ISO>observed at
     TIME</span>, processes probed at <span class="probed">TIME</span>. This page updates itself every N s.</p>,
     TIME by fmt_time (the probed span holds "not yet" when ctx.probed is None), ISO by iso(ctx.observed), N =
-    format(ctx.poll_ms / 1000, "g"). Built with h() and join()."""
+    format(ctx.poll_ms / 1000, "g"). Built with h() and join(). On a page whose script is not live.js (step B's
+    control page) the last sentence is instead: This page does not update itself, so nothing you type is lost;
+    reload it to see newer records."""
+    if ctx.script == "/assets/live.js":
+        tail = ". This page updates itself every %s s." % format(ctx.poll_ms / 1000, "g")
+    else:
+        tail = ". This page does not update itself, so nothing you type is lost; reload it to see newer records."
     return h("p", {"class": "live", "data-version": str(ctx.version)},
              "Live view: records ",
              h("span", {"class": "observed", "data-observed": iso(ctx.observed)}, "observed at " + fmt_time(ctx.observed)),
              ", processes probed at ",
              h("span", {"class": "probed"}, fmt_time(ctx.probed) if ctx.probed is not None else "not yet"),
-             ". This page updates itself every %s s." % format(ctx.poll_ms / 1000, "g"))
+             tail)
 
 
 def overlay(pub: Published) -> Projection:
@@ -3182,7 +3303,8 @@ def decision_page(proj: Projection, d: dict) -> str:
     ("Expected sequence"), at ("Recorded at": fmt_time(num(at))), release_condition ("Release condition"), hold
     ("Hold"), scope ("Scope"), affected ("Affected": a list joined with ", "), refused ("Refused"). A value that is
     a str is shown as it is, a number with str(); any other value with json.dumps(value, sort_keys=True). All text
-    goes through h() and fact_html (plain text, never markup)."""
+    goes through h() and fact_html (plain text, never markup). Step B: with a live context whose ticket is set,
+    the facts are followed by states_section(ctx.ticket, d)."""
     src = os.path.join(proj.records.root, "governance", "decisions.jsonl")
     kind = d.get("kind")
 
@@ -3245,7 +3367,10 @@ def decision_page(proj: Projection, d: dict) -> str:
     nav = h("nav", None, h("a", {"href": "../index.html"}, "Task"),
             h("a", {"href": "../../../index.html"}, "Open items"))
     kind_text = kind if isinstance(kind, str) else "unknown kind"
-    body = join(nav, h("h1", None, "Decision %s: %s" % (d["id"], kind_text)), *[fact_html(f) for f in facts])
+    ctx = live_ctx()
+    states = states_section(ctx.ticket, d) if ctx is not None and ctx.ticket is not None else None   # step B
+    body = join(nav, h("h1", None, "Decision %s: %s" % (d["id"], kind_text)), *[fact_html(f) for f in facts],
+                states)
     return page("Decision %s" % d["id"], 3, cutoff_banner(proj), body)
 
 
@@ -3495,6 +3620,909 @@ def add_progress(proj: Projection, pub: Published) -> None:
             usage_facts(ph.facts, "phase", "Phase", [by_anchor[a] for a in ph.runs if a in by_anchor])
         if t.runs:
             usage_facts(t.facts, "task", "Task", t.runs)
+
+
+# ---------- step B: the decision control (the governance plan's §8.5) ----------
+#
+# The live view's one writable control. A task takes decisions when it resolves to a governed ticket with at least one
+# assignment (resolve_ticket). Its task page shows the assignment tree; /tasks/T/decide[/aN] is the control page;
+# POST /tasks/T/decisions/preview renders the impact preview and records nothing; POST /tasks/T/decisions commits
+# through concord.py's commit_decision. The backend (concord.py) decides: this section reads its records through its
+# functions and never reimplements a check.
+
+DECIDE_ROUTE = re.compile(r"/decide(?:/(a[0-9]{1,9}))?")      # the rest of a task path that shows the control page
+DECISION_FIELDS = ("kind", "assignment", "text", "scope", "release_condition", "hold")   # what the page proposes
+COMMIT_FIELDS = DECISION_FIELDS + ("expected_seq", "key")
+COMMIT_STATUS = {"committed": 201, "duplicate": 200, "stale": 409, "refused": 422, "error": 400}
+_BACKEND: List[object] = []
+_BACKEND_LOCK = threading.Lock()
+
+
+def backend():
+    """concord.py of this folder, loaded once (importlib, module name "concord_backend") and kept; the decision
+    control calls its functions and never reimplements them. A load that fails raises."""
+    with _BACKEND_LOCK:
+        if not _BACKEND:
+            import importlib.util
+            path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "concord.py")
+            spec = importlib.util.spec_from_file_location("concord_backend", path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            _BACKEND.append(mod)
+        return _BACKEND[0]
+
+
+@dataclass
+class TicketRef:
+    """A task that takes decisions: the checkout and plan commit_decision needs, and the records root they resolve
+    to (the root the server reads)."""
+    task_id: str
+    checkout: str
+    plan: str
+    root: Path                     # realpath of the records root; the backend's functions take it as a Path
+
+
+def resolve_ticket(pub: "Published", task_id: str) -> Optional[TicketRef]:
+    """The ticket of task `task_id` when it takes decisions, else None: the published projection holds the task with
+    key kind "ticket" (live records, not a snapshot); its checkout is a directory whose checkout id (read_checkout_id,
+    which never creates one) joined with "::" and its plan is the task's key, and sha16 of that key is the task id;
+    the checkout's git common dir joined with "concord" is the records root the server reads (compared by realpath);
+    and the store holds at least one assignment of the task. Only reads: it never calls concord.py's runs_root, which
+    creates folders and sets a global. A SystemExit from the backend counts as None."""
+    t = next((t for t in pub.proj.tasks if t.task_id == task_id), None)
+    if t is None or t.key_kind != "ticket" or pub.proj.records.snapshot or not t.checkout or not t.plan:
+        return None
+    cid = read_checkout_id(t.checkout)
+    if cid is None or t.key != cid + "::" + t.plan or sha16(t.key) != task_id:
+        return None
+    common = _git_out(t.checkout, "--git-common-dir")
+    if common is None:
+        return None
+    root = os.path.realpath(os.path.join(os.path.abspath(t.checkout), common, "concord"))
+    if root != os.path.realpath(pub.root):
+        return None
+    root = Path(root)
+    try:
+        if not backend().task_assignments(root, task_id):
+            return None
+    except SystemExit:
+        return None
+    return TicketRef(task_id, os.path.abspath(t.checkout), t.plan, root)
+
+
+@dataclass
+class RunLine:
+    """One run of an assignment, as the task page and the impact preview show it."""
+    run_id: str
+    phase: Optional[str]           # the start state's phase as text (RunView.phase)
+    label: str                     # its state label on the live pages (RunView.label)
+    verdict: str                   # RunView.verdict ("" when none)
+    instruction_rev: Optional[int]  # the start state's instruction_rev; None when it records none
+    superseded: bool               # instruction_rev is below the assignment's current revision
+    files: List[str]               # meta.json "changed", "created" and "deleted": the str entries, sorted, unique
+
+
+@dataclass
+class AssignmentView:
+    """One assignment of the task, with what the backend derives for it now."""
+    aid: str
+    parent: Optional[str]
+    phases: List[str]              # the phase keys of its scope, as text
+    label: str                     # the intended worker: the record's label ("" when none)
+    rev: int                       # its instruction revision now
+    instruction: str               # its effective instruction now
+    holds: List[dict]              # its active holds: {"id", "release_condition", "assignment"} (the hold's selection)
+    runs: List[RunLine]            # its runs on the task's page, oldest first
+    children: List[str]            # the assignments whose parent it is, in record order
+
+
+def assignment_views(ref: TicketRef, proj: Projection) -> List[AssignmentView]:
+    """The task's assignments in record order, b = backend(), from one read of the store:
+    - records = b.task_assignments(ref.root, ref.task_id) (a dict in record order); decisions =
+      b.task_decisions(ref.root, ref.task_id); derived = b.derive(ref.root, ref.task_id, records, decisions) ({id:
+      {"rev", "instruction", "decisions", "holds", "parent", "phases", "label"}}); hold records: the committed
+      decisions (b.committed) whose kind is "hold", by id.
+    - aid: the id; parent: the record's "parent" when it is a str, else None; phases: [str(p) for p in the record's
+      scope["phases"]] (a missing or malformed scope gives []); label: the record's "label" when it is a str, else
+      ""; rev and instruction from derive; holds: one dict per id in derive's "holds", in that order: {"id": the id,
+      "release_condition": the hold record's "release_condition" (None when absent), "assignment": the hold
+      record's "assignment"}; children: the ids whose parent is aid, in record order.
+    - runs: the TaskView of proj whose task_id is ref.task_id (no such task: no runs); for each of its RunViews rv
+      whose kind is "phase", oldest first, the RunFolder of proj.records.runs (a list) with the same run_id; when
+      that folder's state is a dict whose "assignment" equals aid: RunLine(rv.run_id, rv.phase, rv.label,
+      rv.verdict, the state's "instruction_rev" when it is an int (not a bool), else None, superseded = that int is
+      not None and below rev, files = sorted(set(the str entries of the meta's "changed", "created" and "deleted"
+      lists)), [] when meta is None).
+    """
+    b = backend()
+    records = b.task_assignments(ref.root, ref.task_id)
+    decisions = b.task_decisions(ref.root, ref.task_id)
+    derived = b.derive(ref.root, ref.task_id, records, decisions)
+    hold_recs = {r["id"]: r for r in b.committed(decisions) if r.get("kind") == "hold"}
+    task = next((t for t in proj.tasks if t.task_id == ref.task_id), None)
+    folders = {rf.run_id: rf for rf in proj.records.runs}
+    views: List[AssignmentView] = []
+    for aid, rec in records.items():
+        found = derived.get(aid) or {}
+        rev = found.get("rev", 0)
+        scope = rec.get("scope")
+        phases = ([str(p) for p in scope["phases"]] if isinstance(scope, dict) and isinstance(scope.get("phases"), list)
+                  else [])
+        holds = [{"id": hid, "release_condition": (hold_recs.get(hid) or {}).get("release_condition"),
+                  "assignment": (hold_recs.get(hid) or {}).get("assignment")} for hid in found.get("holds") or []]
+        runs: List[RunLine] = []
+        for rv in (task.runs if task is not None else []):
+            folder = folders.get(rv.run_id) if rv.kind == "phase" else None
+            state = folder.state if folder is not None else None
+            if not isinstance(state, dict) or state.get("assignment") != aid:
+                continue
+            irev = state.get("instruction_rev")
+            irev = irev if isinstance(irev, int) and not isinstance(irev, bool) else None
+            files: List[str] = []
+            if isinstance(folder.meta, dict):
+                for name in ("changed", "created", "deleted"):
+                    entries = folder.meta.get(name)
+                    if isinstance(entries, list):
+                        files.extend(e for e in entries if isinstance(e, str))
+            runs.append(RunLine(rv.run_id, rv.phase, rv.label, rv.verdict, irev, irev is not None and irev < rev,
+                                sorted(set(files))))
+        views.append(AssignmentView(
+            aid, rec.get("parent") if isinstance(rec.get("parent"), str) else None, phases,
+            rec.get("label") if isinstance(rec.get("label"), str) else "", rev, str(found.get("instruction") or ""),
+            holds, runs, [a for a, r in records.items() if r.get("parent") == aid]))
+    return views
+
+
+@dataclass
+class Impact:
+    """The impact preview of one proposed decision (§8.5)."""
+    proposal: dict                 # the proposal as sent: the DECISION_FIELDS it holds
+    latest_seq: int                # the task's latest sequence when the preview was built
+    key: str                       # a fresh idempotency key for the commit: secrets.token_hex(16)
+    errors: List[str]              # why the request cannot commit (assess_decision)
+    refused: List[Tuple[str, str]]  # what the backend will refuse and record: (code, text) (assess_decision)
+    views: List[AssignmentView]    # every assignment of the task, in record order
+    affected: List[AssignmentView]  # the assignments it would govern, in record order
+    independent: List[AssignmentView]  # every other assignment, in record order
+    rev_after: Dict[str, int]      # {affected id: its revision once the decision commits}
+    recheck: List[RunLine]         # an amend: the affected runs whose PASS stops counting
+    credited: List[RunLine]        # the affected runs whose verdict is PASS
+    written: List[Tuple[str, str]]  # (run id, file) of each file each affected run wrote
+    gate: str                      # "unchanged", "new-revision" or "none"
+    estimate: Optional[float]      # the ticket's recorded estimate in minutes (drift.json), None when none
+    redo: List[Tuple[str, Optional[float]]]  # an amend: (phase, minutes from the plan's Passes block or None)
+    channel: dict                  # the backend's channel(): {"mode", "reason", ...}
+    hold: Optional[dict]           # a release: the committed hold it names (assess_decision's "hold")
+
+
+def impact(ref: TicketRef, proj: Projection, proposal: dict) -> Impact:
+    """The impact preview of `proposal` (the request body: some of DECISION_FIELDS), b = backend(); it writes
+    nothing and never runs --estimate:
+    - assignments = b.task_assignments(ref.root, ref.task_id), decisions = b.task_decisions(ref.root, ref.task_id),
+      latest = b.latest_seq(decisions); text = the plan on disk (os.path.join(ref.checkout, ref.plan), read as
+      UTF-8; "" when unreadable); (approved, rev) = b.ticket_approved(ref.root, ref.task_id, text).
+    - When rev is None, or neither b.governed(approved) nor b.ticket_governed(ref.root, ref.task_id, text) holds
+      (the check commit_decision makes first): errors = ["%s has no approved revision with a `Governance: on` line"
+      % ref.plan], refused = [], hold = None, affected ids = []. Otherwise found = b.assess_decision(ref.root,
+      ref.task_id, ref.plan, approved, rev, assignments, decisions, dict(proposal, key="preview",
+      expected_seq=latest, source="owner-page")), and errors, refused, hold and the affected ids are found's
+      "errors", "refused" (as tuples), "hold" and "affected".
+    - views = assignment_views(ref, proj); affected = the views whose aid is among the affected ids, in record
+      order; independent = the other views, in record order.
+    - An amend commits a new revision only when it has no errors and no refusals (amends = kind "amend", not
+      errors, not refused): rev_after = {v.aid: v.rev + 1 if amends else v.rev} for v in affected.
+    - credited: the RunLines of the affected views (view order, then run order) whose verdict is "PASS"; recheck:
+      when amends, the credited lines that are not superseded, else [].
+    - written: (line.run_id, f) for each file f of each RunLine of the affected views (view order, run order, file
+      order).
+    - gate: for an amend, "new-revision" when a refused code is "widens", else "unchanged"; for any other kind
+      "none".
+    - estimate: num() of proj.records.drift["tickets"][ref.task_id]["estimate"] when each step is a dict holding
+      it, else None.
+    - redo: (line.phase, minutes) for each recheck line whose phase is not None, each phase once, in that order;
+      minutes = pass_estimates(text).get(line.phase) (None when absent).
+    - channel = b.channel(); key = secrets.token_hex(16); proposal (a copy) and latest_seq as above.
+    """
+    b = backend()
+    assignments = b.task_assignments(ref.root, ref.task_id)
+    decisions = b.task_decisions(ref.root, ref.task_id)
+    latest = b.latest_seq(decisions)
+    try:
+        with open(os.path.join(ref.checkout, ref.plan), encoding="utf-8") as fh:
+            text = fh.read()
+    except (OSError, UnicodeDecodeError):
+        text = ""
+    approved, rev = b.ticket_approved(ref.root, ref.task_id, text)
+    if rev is None or not (b.governed(approved) or b.ticket_governed(ref.root, ref.task_id, text)):
+        errors = ["%s has no approved revision with a `Governance: on` line" % ref.plan]
+        refused: List[Tuple[str, str]] = []
+        hold, affected_ids = None, []
+    else:
+        found = b.assess_decision(ref.root, ref.task_id, ref.plan, approved, rev, assignments, decisions,
+                                  dict(proposal, key="preview", expected_seq=latest, source="owner-page"))
+        errors = list(found["errors"])
+        refused = [tuple(r) for r in found["refused"]]
+        hold, affected_ids = found["hold"], list(found["affected"])
+    views = assignment_views(ref, proj)
+    affected = [v for v in views if v.aid in affected_ids]
+    independent = [v for v in views if v.aid not in affected_ids]
+    kind = proposal.get("kind")
+    amends = kind == "amend" and not errors and not refused
+    credited = [line for v in affected for line in v.runs if line.verdict == "PASS"]
+    recheck = [line for line in credited if not line.superseded] if amends else []
+    minutes = pass_estimates(text)
+    redo: List[Tuple[str, Optional[float]]] = []
+    for line in recheck:
+        if line.phase is not None and line.phase not in [p for p, _ in redo]:
+            redo.append((line.phase, minutes.get(line.phase)))
+    tickets = proj.records.drift.get("tickets") if isinstance(proj.records.drift, dict) else None
+    entry = tickets.get(ref.task_id) if isinstance(tickets, dict) else None
+    return Impact(
+        proposal=dict(proposal), latest_seq=latest, key=secrets.token_hex(16), errors=errors, refused=refused,
+        views=views, affected=affected, independent=independent,
+        rev_after={v.aid: v.rev + 1 if amends else v.rev for v in affected}, recheck=recheck, credited=credited,
+        written=[(line.run_id, f) for v in affected for line in v.runs for f in line.files],
+        gate=("new-revision" if any(code == "widens" for code, _ in refused) else "unchanged") if kind == "amend"
+        else "none",
+        estimate=num(entry.get("estimate")) if isinstance(entry, dict) else None, redo=redo, channel=b.channel(),
+        hold=hold)
+
+
+def channel_label(ch) -> str:
+    """"<mode> (<reason>)" of a channel record or of channel(); "unknown" when it is not a dict with a str mode."""
+    if not isinstance(ch, dict) or not isinstance(ch.get("mode"), str):
+        return "unknown"
+    return "%s (%s)" % (ch["mode"], ch["reason"]) if isinstance(ch.get("reason"), str) else ch["mode"]
+
+
+def assignments_section(views: List[AssignmentView]) -> Raw:
+    """<section class="assignments">: h2 "Assignments"; a p: "Each assignment's instruction is its delegated scope
+    followed by the owner's amendments, in order. " followed by h("a", {"href": "decide"}, "Decide on an
+    assignment"); then the tree: h("ul", {"class": "assignments"}, ...) holding the root views (parent None, or a
+    parent that is not among the views) in record order. Each view is one
+    h("li", {"class": "assignment", "data-assignment": aid, "data-parent": parent (None leaves it out),
+    "data-revision": str(rev)}, ...) holding, in order:
+    - h("span", {"class": "who"}, "<aid>: phase <phases joined with ', '>" + (" (<label>)" when label) +
+      ", instruction revision <rev>") ("phase none" when phases is empty);
+    - for each hold: " ", h("span", {"class": "hold", "data-hold": id}, "held by <id> (" + ("released by the owner
+      only" when release_condition == "owner", "released when phase N passes" for "phase:N", else "release
+      condition unknown") + ")");
+    - " ", h("a", {"href": "decide/" + aid}, "Decide");
+    - when it has runs: h("ul", {"class": "runs"}, *[h("li", {"class": "run", "data-run": run_id, "data-superseded":
+      "yes"/"no"}, "<run_id>: <label>" + (", verdict <verdict>" when verdict) + (", superseded (instruction revision
+      <instruction_rev>)" when superseded))]);
+    - when it has children: a nested h("ul", {"class": "assignments"}, ...) of its children's li, the same way.
+    Each view is shown once: a child already shown (a hand-edited parent cycle) is left out. All text goes through
+    h() (plain text, never markup)."""
+    by_id = {v.aid: v for v in views}
+    shown = set()
+    roots = [v for v in views if v.parent is None or v.parent not in by_id]
+
+    def hold_text(hold: dict) -> str:
+        cond = hold.get("release_condition")
+        if cond == "owner":
+            what = "released by the owner only"
+        elif isinstance(cond, str) and cond.startswith("phase:"):
+            what = "released when phase %s passes" % cond[len("phase:"):]
+        else:
+            what = "release condition unknown"
+        return "held by %s (%s)" % (hold.get("id"), what)
+
+    def node(v: AssignmentView) -> Raw:
+        who = "%s: phase %s%s, instruction revision %s" % (
+            v.aid, ", ".join(v.phases) if v.phases else "none", " (%s)" % v.label if v.label else "", v.rev)
+        parts = [h("span", {"class": "who"}, who)]
+        for hold in v.holds:
+            parts.append(" ")
+            parts.append(h("span", {"class": "hold", "data-hold": hold.get("id")}, hold_text(hold)))
+        parts.append(" ")
+        parts.append(h("a", {"href": "decide/" + v.aid}, "Decide"))
+        if v.runs:
+            lines = []
+            for r in v.runs:
+                text = "%s: %s" % (r.run_id, r.label)
+                if r.verdict:
+                    text += ", verdict %s" % r.verdict
+                if r.superseded:
+                    text += ", superseded (instruction revision %s)" % r.instruction_rev
+                lines.append(h("li", {"class": "run", "data-run": r.run_id,
+                                      "data-superseded": "yes" if r.superseded else "no"}, text))
+            parts.append(h("ul", {"class": "runs"}, *lines))
+        shown.add(v.aid)
+        kids = [by_id[c] for c in v.children if c in by_id and c not in shown]
+        shown.update(k.aid for k in kids)
+        if kids:
+            parts.append(h("ul", {"class": "assignments"}, *[node(k) for k in kids]))
+        return h("li", {"class": "assignment", "data-assignment": v.aid, "data-parent": v.parent,
+                        "data-revision": str(v.rev)}, *parts)
+
+    return h("section", {"class": "assignments"},
+             h("h2", None, "Assignments"),
+             h("p", None, "Each assignment's instruction is its delegated scope followed by the owner's amendments, "
+                          "in order. ", h("a", {"href": "decide"}, "Decide on an assignment")),
+             h("ul", {"class": "assignments"}, *[node(v) for v in roots]))
+
+
+def decide_page(proj: Projection, t: TaskView, views: List[AssignmentView], selected: Optional[str], ch: dict,
+                depth: int) -> str:
+    """The control page: page("Decide: " + (t.title or t.task_id), depth, cutoff_banner(proj), body), depth 2 at
+    /tasks/T/decide and 3 at /tasks/T/decide/aN (rel = "../" * (depth - 2)). The body, in order:
+    - h("nav", None, h("a", {"href": rel + "index.html"}, "Task"), h("a", {"href": "../" * depth + "index.html"},
+      "Open items"));
+    - h("h1", None, "Decide on " + (t.title or t.task_id));
+    - h("p", {"class": "channel"}, "Approval channel: " + channel_label(ch) + ". The backend checks each decision
+      again when you commit, and records what this channel cannot take as a refusal.");
+    - h("form", {"id": "decide", "data-preview": "/tasks/%s/decisions/preview" % t.task_id, "data-commit":
+      "/tasks/%s/decisions" % t.task_id}, ...) holding, in order:
+      - h("label", {"for": "assignment"}, "Assignment"), h("select", {"id": "assignment", "name": "assignment"},
+        one h("option", {"value": aid, "selected": "selected" for the selected one, else None}, "<aid>: phase
+        <phases joined with ', ', or none>" + (" (<label>)" when label) + ", revision <rev>" + (", held by <ids
+        joined with ', '>" when held)) per view in record order); the selected one is `selected` when it is a view's aid, else
+        the first view;
+      - h("fieldset", None, h("legend", None, "Decision"), then for each of ("amend", "change the instruction"),
+        ("hold", "hold the work"), ("release", "release a hold"): h("label", None, h("input", {"type": "radio",
+        "name": "kind", "value": kind, "checked": "checked" for amend, else None}), " " + text));
+      - h("label", {"for": "text"}, "Your words (for an amend, the new instruction)"), h("textarea", {"id": "text",
+        "name": "text", "rows": "4"}, "");
+      - h("label", {"for": "files"}, "Amend only: restrict the files to (comma-separated; empty keeps the delegated
+        files)"), h("input", {"id": "files", "name": "files", "type": "text"});
+      - h("label", {"for": "release_condition"}, "Hold only: released when"), h("select", {"id":
+        "release_condition", "name": "release_condition"}, h("option", {"value": "owner"}, "the owner releases it
+        (an owner hold)"), then per phase key k of t.phases: h("option", {"value": "phase:" + k}, "phase " + k + "
+        passes"));
+      - h("label", {"for": "hold"}, "Release only: the hold"), h("select", {"id": "hold", "name": "hold"}, one
+        h("option", {"value": id, "data-assignment": the hold's assignment}, "<id>: hold on <assignment>" + (", an
+        owner hold" when its release_condition is "owner", ", released when phase N passes" for "phase:N", else ",
+        release condition unknown"))
+        per active hold of the task (the holds of all views, each id once, in view order); none: one
+        h("option", {"value": "", "disabled": "disabled"}, "no active hold"));
+      - h("button", {"id": "preview-btn", "type": "button"}, "Preview"), h("button", {"id": "commit-btn", "type":
+        "button", "disabled": "disabled"}, "Commit");
+    - h("section", {"id": "preview", "data-ready": "no"}, h("p", None, "Preview the decision to see its impact
+      before you commit."));
+    - h("section", {"id": "result", "aria-live": "polite"}).
+    The page is rendered with a LiveContext whose script is "/assets/decide.js" (LiveApp sets it)."""
+    rel = "../" * (depth - 2)
+    ids = [v.aid for v in views]
+    chosen = selected if selected in ids else (ids[0] if ids else None)
+
+    def phases_of(v: AssignmentView) -> str:
+        return "phase %s" % (", ".join(v.phases) if v.phases else "none")
+
+    options = []
+    for v in views:
+        text = "%s: %s" % (v.aid, phases_of(v))
+        if v.label:
+            text += " (%s)" % v.label
+        text += ", revision %s" % v.rev
+        if v.holds:
+            text += ", held by %s" % ", ".join(str(x.get("id")) for x in v.holds)
+        options.append(h("option", {"value": v.aid, "selected": "selected" if v.aid == chosen else None}, text))
+    kinds = []
+    for kind, text in (("amend", "change the instruction"), ("hold", "hold the work"), ("release", "release a hold")):
+        kinds.append(h("label", None, h("input", {"type": "radio", "name": "kind", "value": kind,
+                                                  "checked": "checked" if kind == "amend" else None}), " " + text))
+    conds = [h("option", {"value": "owner"}, "the owner releases it (an owner hold)")]
+    for ph in t.phases:
+        conds.append(h("option", {"value": "phase:" + ph.key}, "phase " + ph.key + " passes"))
+    seen = set()
+    holds = []
+    for v in views:
+        for x in v.holds:
+            if x.get("id") in seen:
+                continue
+            seen.add(x.get("id"))
+            cond = x.get("release_condition")
+            if cond == "owner":
+                tail = ", an owner hold"
+            elif isinstance(cond, str) and cond.startswith("phase:"):
+                tail = ", released when phase %s passes" % cond[len("phase:"):]
+            else:
+                tail = ", release condition unknown"
+            holds.append(h("option", {"value": x.get("id"), "data-assignment": x.get("assignment")},
+                           "%s: hold on %s%s" % (x.get("id"), x.get("assignment"), tail)))
+    if not holds:
+        holds.append(h("option", {"value": "", "disabled": "disabled"}, "no active hold"))
+    title = t.title or t.task_id
+    form = h("form", {"id": "decide", "data-preview": "/tasks/%s/decisions/preview" % t.task_id,
+                      "data-commit": "/tasks/%s/decisions" % t.task_id},
+             h("label", {"for": "assignment"}, "Assignment"),
+             h("select", {"id": "assignment", "name": "assignment"}, *options),
+             h("fieldset", None, h("legend", None, "Decision"), *kinds),
+             h("label", {"for": "text"}, "Your words (for an amend, the new instruction)"),
+             h("textarea", {"id": "text", "name": "text", "rows": "4"}, ""),
+             h("label", {"for": "files"}, "Amend only: restrict the files to (comma-separated; empty keeps the "
+                                          "delegated files)"),
+             h("input", {"id": "files", "name": "files", "type": "text"}),
+             h("label", {"for": "release_condition"}, "Hold only: released when"),
+             h("select", {"id": "release_condition", "name": "release_condition"}, *conds),
+             h("label", {"for": "hold"}, "Release only: the hold"),
+             h("select", {"id": "hold", "name": "hold"}, *holds),
+             h("button", {"id": "preview-btn", "type": "button"}, "Preview"),
+             h("button", {"id": "commit-btn", "type": "button", "disabled": "disabled"}, "Commit"))
+    body = join(
+        h("nav", None, h("a", {"href": rel + "index.html"}, "Task"),
+          h("a", {"href": "../" * depth + "index.html"}, "Open items")),
+        h("h1", None, "Decide on " + title),
+        h("p", {"class": "channel"}, "Approval channel: " + channel_label(ch) + ". The backend checks each decision "
+                                     "again when you commit, and records what this channel cannot take as a refusal."),
+        form,
+        h("section", {"id": "preview", "data-ready": "no"},
+          h("p", None, "Preview the decision to see its impact before you commit.")),
+        h("section", {"id": "result", "aria-live": "polite"}))
+    return page("Decide: " + title, depth, cutoff_banner(proj), body)
+
+
+def preview_section(imp: Impact) -> Raw:
+    """h("section", {"id": "preview", "data-ready": "no" when imp.errors else "yes", "data-expected-seq":
+    str(imp.latest_seq), "data-key": imp.key}, ...) holding, in order:
+    - h("h2", None, "Impact preview");
+    - errors (when any): h("div", {"class": "errors"}, h("p", None, "This request cannot be committed:"),
+      h("ul", None, *[h("li", {"class": "error"}, e) for e in imp.errors]));
+    - refusals (when any): h("div", {"class": "refusals"}, h("p", None, "The backend will refuse this and record the
+      refusal:"), h("ul", None, *[h("li", {"class": "will-refuse", "data-code": code}, text) for code, text in
+      imp.refused]));
+    - the change: h("div", {"class": "change"}, h("h3", None, "The change"), h("p", None, S), h("blockquote",
+      {"class": "words"}, str(proposal "text") or "")) where S is, by proposal["kind"]: amend: "New instruction for
+      <assignment> and the assignments below it" + (": files restricted to <files joined with ', '>" when
+      proposal["scope"] is a dict whose "files" is a non-empty list); hold: "Hold on <assignment> and the assignments
+      below it, released " + ("by the owner only" for "owner", "when phase N passes" for "phase:N", else "under an
+      unknown condition"); release: "Release hold <proposal hold>" + (" (on <imp.hold's affected joined with ',
+      '>)" when imp.hold is a dict); anything else: "Unknown kind <kind>";
+    - who is affected: h("div", {"class": "affected"}, h("h3", None, "Who is affected"), h("ul", None, *[one
+      h("li", {"class": "affected", "data-assignment": aid, "data-revision-now": str(rev), "data-revision-after":
+      str(imp.rev_after.get(aid, rev))}, "<aid>: phase <phases>" + (" (<label>)" when label) + ", instruction
+      revision <rev> → <after>" + (", held by <ids>" when held), RUNS) per affected view])) or, with no affected
+      view, h("p", None, "No assignment."); <phases> is the phases joined with ', ', or "none";
+      RUNS is h("ul", None, *[h("li", {"class": "run", "data-run": run_id}, "<run_id>: <label>" + (", verdict V"
+      when verdict) + (", superseded" when superseded))]) when the view has runs, else None;
+    - independent work: h("div", {"class": "independent"}, h("h3", None, "Independent work that continues"),
+      h("ul", None, *[h("li", {"class": "independent", "data-assignment": aid}, "<aid>: phase <phases>" + ("
+      (<label>)" when label), RUNS)])) or h("p", None, "None.") inside the div when there is none;
+    - evidence to check again: h("div", {"class": "recheck"}, h("h3", None, "Evidence to check again"), either
+      h("ul", None, *[h("li", {"class": "recheck", "data-run": run_id}, "Phase <phase>, run <run_id>: its PASS
+      stops counting once this commits; the phase must pass again")]) or h("p", None, "None: no PASS of the
+      affected work stops counting.")); a run whose phase is None shows phase "unknown", here and below;
+    - gate cost: h("div", {"class": "gate"}, h("h3", None, "Gate cost"), h("p", {"class": "gate", "data-gate":
+      imp.gate}, G)), G for "unchanged": "No approved phase text changes, so no new verifier run or go is needed;
+      the amended instruction binds the affected assignments' next runs."; "new-revision": "This widens the
+      delegated files: that needs a new plan revision, a verifier APPROVE and the owner's go. Here the backend
+      refuses it and records the refusal."; "none" (and any other value): "No gate: a hold stops new runs of the
+      affected assignments until it is released, and a release lets them start again.";
+    - effects past undoing: h("div", {"class": "undo"}, h("h3", None, "Effects past undoing"), h("p", None, "Files
+      already written:"), h("ul", None, *[h("li", {"class": "written", "data-run": run, "data-file": f}, f + " (run
+      " + run + ")")]) or h("p", None, "None recorded."), h("p", {"class": "external", "data-recorded": "no"},
+      "External actions: not recorded; Concord keeps no record of actions outside the checkout."), h("p", None,
+      "Runs already credited:"), h("ul", None, *[h("li", {"class": "credited", "data-run": run_id}, "<run_id>
+      (phase <phase>): PASS")]) or h("p", None, "None."));
+    - ETA change: h("div", {"class": "eta"}, h("h3", None, "ETA change"), h("p", {"class": "eta", "data-estimate":
+      format(imp.estimate, "g") when not None else ""}, ("Recorded estimate: <format(estimate, 'g')> min." when
+      not None else "No estimate is recorded.") + " The preview never runs --estimate."), then when imp.redo:
+      h("ul", None, *[h("li", {"class": "redo", "data-phase": phase, "data-minutes": format(m, "g") when not None
+      else ""}, "Phase <phase> passes again: " + ("<m> min by the plan's Passes block" when not None else "no
+      minutes in the plan's Passes block"))]), else h("p", None, "ETA change: unknown."));
+    - h("p", {"class": "channel"}, "Approval channel: " + channel_label(imp.channel) + ". The backend checks the
+      decision again when you commit.").
+    All text goes through h() (plain text, never markup)."""
+    prop = imp.proposal if isinstance(imp.proposal, dict) else {}
+    kind = prop.get("kind")
+
+    def phases_of(v: AssignmentView) -> str:
+        return "phase %s" % (", ".join(v.phases) if v.phases else "none")
+
+    def runs_of(v: AssignmentView):
+        if not v.runs:
+            return None
+        lines = []
+        for r in v.runs:
+            text = "%s: %s" % (r.run_id, r.label)
+            if r.verdict:
+                text += ", verdict %s" % r.verdict
+            if r.superseded:
+                text += ", superseded"
+            lines.append(h("li", {"class": "run", "data-run": r.run_id}, text))
+        return h("ul", None, *lines)
+
+    def cond_text(cond, owner: str, phase: str, other: str) -> str:
+        if cond == "owner":
+            return owner
+        if isinstance(cond, str) and cond.startswith("phase:"):
+            return phase % cond[len("phase:"):]
+        return other
+
+    parts = [h("h2", None, "Impact preview")]
+    if imp.errors:
+        parts.append(h("div", {"class": "errors"}, h("p", None, "This request cannot be committed:"),
+                       h("ul", None, *[h("li", {"class": "error"}, e) for e in imp.errors])))
+    if imp.refused:
+        parts.append(h("div", {"class": "refusals"},
+                       h("p", None, "The backend will refuse this and record the refusal:"),
+                       h("ul", None, *[h("li", {"class": "will-refuse", "data-code": code}, text)
+                                       for code, text in imp.refused])))
+    # the change
+    if kind == "amend":
+        s = "New instruction for %s and the assignments below it" % prop.get("assignment")
+        scope = prop.get("scope")
+        if isinstance(scope, dict) and isinstance(scope.get("files"), list) and scope["files"]:
+            s += ": files restricted to %s" % ", ".join(str(f) for f in scope["files"])
+    elif kind == "hold":
+        s = "Hold on %s and the assignments below it, released %s" % (
+            prop.get("assignment"),
+            cond_text(prop.get("release_condition"), "by the owner only", "when phase %s passes",
+                      "under an unknown condition"))
+    elif kind == "release":
+        s = "Release hold %s" % prop.get("hold")
+        if isinstance(imp.hold, dict):
+            s += " (on %s)" % ", ".join(str(a) for a in (imp.hold.get("affected") or []))
+    else:
+        s = "Unknown kind %s" % kind
+    words = prop.get("text")
+    parts.append(h("div", {"class": "change"}, h("h3", None, "The change"), h("p", None, s),
+                   h("blockquote", {"class": "words"}, str(words) if words else "")))
+    # who is affected
+    if imp.affected:
+        items = []
+        for v in imp.affected:
+            after = imp.rev_after.get(v.aid, v.rev)
+            text = "%s: %s%s, instruction revision %s \u2192 %s" % (
+                v.aid, phases_of(v), " (%s)" % v.label if v.label else "", v.rev, after)
+            if v.holds:
+                text += ", held by %s" % ", ".join(str(x.get("id")) for x in v.holds)
+            items.append(h("li", {"class": "affected", "data-assignment": v.aid, "data-revision-now": str(v.rev),
+                                  "data-revision-after": str(after)}, text, runs_of(v)))
+        inner = h("ul", None, *items)
+    else:
+        inner = h("p", None, "No assignment.")
+    parts.append(h("div", {"class": "affected"}, h("h3", None, "Who is affected"), inner))
+    # independent work
+    if imp.independent:
+        inner = h("ul", None, *[h("li", {"class": "independent", "data-assignment": v.aid},
+                                  "%s: %s%s" % (v.aid, phases_of(v), " (%s)" % v.label if v.label else ""),
+                                  runs_of(v)) for v in imp.independent])
+    else:
+        inner = h("p", None, "None.")
+    parts.append(h("div", {"class": "independent"}, h("h3", None, "Independent work that continues"), inner))
+    # evidence to check again
+    if imp.recheck:
+        inner = h("ul", None, *[h("li", {"class": "recheck", "data-run": r.run_id},
+                                  "Phase %s, run %s: its PASS stops counting once this commits; the phase must pass "
+                                  "again" % (r.phase if r.phase is not None else "unknown", r.run_id))
+                                for r in imp.recheck])
+    else:
+        inner = h("p", None, "None: no PASS of the affected work stops counting.")
+    parts.append(h("div", {"class": "recheck"}, h("h3", None, "Evidence to check again"), inner))
+    # gate cost
+    gates = {
+        "unchanged": "No approved phase text changes, so no new verifier run or go is needed; the amended "
+                     "instruction binds the affected assignments' next runs.",
+        "new-revision": "This widens the delegated files: that needs a new plan revision, a verifier APPROVE and the "
+                        "owner's go. Here the backend refuses it and records the refusal.",
+        "none": "No gate: a hold stops new runs of the affected assignments until it is released, and a release lets "
+                "them start again.",
+    }
+    parts.append(h("div", {"class": "gate"}, h("h3", None, "Gate cost"),
+                   h("p", {"class": "gate", "data-gate": imp.gate}, gates.get(imp.gate, gates["none"]))))
+    # effects past undoing
+    if imp.written:
+        wrote = h("ul", None, *[h("li", {"class": "written", "data-run": run, "data-file": f},
+                                  "%s (run %s)" % (f, run)) for run, f in imp.written])
+    else:
+        wrote = h("p", None, "None recorded.")
+    if imp.credited:
+        cred = h("ul", None, *[h("li", {"class": "credited", "data-run": r.run_id},
+                                 "%s (phase %s): PASS" % (r.run_id, r.phase if r.phase is not None else "unknown"))
+                               for r in imp.credited])
+    else:
+        cred = h("p", None, "None.")
+    parts.append(h("div", {"class": "undo"}, h("h3", None, "Effects past undoing"),
+                   h("p", None, "Files already written:"), wrote,
+                   h("p", {"class": "external", "data-recorded": "no"},
+                     "External actions: not recorded; Concord keeps no record of actions outside the checkout."),
+                   h("p", None, "Runs already credited:"), cred))
+    # ETA change
+    est = imp.estimate
+    eta_text = ("Recorded estimate: %s min." % format(est, "g") if est is not None else "No estimate is recorded.")
+    eta = [h("h3", None, "ETA change"),
+           h("p", {"class": "eta", "data-estimate": format(est, "g") if est is not None else ""},
+             eta_text + " The preview never runs --estimate.")]
+    if imp.redo:
+        lines = []
+        for phase, m in imp.redo:
+            text = "Phase %s passes again: " % phase
+            text += ("%s min by the plan's Passes block" % format(m, "g") if m is not None
+                     else "no minutes in the plan's Passes block")
+            lines.append(h("li", {"class": "redo", "data-phase": phase,
+                                  "data-minutes": format(m, "g") if m is not None else ""}, text))
+        eta.append(h("ul", None, *lines))
+    else:
+        eta.append(h("p", None, "ETA change: unknown."))
+    parts.append(h("div", {"class": "eta"}, *eta))
+    parts.append(h("p", {"class": "channel"}, "Approval channel: " + channel_label(imp.channel) +
+                   ". The backend checks the decision again when you commit."))
+    return h("section", {"id": "preview", "data-ready": "no" if imp.errors else "yes",
+                         "data-expected-seq": str(imp.latest_seq), "data-key": imp.key}, *parts)
+
+
+def states_section(ref: TicketRef, d: dict) -> Raw:
+    """h("section", {"class": "states"}, h("h2", None, "Instruction states"), h("p", None, "Each state is shown only
+    from its own evidence; a state the worker's adapter cannot report shows as not observable."), ...): rows =
+    backend().instruction_states(ref.root, ref.task_id, d["id"]); for each (aid, entries) of rows in order:
+    h("h3", None, aid), h("ul", None, *[h("li", {"class": "state", "data-assignment": aid, "data-state":
+    e["state"], "data-run": e["run"] (None leaves it out)}, e["state"] + (" (run " + e["run"] + ")" when e["run"]) +
+    ": " + e["evidence"]) for e in entries]); when rows is empty, h("p", None, "This decision was not committed, so
+    it reached no assignment.") instead. A SystemExit from the backend gives h("p", None, "The instruction states
+    could not be read.")."""
+    head = [h("h2", None, "Instruction states"),
+            h("p", None, "Each state is shown only from its own evidence; a state the worker's adapter cannot report "
+                         "shows as not observable.")]
+    try:
+        rows = backend().instruction_states(ref.root, ref.task_id, d["id"])
+    except SystemExit:
+        return h("section", {"class": "states"}, *head, h("p", None, "The instruction states could not be read."))
+    if not rows:
+        return h("section", {"class": "states"}, *head,
+                 h("p", None, "This decision was not committed, so it reached no assignment."))
+    out = []
+    for aid, entries in rows.items():
+        lines = []
+        for e in entries:
+            text = str(e["state"])
+            if e["run"]:
+                text += " (run %s)" % e["run"]
+            text += ": %s" % e["evidence"]
+            lines.append(h("li", {"class": "state", "data-assignment": aid, "data-state": e["state"],
+                                  "data-run": e["run"]}, text))
+        out.append(h("h3", None, aid))
+        out.append(h("ul", None, *lines))
+    return h("section", {"class": "states"}, *head, *out)
+
+
+def json_response(status: int, obj: dict, headers: Optional[Dict[str, str]] = None) -> Response:
+    return Response(status, "application/json; charset=utf-8", json.dumps(obj, sort_keys=True).encode("utf-8"),
+                    dict(headers or {}))
+
+
+def commit_answer(ref: TicketRef, result: dict) -> Response:
+    """The write route's answer to commit_decision's result: its fields plus "message" (one plain sentence the page
+    shows) and "link" (the decision page, or None); committed 201 with Location, duplicate 200, stale 409, refused 422,
+    anything else 400 with status "error"."""
+    status = result.get("status") if result.get("status") in COMMIT_STATUS else "error"
+    d = result.get("decision") if isinstance(result.get("decision"), dict) else {}
+    did = d.get("id") if isinstance(d.get("id"), str) else None
+    link = "/tasks/%s/decisions/%s" % (ref.task_id, did) if did else None
+    if status == "committed":
+        message = "Committed as %s (sequence %s): %s on %s, affecting %s." % (
+            did, d.get("seq"), d.get("kind"), d.get("assignment"), ", ".join(map(str, d.get("affected") or [])))
+    elif status == "duplicate":
+        message = "Already recorded as %s (%s): this retry recorded nothing new." % (
+            did, "sequence %s" % d["seq"] if type(d.get("seq")) is int else "refused, no sequence")
+    elif status == "stale":
+        message = ("Nothing committed: the task's decisions moved on to sequence %s since the preview. Preview again "
+                   "to see them." % result.get("latest_seq"))
+    elif status == "refused":
+        message = "Refused and recorded as %s, with no sequence: %s." % (did, d.get("refused"))
+    else:
+        message = "Not committed: %s." % (result.get("error") or "the backend gave no result")
+    out = dict(result, status=status, message=message, link=link)
+    return json_response(COMMIT_STATUS[status], out, {"Location": link} if status == "committed" and link else None)
+
+
+# The control page's script, served at /assets/decide.js (the CSP allows scripts from the page's own origin only).
+# Plain ES2017 in one IIFE, "use strict", no library. It never uses innerHTML, outerHTML, insertAdjacentHTML,
+# document.write, eval or new Function, never builds markup from strings, and does not contain those words. Steps:
+# - form = #decide (none: return); previewUrl/commitUrl from its data-preview/data-commit; previewBtn = #preview-btn,
+#   commitBtn = #commit-btn, result = #result; previewed = null (the JSON text of the previewed proposal); pending =
+#   null (the JSON text of a commit sent without a final answer).
+# - proposal(): kind = the checked input[name=kind] (default "amend"); {kind, assignment: #assignment's value, text:
+#   #text's value}; amend: files = #files' value split at ",", trimmed, empty ones dropped; when any, scope = {files};
+#   hold: release_condition = #release_condition's value; release: hold = #hold's selected option's value and, when
+#   that option has data-assignment, assignment = it.
+# - post(url, text): fetch(url, {method: "POST", credentials: "same-origin", cache: "no-store", headers:
+#   {"Content-Type": "application/json", "X-Concord-Govern": "1"}, body: text}).
+# - say(message, link): remove every child of result, then append a p whose textContent is message and, when link,
+#   an a (href = link, textContent "Open the decision page").
+# - Preview click: text = JSON.stringify(proposal()); commitBtn.disabled = true; post(previewUrl, text); when the
+#   answer is ok, parse its text with new DOMParser().parseFromString(t, "text/html"), take its #preview, replace the
+#   current #preview with document.importNode(it, true) (replaceWith), set previewed = text and pending = null, and
+#   enable commitBtn only when the new #preview's data-ready is "yes"; an answer that is not ok: say("The preview
+#   failed: HTTP " + status + " " + its text); a network failure: say("No answer from the server; nothing was
+#   previewed.").
+# - input and change events on the form: when previewed is not null and JSON.stringify(proposal()) !== previewed,
+#   commitBtn.disabled = true. The form's submit event: preventDefault.
+# - Commit click: when previewed is null or JSON.stringify(proposal()) !== previewed: commitBtn.disabled = true and
+#   say("The form changed since the preview; preview again."); stop. When pending is null: body =
+#   JSON.parse(previewed), body.expected_seq = Number(#preview's data-expected-seq), body.key = lost.key when lost is
+#   not null and lost.text === previewed, else #preview's data-key, pending = JSON.stringify(body). commitBtn.disabled
+#   = true; post(commitUrl, pending); read the answer's text; when it parses as JSON with a string status: say(its
+#   message (else "Answer: " + status), its link) and lost = null; then previewed = null and pending = null (a final
+#   answer: the next commit needs a new preview); when it does not parse: say("The server refused the request: HTTP "
+#   + status + " " + text), previewed = null, pending = null. A network failure: lost = {text: the previewed text,
+#   key: the key sent}, commitBtn.disabled = false and say("No answer from the server. Commit again, or a new preview
+#   of the same proposal, keeps the same key, so it cannot commit twice.") (pending is kept; a commit that may have
+#   landed keeps its key through a new preview of the same proposal, so the backend answers duplicate instead of
+#   recording it twice).
+DECIDE_JS = """\
+(function () {
+  "use strict";
+  // The page script of the control page (served at /assets/decide.js). Preview posts the proposal and swaps in the
+  // answer's impact preview as nodes; Commit sends the previewed proposal with the preview's sequence and key. Every
+  // text it shows is plain text (textContent).
+  var form = document.getElementById("decide");
+  if (!form) {
+    return;
+  }
+  var previewUrl = form.getAttribute("data-preview");
+  var commitUrl = form.getAttribute("data-commit");
+  var previewBtn = document.getElementById("preview-btn");
+  var commitBtn = document.getElementById("commit-btn");
+  var result = document.getElementById("result");
+  var previewed = null;
+  var pending = null;
+  var lost = null;
+
+  function value(id) {
+    var el = document.getElementById(id);
+    return el ? el.value : "";
+  }
+
+  function proposal() {
+    var checked = form.querySelector("input[name=kind]:checked");
+    var kind = checked ? checked.value : "amend";
+    var p = {kind: kind, assignment: value("assignment"), text: value("text")};
+    if (kind === "amend") {
+      var files = value("files").split(",").map(function (s) {
+        return s.trim();
+      }).filter(function (s) {
+        return s !== "";
+      });
+      if (files.length) {
+        p.scope = {files: files};
+      }
+    } else if (kind === "hold") {
+      p.release_condition = value("release_condition");
+    } else if (kind === "release") {
+      p.hold = value("hold");
+      var sel = document.getElementById("hold");
+      var opt = sel ? sel.options[sel.selectedIndex] : null;
+      if (opt && opt.hasAttribute("data-assignment")) {
+        p.assignment = opt.getAttribute("data-assignment");
+      }
+    }
+    return p;
+  }
+
+  function post(url, text) {
+    return fetch(url, {
+      method: "POST",
+      credentials: "same-origin",
+      cache: "no-store",
+      headers: {"Content-Type": "application/json", "X-Concord-Govern": "1"},
+      body: text
+    });
+  }
+
+  function say(message, link) {
+    while (result.firstChild) {
+      result.removeChild(result.firstChild);
+    }
+    var p = document.createElement("p");
+    p.textContent = message;
+    result.appendChild(p);
+    if (link) {
+      var a = document.createElement("a");
+      a.setAttribute("href", link);
+      a.textContent = "Open the decision page";
+      result.appendChild(a);
+    }
+  }
+
+  previewBtn.addEventListener("click", function () {
+    var text = JSON.stringify(proposal());
+    commitBtn.disabled = true;
+    post(previewUrl, text).then(function (res) {
+      return res.text().then(function (body) {
+        if (!res.ok) {
+          say("The preview failed: HTTP " + res.status + " " + body);
+          return;
+        }
+        var doc = new DOMParser().parseFromString(body, "text/html");
+        var fresh = doc.getElementById("preview");
+        var current = document.getElementById("preview");
+        if (!fresh || !current) {
+          say("The preview failed: the answer holds no preview.");
+          return;
+        }
+        current.replaceWith(document.importNode(fresh, true));
+        previewed = text;
+        pending = null;
+        commitBtn.disabled = document.getElementById("preview").getAttribute("data-ready") !== "yes";
+      });
+    }).catch(function () {
+      say("No answer from the server; nothing was previewed.");
+    });
+  });
+
+  function changed() {
+    if (previewed !== null && JSON.stringify(proposal()) !== previewed) {
+      commitBtn.disabled = true;
+    }
+  }
+
+  form.addEventListener("input", changed);
+  form.addEventListener("change", changed);
+  form.addEventListener("submit", function (event) {
+    event.preventDefault();
+  });
+
+  commitBtn.addEventListener("click", function () {
+    if (previewed === null || JSON.stringify(proposal()) !== previewed) {
+      commitBtn.disabled = true;
+      say("The form changed since the preview; preview again.");
+      return;
+    }
+    if (pending === null) {
+      var body = JSON.parse(previewed);
+      var shown = document.getElementById("preview");
+      body.expected_seq = Number(shown.getAttribute("data-expected-seq"));
+      // After a commit that got no answer, the same proposal keeps that commit's key even through a new preview:
+      // if the lost commit landed, the backend answers duplicate instead of recording the decision twice.
+      body.key = lost !== null && lost.text === previewed ? lost.key : shown.getAttribute("data-key");
+      pending = JSON.stringify(body);
+    }
+    var sent = {text: previewed, key: JSON.parse(pending).key};
+    commitBtn.disabled = true;
+    post(commitUrl, pending).then(function (res) {
+      return res.text().then(function (text) {
+        var answer = null;
+        try {
+          answer = JSON.parse(text);
+        } catch (err) {
+          answer = null;
+        }
+        if (answer && typeof answer === "object" && typeof answer.status === "string") {
+          say(typeof answer.message === "string" ? answer.message : "Answer: " + answer.status,
+              typeof answer.link === "string" ? answer.link : null);
+          lost = null;
+        } else {
+          say("The server refused the request: HTTP " + res.status + " " + text);
+        }
+        previewed = null;
+        pending = null;
+      });
+    }).catch(function () {
+      lost = sent;
+      commitBtn.disabled = false;
+      say("No answer from the server. Commit again, or a new preview of the same proposal, keeps the same key, so " +
+          "it cannot commit twice.");
+    });
+  });
+})();
+"""
+
+# The control page's styles, appended to GOVERN_CSS + LIVE_CSS at /assets/govern.css: form#decide label { display:
+# block; margin: .8rem 0 .25rem; font-weight: 600; } form#decide fieldset { border: 1px solid var(--line); padding:
+# .5rem 1rem; margin: .8rem 0; } form#decide fieldset label { display: inline; font-weight: 400; margin-right: 1rem; }
+# form#decide textarea, form#decide input[type=text], form#decide select { width: 100%; max-width: 40rem; font: inherit;
+# } form#decide button { margin: 1rem .5rem 0 0; font: inherit; padding: .35rem 1rem; } section#preview, section#result
+# { margin: 1.25rem 0; } li.will-refuse, li.error { color: var(--red); } p.channel { color: var(--muted); }
+# blockquote.words { border-left: 3px solid var(--line); margin: .5rem 0; padding: .25rem .75rem; white-space:
+# pre-wrap; } span.hold { color: var(--amber); } li.run[data-superseded="yes"] { color: var(--muted); }
+DECIDE_CSS = """\
+form#decide label { display: block; margin: .8rem 0 .25rem; font-weight: 600; }
+form#decide fieldset { border: 1px solid var(--line); padding: .5rem 1rem; margin: .8rem 0; }
+form#decide fieldset label { display: inline; font-weight: 400; margin-right: 1rem; }
+form#decide textarea, form#decide input[type=text], form#decide select { width: 100%; max-width: 40rem; font: inherit; }
+form#decide button { margin: 1rem .5rem 0 0; font: inherit; padding: .35rem 1rem; }
+section#preview, section#result { margin: 1.25rem 0; }
+li.will-refuse, li.error { color: var(--red); }
+p.channel { color: var(--muted); }
+blockquote.words { border-left: 3px solid var(--line); margin: .5rem 0; padding: .25rem .75rem; white-space: pre-wrap; }
+span.hold { color: var(--amber); }
+li.run[data-superseded="yes"] { color: var(--muted); }
+"""
+
+
+WRITE_ROUTE = re.compile(r"/tasks/([0-9a-f]{16}|unmatched)/decisions(/preview)?")
 
 
 # ---------- command line ----------
