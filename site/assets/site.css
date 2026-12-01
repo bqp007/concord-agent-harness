@@ -806,6 +806,17 @@ h1, h2, h3, h4 { color: var(--ink); margin: 0; }
 .figure figcaption strong { color: var(--ink); }
 .figure figcaption em { font-style: italic; }
 
+/* ---------- The governance view's screenshot: one image per theme ---------- */
+
+.shot img { display: block; width: 100%; height: auto; }
+.shot .shot-dark { display: none; }
+:root[data-theme="dark"] .shot .shot-light { display: none; }
+:root[data-theme="dark"] .shot .shot-dark { display: block; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .shot .shot-light { display: none; }
+  :root:not([data-theme="light"]) .shot .shot-dark { display: block; }
+}
+
 /* ---------- How it works ---------- */
 
 .steps { counter-reset: none; }
