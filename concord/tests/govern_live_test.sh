@@ -905,7 +905,7 @@ RT=ok
 for p in /index.html /assets/govern.css; do
   c=$(req GET "$p" "cookie=$CK"); [ "$c" = 200 ] || { RT="$p: $c"; break; }
 done
-for p in "/tasks/$TL|/tasks/$TL/index.html" "/tasks/$TL/|/tasks/$TL/index.html" "/tasks/$TL/sessions/unknown|$(spg $TL)"; do
+for p in "/tasks/$TL|/tasks/$TL/flow.html" "/tasks/$TL/|/tasks/$TL/flow.html" "/tasks/$TL/sessions/unknown|$(spg $TL)"; do
   c=$(req GET "${p%%|*}" "cookie=$CK"); [ "$c" = 302 ] && [ "$(hdr location)" = "${p#*|}" ] || { RT="${p%%|*}: $c $(hdr location)"; break; }
 done
 [ "$RT" = ok ] && ok "a paired request succeeds on /index.html and the stylesheet, and /tasks/T redirects to its page" || bad "routes: $RT"
