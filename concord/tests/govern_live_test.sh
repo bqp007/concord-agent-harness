@@ -840,7 +840,7 @@ Executor: deepseek-flash
 Risk: low
 Files: a.txt
 Acceptance:
-- `sleep 3 && test -s a.txt`
+- `k=0; while [ ! -e "$T/d1.go" ] && [ $k -lt 300 ]; do sleep 0.1; k=$((k+1)); done; test -s a.txt`
 
 ## Phase 2 - long
 Executor: deepseek-flash
@@ -891,8 +891,12 @@ waitst "$R1" "$TW1" executor-running 8 && A=ok || A="w1 $LAST"
   || { bad "two runs: $A ($R1 / $R2)"; tail -3 "$T/d1.txt" "$T/d2.txt"; }
 V0=$(version); TC2=$(gq "/tasks/$TW2/index.html" tfact task_cost)
 WP=$(cat "$T/w.w1.pid" 2> /dev/null); k=0; while kill -0 "$WP" 2> /dev/null && [ $k -lt 200 ]; do sleep 0.1; k=$((k+1)); done
+# Phase 1's acceptance waits (30 s at most) for $T/d1.go, made once a read has shown dispatcher active: the run cannot
+# close before the test sees its grading, however slowly the reads run under load.
 sleep 0.9; SEEN=""; k=0
-while [ $k -lt 120 ]; do s=$(st "$R1" "$TW1"); SEEN="$SEEN $s"; case "$s" in closed*) break;; esac; sleep 0.1; k=$((k+1)); done
+while [ $k -lt 120 ]; do s=$(st "$R1" "$TW1"); SEEN="$SEEN $s"
+  case "$s" in closed*) break;; dispatcher-active) : > "$T/d1.go";; esac; sleep 0.1; k=$((k+1)); done
+: > "$T/d1.go"
 OTHER=$(st "$R2" "$TW2")
 has "$SEEN" dispatcher-active && ! has "$SEEN" executor-running \
   && ok "the dispatcher grading after its executor exited shows dispatcher active, never executor running" || bad "grading: $SEEN"
