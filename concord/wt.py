@@ -49,9 +49,15 @@ join  applies the fork's changes (binary diff of its working tree, untracked inc
       holds the run lock of the fork and of DIR from its first check to the fork's removal, so no run starts in
       either; a fork with an open run (begun and neither ended nor aborted, or a live holder of its run lock), or a
       DIR with a live holder of its run lock, is refused even with --ungraded or --force. A fork with no Concord run
-      is ungraded: join refuses it, saying no run graded it, and --ungraded joins it.
+      is ungraded: join refuses it, saying no run graded it, and --ungraded joins it. On a governed ticket a fork
+      that may hold a superseded run's output (no run of that assignment at the current revision has passed since),
+      whose joined run is superseded, or whose assignment is held, is refused even with --ungraded or --force (exit
+      12, naming the decisions); the check runs again under Concord's decision lock, held until the change is
+      applied. When join applies the fork's working tree itself (--ungraded, or no graded change), that check is
+      `concord.py --govern-check`; if it cannot run, nothing is applied (exit 2).
 """
 import argparse
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -63,6 +69,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -72,6 +79,7 @@ MARK = ".wt-links"          # inside the worktree's git dir: the links this tool
 COPIES = ".wt-copies"       # inside the worktree's git dir: `<sha256>:<mode> <path>` for each file this tool copied in (older: `<sha256> <path>`)
 FORK = ".wt-fork"           # inside a fork's git dir: `snapshot <sha>`, `origin <path>`, `branch <name>`, `head <sha>`
 PLAN_GLOB = "PLAN_*.md"     # untracked plan files at the worktree top level; archived on `done`
+GOVERN_REFUSED = 12         # concord.py's governance refusal: stale governed work joins nothing
 
 
 def die(msg, code=2):
@@ -716,6 +724,40 @@ def graded_check(fork, dest, ungraded=False):
     return res.returncode, text, applied
 
 
+@contextlib.contextmanager
+def decision_lock(checkout):
+    """Concord's decision lock (<git-common-dir>/concord/drift.lock), the lock its decisions commit under and its apply
+    fence holds while a graded change is applied. Taken after the run lock mutexes."""
+    common = Path(git(checkout, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    (common / "concord").mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(str(common / "concord" / "drift.lock"), os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def test_pause(point):
+    """Test hook, as concord.py's: CONCORD_TEST_PAUSE=<point>[,<point>]:<dir> writes <dir>/<point>.ready and waits up
+    to 60 s for <dir>/<point>.go."""
+    points, _, folder = (os.environ.get("CONCORD_TEST_PAUSE") or "").partition(":")
+    if not folder or point not in points.split(","):
+        return
+    (Path(folder) / f"{point}.ready").write_text(f"{os.getpid()}\n")
+    deadline = time.time() + 60
+    while not (Path(folder) / f"{point}.go").exists() and time.time() < deadline:
+        time.sleep(0.05)
+
+
+def govern_check(fork):
+    """(exit code, text) of `concord.py --govern-check` for the fork: 12 when its governed work is stale (a superseded
+    run, or a held assignment). It takes no lock, so it runs while this process holds the decision lock."""
+    res = subprocess.run([sys.executable, str(HERE / "concord.py"), "--govern-check", "--repo", str(fork)],
+                         capture_output=True, text=True)
+    return res.returncode, (res.stdout or res.stderr).strip() or f"the governance check exited {res.returncode}"
+
+
 def join_blockers(fork, origin, record):
     """What `join` would lose or get wrong: a path whose staged content differs from its working file; a path deleted
     in the fork, staged or committed, whose working file exists again; an ignored file staged in the fork (git add -f),
@@ -803,20 +845,27 @@ def cmd_join(args):
             die(f"the fork {fork.name} holds work join cannot carry; fork kept (--force joins anyway and drops it):\n  "
                 + "\n  ".join(blockers[:15]))
         code, graded, applied = graded_check(fork, dirpath, args.ungraded)
-        if code == 4:
-            die(f"{graded}; nothing was applied, fork kept")
+        if code in (4, GOVERN_REFUSED):
+            die(f"{graded}; nothing was applied, fork kept", code=GOVERN_REFUSED if code == GOVERN_REFUSED else 2)
         if code and applied is not None:
             die(f"{graded}; fork kept\napplied: {applied}")
         if code and not args.ungraded:
             die(f"{graded}; nothing was applied, fork kept (join --ungraded joins it anyway)")
         if applied is None:          # no graded change (no run, or --ungraded): the fork's working tree
-            patch, names = fork_patch(fork, record.get("snapshot") or "HEAD")
-            if patch.strip():
-                res = subprocess.run(["git", "-C", str(dirpath), "apply", "--binary", "-"], input=patch,
-                                     capture_output=True)
-                if res.returncode != 0:
-                    die(f"{dirpath}: the fork's patch does not apply; fork kept at {fork}; files: "
-                        f"{', '.join(names) or 'none'}\n  {res.stderr.decode(errors='replace').strip()}")
+            # Concord's apply fence: the fork's governed work is checked again under the decision lock, held until
+            # the patch is applied, so a decision that commits after the check above makes the join lose
+            test_pause("join-ungraded")
+            with decision_lock(dirpath):
+                gcode, gtext = govern_check(fork)
+                if gcode:
+                    die(f"{gtext}; nothing was applied, fork kept", code=GOVERN_REFUSED if gcode == GOVERN_REFUSED else 2)
+                patch, names = fork_patch(fork, record.get("snapshot") or "HEAD")
+                if patch.strip():
+                    res = subprocess.run(["git", "-C", str(dirpath), "apply", "--binary", "-"], input=patch,
+                                         capture_output=True)
+                    if res.returncode != 0:
+                        die(f"{dirpath}: the fork's patch does not apply; fork kept at {fork}; files: "
+                            f"{', '.join(names) or 'none'}\n  {res.stderr.decode(errors='replace').strip()}")
             applied = ", ".join(names) or "nothing"
         for rel in marked_links(fork)[0]:
             (fork / rel).unlink()
