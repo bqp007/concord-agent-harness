@@ -854,6 +854,10 @@ DSC=$(hq "$DPG" script @src | tr '\n' ' ')
   || bad "W8 decision page $DPS (replacement $RW): a2 '$SA2' a4 '$SA4' channel '$DCH' text '$DTX' scripts '$DSC'"
 
 FAKE_FILE=c2.txt FAKE_TAG=w10 FAKE_BLOCKED='Which colour wins?' $DP 3 --plan PLAN_G.md --via qwen --model fake/m --no-baseline --repo "$W" > "$T/out.txt" 2>&1; RQ=$(rid)
+# The server reads the records every 0.2 s and stamps "observed" before each read: wait for a read that began after
+# the dispatch returned, so the page shows the blocked run's close (at most 10 s)
+TA=$("$PY" -c 'import time; print(time.time())'); k=0
+until { [ "$(wr GET /state)" = 200 ] && [ "$(js "$T/r.body" "m['observed'] >= $TA")" = True ]; } || [ $k -ge 100 ]; do sleep 0.1; k=$((k+1)); done
 FS=$(wr GET "/tasks/$TK/flow.html"); FP="$T/flow.html"; cp "$T/r.body" "$FP"
 FSC=$(hq "$FP" script @src | tr '\n' ' '); LB=$(hq "$FP" span class=live-badge count); SUP=$(hq "$FP" a "data-node=run-$R2" @data-state)
 DEC=$(hq "$FP" a data-kind=decision @data-decision | tr '\n' ' '); ASK=$(hq "$FP" a "data-node=ask-$RQ" @data-state,@data-ask)
