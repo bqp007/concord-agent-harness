@@ -6,10 +6,10 @@
 # and parallel run folders (G); meta.json before report.md (H); verdict history and the grade it judged (I); --grade
 # runs the static checks (J); --restore backs up links as links and reports a partial restore (K); skipped or forced
 # red runs and expected-result counts (L); --check exits non-zero for a missing required tool (M); private run
-# folders (N). Zero model tokens, offline, fake HOME, fake qwen executor.
-# Run: bash ~/.claude/concord/tests/run_lifecycle_test.sh [A-N]...   (no letter = every letter; exit 0 = every selected check passed).
+# folders (N); run_git's cache of git layout queries (O). Zero model tokens, offline, fake HOME, fake qwen executor.
+# Run: bash ~/.claude/concord/tests/run_lifecycle_test.sh [A-O]...   (no letter = every letter; exit 0 = every selected check passed).
 set -u
-SEL="${*:-ABCDEFGHIJKLMN}"
+SEL="${*:-ABCDEFGHIJKLMNO}"
 SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
 T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/run-lifecycle-test.XXXXXX")" && pwd -P)"; export T
 cleanup(){ for f in "$T"/*.pid; do [ -f "$f" ] && kill -9 "$(cat "$f")" 2> /dev/null; done; chmod -R u+rwx "$T" 2> /dev/null; rm -rf "$T"; }
@@ -317,6 +317,73 @@ newrepo n1 "$(phase 1 'Acceptance:\n- `grep -q r a.py`')"
 run 1 --dry-run; N1=$(sed -n 's/^DRY RUN \([^ ]*\)$/\1/p' "$T/out.txt" | head -1)
 MODES=$(python3 -I -c 'import os,sys; print(" ".join(oct(os.stat(p).st_mode & 0o777) for p in sys.argv[1:]))' "$RUNS" "$RUNS/$N1")
 [ -n "$N1" ] && [ "$MODES" = "0o700 0o700" ] && ok "N the runs root and a run folder are created owner-only (0700)" || bad "N run folder modes: $MODES (run '$N1')"
+fi
+
+if sel O; then echo "== O. run_git answers a repeated layout query from its cache and forgets it when the layout may have changed"
+# One Python start drives run_git through the module on a worktree that comes and goes. Loaded as a module (as govern.py's
+# long-lived owner page loads it), concord.py keeps no layout answer. With the cache on, as main() turns it on for one
+# command: a failed answer is never kept, a repeated answer starts no git, and a git command that is not a read, a plan
+# command (run_check), an executor (run_process) and a test pause each empty the cache, so a removed worktree is never
+# reported as present.
+mkdir -p "$T/o"
+P=$(python3 -I - "$T/concord/concord.py" "$T/o" 2>&1 <<'EOF'
+import contextlib, importlib.util, io, os, subprocess, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("d", sys.argv[1]); d = importlib.util.module_from_spec(spec); spec.loader.exec_module(d)
+root, p = sys.argv[2], []
+repo, wt = os.path.join(root, "r"), os.path.join(root, "w")
+git = lambda *a: subprocess.run(["git", *a], capture_output=True, text=True, check=True)
+git("init", "-q", repo)
+git("-C", repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "c")
+ask = lambda: d.run_git(["rev-parse", "--path-format=absolute", "--git-dir"], wt)
+add = lambda: d.run_git(["worktree", "add", "-q", "--detach", wt], repo)
+try:
+    git("-C", repo, "worktree", "add", "-q", "--detach", wt)      # made and removed outside concord.py
+    seen = ask().returncode
+    git("-C", repo, "worktree", "remove", "--force", wt)
+    if seen != 0 or ask().returncode == 0:
+        p.append("concord.py loaded as a module kept a layout answer")
+    sys.argv = ["concord.py", "--help"]                            # a command turns the cache on before it parses
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.suppress(SystemExit):
+        d.main()
+    if d.GIT_LAYOUT != {}:
+        p.append(f"a concord.py command does not start with an empty layout cache: {type(d.GIT_LAYOUT).__name__} "
+                 f"of {len(d.GIT_LAYOUT or ())}")
+    if ask().returncode == 0:
+        p.append("a layout query in a missing folder succeeded")
+    git("-C", repo, "worktree", "add", "-q", "--detach", wt)      # made outside concord.py: nothing empties the cache
+    a, b = ask(), ask()
+    if a.returncode != 0 or not a.stdout.strip().endswith("/worktrees/w"):
+        p.append(f"the failed answer was kept: {a.returncode} {a.stdout!r}")
+    if b is not a:
+        p.append("a repeated layout query started git again")
+    d.run_git(["worktree", "remove", "--force", wt], repo)
+    if ask().returncode == 0:
+        p.append("answer kept after a git command that is not a read")
+    add(); ask()
+    rc, out = d.run_check(f"git -C '{repo}' worktree remove --force '{wt}'", repo, 60)
+    if rc != 0 or ask().returncode == 0:
+        p.append(f"answer kept after a plan command (rc {rc}: {out.strip()[:80]})")
+    add(); ask()
+    rc, _ = d.run_process(["git", "-C", repo, "worktree", "remove", "--force", wt], dict(os.environ), repo,
+                          os.path.join(root, "executor.log"), 60)
+    if rc != 0 or ask().returncode == 0:
+        p.append(f"answer kept after an executor (rc {rc})")
+    add(); ask()
+    git("-C", repo, "worktree", "remove", "--force", wt)
+    os.makedirs(os.path.join(root, "pause"))
+    open(os.path.join(root, "pause", "x.go"), "w").close()
+    os.environ["CONCORD_TEST_PAUSE"] = "x:" + os.path.join(root, "pause")
+    d.test_pause("x")
+    if ask().returncode == 0:
+        p.append("answer kept after a test pause")
+except (AttributeError, subprocess.CalledProcessError) as exc:
+    p.append(f"{exc.__class__.__name__}: {exc}")
+print("; ".join(p))
+EOF
+)
+[ -z "$P" ] && ok "O a module user keeps no layout answer; in a command a repeated query starts git once and a write, a plan command, an executor or a test pause forgets it" \
+  || bad "O git layout cache: $P"
 fi
 
 echo
