@@ -1529,7 +1529,7 @@ def _inbox_page(proj: Projection, decisions: Optional[List[dict]] = None) -> str
         running = sum(1 for n in fl.nodes if n.kind == "attempt" and n.state == "running")
         tone = ("needs" if fl.needs else "running" if running else "fail" if any(r[1] == "fail" for r in fl.rail)
                 else "pass" if fl.phases and fl.done == fl.phases else "")
-        about = " · ".join(x for x in (os.path.basename(t.plan) if t.plan else "", _fact_value(t.facts, "task_cost")) if x)
+        about = " · ".join(x for x in (os.path.basename(t.plan) if t.plan else "", _usage(t.facts, ("task_cost",))) if x)
         tasks.append(h("li", {"class": "task", "data-task": t.task_id, "data-key": t.key, "data-state": t.state,
                              "data-needs": fl.needs, "data-tone": tone or None},
                        h("a", {"href": "tasks/%s/flow.html" % t.task_id, "class": "tkname"},
@@ -1702,7 +1702,6 @@ STATE_LABEL = {"pass": "passed", "fail": "failed", "running": "running", "open":
                "outside": "outside the records"}
 LOOP_WORDS = {"ok": "yes", "fail": "failed", "run": "running", "wait": "waiting for the verdict", "none": "not yet",
               "unknown": "unknown (the grading line lies past the report excerpt)"}
-EDGE_KINDS = ("flow", "future", "retry", "ask", "answer", "decision")
 FAIL_SLUGS = ("not-launched", "close-incomplete", "ended-not-recorded", "holder-gone")
 ASK_PREFIX, ASK_SUFFIX = "EXECUTOR BLOCKED: ", " (answer it in the phase's Decisions"
 COL_CARD, COL_PILL, COL_X0, HEAD_H = 172, 108, 106, 40     # map: column widths, the first column's left edge, heads
@@ -1748,7 +1747,7 @@ class Flow:
     columns: List[Tuple[str, str, str]]     # (kind, label, sub): plan, fork, attempt, join, other, pr, close; a stage's
                                             # attempt columns after its first have the label ""
     nodes: List[FlowNode]
-    edges: List[List[str]]                  # [src, dst, kind, label], kind one of EDGE_KINDS
+    edges: List[List[str]]                  # [src, dst, kind, label]; kind: flow, future, retry, ask, answer or decision
     chips: List[Tuple[str, str]]            # (data-chip, text): progress, running, needs, decisions
     needs: int                              # open asks
     done: int                               # phases done
@@ -1762,6 +1761,23 @@ def _fact_value(facts: List[Fact], name: str) -> str:
     """The value of the fact `name`; "" when it is missing or unknown."""
     f = next((f for f in facts if f.name == name), None)
     return "" if f is None or f.value.startswith("unknown") else f.value
+
+
+def _usage(facts: List[Fact], names: Tuple[str, ...]) -> str:
+    """A task's usage in a few words, from its usage facts (the live view adds them): the known values, tokens with
+    thousands separators, then in parentheses what the sum leaves out ("1 run not yet recorded"); "" when no value is
+    known. A value not yet recorded or unknown is left out."""
+    parts: List[str] = []
+    caveats: List[str] = []
+    for name in names:
+        f = next((f for f in facts if f.name == name), None)
+        if f is None or f.value.startswith("unknown") or f.value == "not yet recorded":
+            continue
+        parts.append(f.value if name != "task_tokens" else
+                     ("{:,}".format(int(f.value)) if f.value.isdigit() else f.value) + " tokens")
+        if f.when and f.when not in caveats:
+            caveats.append(f.when)
+    return " · ".join(parts) + (" (%s)" % "; ".join(caveats) if parts and caveats else "")
 
 
 def _phase_name(ph: PhaseView) -> str:
@@ -1936,7 +1952,7 @@ def flow_model(proj: Projection, t: TaskView, decisions: Optional[List[dict]] = 
     plan_state = "done" if t.mandate_source else "unknown"
     add(FlowNode("plan", "plan", "concord", 0, 0, "Plan", plan_state,
                  "The plan text is on record." if t.mandate_source else "No plan text is on record at the cutoff.",
-                 facts=list(t.facts), sub=os.path.basename(t.mandate_source) or "no plan text on record",
+                 facts=list(t.facts), sub=os.path.basename(t.plan or t.mandate_source) or "no plan text on record",
                  chip="GOVERNED" if views is not None else "ON RECORD" if t.mandate_source else "",
                  meta=_count(len(by_key), "phase")))
     rev = next((f for f in t.facts if f.name == "revision"), None)
@@ -2122,7 +2138,8 @@ def flow_model(proj: Projection, t: TaskView, decisions: Optional[List[dict]] = 
                           "refused" if all(x == "refused" for x in labels) else "decision",
                           " ".join("%s (%s): %s" % (d["id"], x, first_line(str(d.get("text") or ""))) for d, x in zip(ds, labels)),
                           phase=k, decisions=ds, sub=first_line(str(ds[-1].get("text") or "")),
-                          chip=", ".join(labels).upper(),
+                          chip=(labels[0].upper() if len(labels) == 1 else
+                                "%d %s" % (len(labels), "REFUSED" if all(x == "refused" for x in labels) else "DECISIONS")),
                           facts=[Fact("decision", "Decision", "%s (%s): %s" % (d["id"], x, d.get("text") or ""), src,
                                       "id " + d["id"]) for d, x in zip(ds, labels)]))
         card = next((n for n in nodes if n.lane == "executors" and n.col == c and n.row == pos[k]), None)
@@ -2352,7 +2369,7 @@ def flow_svg(flow: Flow, lens: Optional[str] = None, causes: Tuple[str, ...] = (
             body += [h("g", {"class": "ico", "transform": "translate(%s %s) scale(.85)" % (x0 + 10, _px(y0 + 7.2))}, *icon),
                      h("text", {"class": "t", "x": x0 + 29, "y": y0 + 18}, _short(n.title, 10))]
         else:
-            chip = n.chip or CHIP[n.state]
+            chip = _short(n.chip or CHIP[n.state], 18)      # 18 characters end clear of the loop dots
             cw = 12 + 4.95 * len(chip)
             cx0, cy0 = x0 + bw - 8 - cw, y0 + bh - 20
             body += [h("rect", {"class": "ibox", "x": x0 + 7, "y": y0 + 6, "width": 18, "height": 18, "rx": 5}),
@@ -2520,10 +2537,9 @@ def flow_page(proj: Projection, t: TaskView, lens: Optional[str] = None, decisio
     causes = tuple(flow_causes(flow, lens)) if lens else ()
     by = {n.nid: n for n in flow.nodes}
     chips = ([("gov", "Governance on")] if ctx is not None and ctx.ticket is not None else []) + flow.chips
-    cost, tokens = _fact_value(t.facts, "task_cost"), _fact_value(t.facts, "task_tokens")
-    if cost or tokens:
-        chips.append(("cost", " · ".join(s for s in (cost, ("{:,} tokens".format(int(tokens)) if tokens.isdigit()
-                                                            else tokens + " tokens") if tokens else "") if s)))
+    usage = _usage(t.facts, ("task_cost", "task_tokens"))
+    if usage:
+        chips.append(("cost", usage))
     ask = next((n for n in flow.nodes if n.kind == "ask" and n.state == "needs"), None)
     needs = (h("a", {"class": "needs", "href": "#d-" + ask.nid}, h("span", {"class": "nd"}),
                "Phase %s asks you: “%s”" % (ask.phase, ask.ask),
