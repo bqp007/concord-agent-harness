@@ -1,5 +1,5 @@
 #!/bin/bash
-# concord.py regression (36 checks, ~15 s, no network, fake qwen executor): report lines for in-scope, out-of-scope,
+# concord.py regression (40 checks, about 50 s on a loaded Mac, no network, fake qwen executor): report lines for in-scope, out-of-scope,
 # deleted, staged, plan-modified and git-internal changes; red-run refusal (exit 6); --restore; billing guard (exit 5);
 # the run watchdog (memory cap, free-disk floor; the memory check needs ps, which Claude Code's own sandbox denies);
 # OpenCode permission set (Code Mode, subagents, web search denied; version and project config pinned);
@@ -225,15 +225,17 @@ cp -p "$T/concord/executors.conf" "$T/conf.bak"
 cat > "$T/hog.py" <<'EOF'
 import subprocess, sys, time
 if sys.argv[1:] == ["child"]:
+    open(__file__ + ".pid", "w").write(str(__import__("os").getpid()))
     held = b"x" * (300 << 20)
-    time.sleep(10)
+    time.sleep(120)                  # outlives every bound: only the watchdog ends it
 else:
     subprocess.run([sys.executable, __file__, "child"], start_new_session=True)
 EOF
 if ps -A -o pid= > /dev/null 2>&1; then
   newrepo; printf 'mem_cap_mib = 100\n' >> "$T/concord/executors.conf"; s=$SECONDS
-  run "python3 $T/hog.py"; e=$((SECONDS - s)); sleep 1
-  has "status: RESOURCE" && has "RESOURCE LIMIT: memory" && [ $e -lt 8 ] && ! pgrep -f "$T/hog.py child" > /dev/null \
+  run "python3 $T/hog.py"; e=$((SECONDS - s)); HOG=$(cat "$T/hog.py.pid" 2>/dev/null)
+  for _ in $(seq 1 100); do [ -n "$HOG" ] && kill -0 "$HOG" 2> /dev/null || break; sleep 0.1; done
+  has "status: RESOURCE" && has "RESOURCE LIMIT: memory" && [ -n "$HOG" ] && ! kill -0 "$HOG" 2> /dev/null \
     && ok "W.1 memory above the cap stops the run and its detached child (${e}s)" \
     || { bad "W.1 memory watchdog (${e}s)"; head -5 "$T/out.txt"; }
   cp -p "$T/conf.bak" "$T/concord/executors.conf"
@@ -254,9 +256,9 @@ def disk_usage(path):                  # 100 GiB free for the start check and th
     return collections.namedtuple("Usage", "total used free")(1 << 40, 0, (100 if len(calls) < 3 else 1) << 30)
 shutil.disk_usage = disk_usage
 log = pathlib.Path(sys.argv[2]) / "w3.log"
-t = time.time(); rc, _ = d.run_process(["sleep", "8"], dict(os.environ), sys.argv[2], log, 60)
-assert rc == d.RESOURCE_RC and time.time() - t < 5 and "RESOURCE LIMIT: free disk 1.0 GiB" in log.read_text(), \
-    (rc, time.time() - t, log.read_text())
+rc, _ = d.run_process(["sleep", "120"], dict(os.environ), sys.argv[2], log, 180)    # ends on its own after every bound
+assert rc == d.RESOURCE_RC and len(calls) >= 3 and "RESOURCE LIMIT: free disk 1.0 GiB" in log.read_text(), \
+    (rc, len(calls), log.read_text())
 EOF
 
 echo "== --estimate: lanes, critical path, ETA relation, lint (no pinned minutes)"

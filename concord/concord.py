@@ -283,7 +283,7 @@ FUNC_CONTEXT_ATTRS = (
 )
 PR_TIMEOUT = 120          # seconds for every gh / git subprocess on the --review-pr / --pr-status path
 PR_HEAD_TRIES = 2         # times gh's head and the fetched pull ref are compared before a status or a review gives up
-PR_HEAD_WAIT_S = 2        # seconds between those tries
+PR_HEAD_WAIT_S = max(0.0, float(os.environ.get("CONCORD_PR_HEAD_WAIT_S") or 2))  # seconds between those tries
 HEAD_UNSETTLED = 75       # exit code: gh's head and the pull ref still differ or one is missing (EX_TEMPFAIL: run again in a moment)
 PR_TEXT_CAP = 4_000       # chars kept of a PR title and of a PR body in the review prompt
 TEST_PATH = re.compile(r"(^|/)(tests?|spec)/|(^|/)test_|_test\.|\.test\.", re.I)
@@ -3868,9 +3868,11 @@ def govern_moved(root, gov):
 
 def test_pause(point):
     """Test hook: CONCORD_TEST_PAUSE=<point>[,<point>]:<dir> writes <dir>/<point>.ready and waits up to 60 s for
-    <dir>/<point>.go, between a fence's first check and its locked final check (points: run, verdict, join; wt.py
-    pauses at join-ungraded), and in commit_decision under the decision lock, after its checks and before its append
-    (point: commit)."""
+    <dir>/<point>.go: between a fence's first check and its locked final check (points: run, join; wt.py pauses at
+    join-ungraded); in --verdict after meta.json is read and before its locks are taken, past a governed PASS's first
+    check (point: verdict); in a review's record under the ledger lock, after the ledger is read and extended and
+    before it is written (point: record); and in commit_decision under the decision lock, after its checks and before
+    its append (point: commit)."""
     points, _, folder = (os.environ.get("CONCORD_TEST_PAUSE") or "").partition(":")
     if not folder or point not in points.split(","):
         return
@@ -5911,6 +5913,7 @@ def _process_review(raw_text, meta, root, repo, reviewer, run_id, diff_text, app
     review = {"findings": findings, "clauses": parsed["clauses"], "tests": parsed["tests"]}
     limit = "at low (BLOCKER and HIGH only)" if approve_only and verdict == "CLEAN" else ""
     report = render_review(review, findings, verdict, limit=limit)
+    test_pause("record")
     save_ledger(root, ledger)
     counts = {"blockers": sum(1 for f in findings if f.get("severity") == "BLOCKER"),
               "highs": sum(1 for f in findings if f.get("severity") == "HIGH"),
@@ -8035,7 +8038,7 @@ def record_verdict(repo, run_dir, meta_path, meta, verdict, cause=None, note=Non
         if why := run_stale_reason(run_dir.parent, run_dir):
             print(credit_refusal(why))
             return GOVERN_REFUSED
-        test_pause("verdict")
+    test_pause("verdict")
     with decision_lock(run_dir.parent) if governed_pass else contextlib.nullcontext(), meta_lock(meta_path, meta):
         if governed_pass and (why := run_stale_reason(run_dir.parent, run_dir)):
             print(credit_refusal(why))
