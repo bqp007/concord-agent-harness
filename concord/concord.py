@@ -3869,7 +3869,8 @@ def govern_moved(root, gov):
 def test_pause(point):
     """Test hook: CONCORD_TEST_PAUSE=<point>[,<point>]:<dir> writes <dir>/<point>.ready and waits up to 60 s for
     <dir>/<point>.go, between a fence's first check and its locked final check (points: run, verdict, join; wt.py
-    pauses at join-ungraded)."""
+    pauses at join-ungraded), and in commit_decision under the decision lock, after its checks and before its append
+    (point: commit)."""
     points, _, folder = (os.environ.get("CONCORD_TEST_PAUSE") or "").partition(":")
     if not folder or point not in points.split(","):
         return
@@ -3931,10 +3932,11 @@ def process_identity(pid):
 
 
 def launched(root, run_dir, gov, pid):
-    """The post-launch callback: the executor's process identity (read first, while it surely lives), its harness
-    group on the run's lock holder (record_child), then launch.json: the pid, the identity and the harness group (the
-    process group run_process starts it in), bound to the run, its assignment, the instruction revision and the
-    decision ids (null on an ungoverned ticket)."""
+    """The post-launch callback: the executor's process identity (read first, so that it most likely still lives;
+    an executor that has already exited reads with its fields None on macOS), its harness group on the run's lock
+    holder (record_child), then launch.json: the pid, the identity and the harness group (the process group
+    run_process starts it in), bound to the run, its assignment, the instruction revision and the decision ids (null
+    on an ungoverned ticket)."""
     ident = process_identity(pid)
     record_child(root, run_dir.name, pid)
     try:
@@ -4026,6 +4028,76 @@ def govern_start(repo, root, plan_rel, phase, files, label, parent, dry):
         return gov
 
 
+def assess_decision(root, task, plan_rel, approved, rev, assignments, decisions, req):
+    """What commit_decision finds about request `req` against these records, writing nothing: {"errors": [text],
+    "refused": [(code, text)], "hold": the committed hold a release names, or None, "affected": [assignment ids]}.
+    Errors make the request malformed (nothing is recorded). Refusals are what the advisory channel cannot take
+    (recorded with no seq), coded `relayed` (relayed words), `widens` (files beyond the plan's Files and
+    Follow-through, or leaving the checkout), `limits` (minutes, budget or an irreversible action), `owner-hold` (the
+    release of an owner hold) and `condition` (a release whose phase condition does not hold). Affected is what the
+    decision would govern: for an amend or a hold the selected assignment and every assignment below it now, for a
+    release what its hold affected; empty when there are errors. `approved` and `rev` are ticket_approved's result.
+    commit_decision calls it under the decision lock; the owner page's impact preview calls it without the lock, so a
+    decision that commits in between can change what the commit finds."""
+    kind, aid, scope, key = req.get("kind"), req.get("assignment"), req.get("scope"), req.get("key")
+    done = committed(decisions)
+    numbers = list(dict.fromkeys(k for k, _, _ in phase_spans(approved)))
+    errors, hold = [], None
+    if kind not in GOVERN_KINDS:
+        errors.append(f"kind must be one of {', '.join(GOVERN_KINDS)}")
+    if not isinstance(aid, str) or aid not in assignments:
+        errors.append(f"this ticket has no assignment {aid!r}")
+    if not (isinstance(req.get("text"), str) and req["text"].strip()):
+        errors.append("text must hold the owner's words")
+    if not (isinstance(key, str) and key):
+        errors.append("key must be a non-empty string")
+    if req.get("source") not in GOVERN_SOURCES:
+        errors.append(f"source must be one of {', '.join(GOVERN_SOURCES)}")
+    if kind == "hold":
+        cond = req.get("release_condition")
+        # At most 32 characters: int() refuses a number of more than 4300 digits, and the page sends any text here.
+        m = re.fullmatch(r"phase:(\S{1,32})", cond) if isinstance(cond, str) else None
+        if cond != "owner" and not (m and phase_key(m.group(1)) in numbers):
+            errors.append("release_condition must be `owner` or `phase:<N>` naming a phase of the plan")
+    if kind == "release":
+        hold = next((r for r in done if r.get("kind") == "hold" and r["id"] == req.get("hold")), None)
+        if hold is None:
+            errors.append(f"this ticket has no committed hold {req.get('hold')!r}")
+        elif any(r.get("kind") == "release" and r.get("hold") == hold["id"] for r in done):
+            errors.append(f"hold {hold['id']} is already released")
+    if scope is not None and (kind != "amend" or not isinstance(scope, dict) or set(scope) - set(GOVERN_SCOPE_KEYS)
+                              or not (isinstance(scope.get("files", []), list)
+                                      and all(isinstance(f, str) for f in scope.get("files", [])))):
+        errors.append(f"scope applies to an amend and holds only {', '.join(GOVERN_SCOPE_KEYS)} (files: paths)")
+    if errors:
+        return {"errors": errors, "refused": [], "hold": hold, "affected": []}
+    refused = []
+    if req["source"] == "relayed":
+        refused.append(("relayed", "relayed words lift nothing: a decision commits only from the owner's own page"))
+    if scope:
+        allowed = [f for n in numbers for f in parse_files(extract_phase(approved, n))]
+        if wide := [f for f in scope.get("files") or [] if leaves_checkout(f) or not in_scope(f, allowed)]:
+            refused.append(("widens", "the amend widens the delegated files beyond the plan's Files and Follow-through ("
+                            + ", ".join(wide) + "): that takes a new plan revision and its approval"))
+        if named := [k for k in ("minutes", "budget", "irreversible") if k in scope]:
+            refused.append(("limits", f"the amend names {', '.join(named)}: time, budget and irreversible actions "
+                                      "need an enforced approval channel, and this one is advisory"))
+    if hold is not None:
+        cond = str(hold.get("release_condition") or "")
+        if cond == "owner":
+            refused.append(("owner-hold", f"{hold['id']} is an owner hold: only an enforced approval channel releases "
+                                          f"it, and this one is advisory ({channel()['reason']})"))
+        elif cond.startswith("phase:"):
+            n = phase_key(cond[len("phase:"):])
+            word = phase_states(root, approved, rev["n"], plan_run_records(root, task, plan_rel),
+                                gov=derive(root, task, assignments, decisions)).get(n, ("NOT RUN", ""))[0]
+            if word != "PASS":
+                refused.append(("condition", f"the release condition of {hold['id']} does not hold: phase {n} is "
+                                             f"{word}, not PASS"))
+    affected = list(hold.get("affected") or []) if hold is not None else descendants(assignments, aid)
+    return {"errors": [], "refused": refused, "hold": hold, "affected": affected}
+
+
 def commit_decision(repo, plan_rel, request):
     """Commit one owner decision on a governed ticket: the call the owner page's write route makes (no command-line
     flag reaches it, so no agent gets a one-line owner command). Request: kind (amend, hold, release), assignment,
@@ -4061,69 +4133,21 @@ def commit_decision(repo, plan_rel, request):
         if expected != latest:
             return {"status": "stale", "latest_seq": latest, "decisions": committed(decisions)}
         assignments = task_assignments(root, task)
-        kind, aid, scope, done = req.get("kind"), req.get("assignment"), req.get("scope"), committed(decisions)
-        numbers = list(dict.fromkeys(k for k, _, _ in phase_spans(approved)))
-        errors, hold = [], None
-        if kind not in GOVERN_KINDS:
-            errors.append(f"kind must be one of {', '.join(GOVERN_KINDS)}")
-        if not isinstance(aid, str) or aid not in assignments:
-            errors.append(f"this ticket has no assignment {aid!r}")
-        if not (isinstance(req.get("text"), str) and req["text"].strip()):
-            errors.append("text must hold the owner's words")
-        if not (isinstance(key, str) and key):
-            errors.append("key must be a non-empty string")
-        if req.get("source") not in GOVERN_SOURCES:
-            errors.append(f"source must be one of {', '.join(GOVERN_SOURCES)}")
-        if kind == "hold":
-            cond = req.get("release_condition")
-            m = re.fullmatch(r"phase:(\S+)", cond) if isinstance(cond, str) else None
-            if cond != "owner" and not (m and phase_key(m.group(1)) in numbers):
-                errors.append("release_condition must be `owner` or `phase:<N>` naming a phase of the plan")
-        if kind == "release":
-            hold = next((r for r in done if r.get("kind") == "hold" and r["id"] == req.get("hold")), None)
-            if hold is None:
-                errors.append(f"this ticket has no committed hold {req.get('hold')!r}")
-            elif any(r.get("kind") == "release" and r.get("hold") == hold["id"] for r in done):
-                errors.append(f"hold {hold['id']} is already released")
-        if scope is not None and (kind != "amend" or not isinstance(scope, dict) or set(scope) - set(GOVERN_SCOPE_KEYS)
-                                  or not (isinstance(scope.get("files", []), list)
-                                          and all(isinstance(f, str) for f in scope.get("files", [])))):
-            errors.append(f"scope applies to an amend and holds only {', '.join(GOVERN_SCOPE_KEYS)} (files: paths)")
-        if errors:
-            return {"status": "error", "error": "; ".join(errors)}
-        refused = []
-        if req["source"] == "relayed":
-            refused.append("relayed words lift nothing: a decision commits only from the owner's own page")
-        if scope:
-            allowed = [f for n in numbers for f in parse_files(extract_phase(approved, n))]
-            if wide := [f for f in scope.get("files") or [] if leaves_checkout(f) or not in_scope(f, allowed)]:
-                refused.append("the amend widens the delegated files beyond the plan's Files and Follow-through ("
-                               + ", ".join(wide) + "): that takes a new plan revision and its approval")
-            if named := [k for k in ("minutes", "budget", "irreversible") if k in scope]:
-                refused.append(f"the amend names {', '.join(named)}: time, budget and irreversible actions need an "
-                               "enforced approval channel, and this one is advisory")
-        if hold is not None:
-            cond = str(hold.get("release_condition") or "")
-            if cond == "owner":
-                refused.append(f"{hold['id']} is an owner hold: only an enforced approval channel releases it, and "
-                               f"this one is advisory ({channel()['reason']})")
-            elif cond.startswith("phase:"):
-                n = phase_key(cond[len("phase:"):])
-                word = phase_states(root, approved, rev["n"], plan_run_records(root, task, plan_rel),
-                                    gov=derive(root, task, assignments, decisions)).get(n, ("NOT RUN", ""))[0]
-                if word != "PASS":
-                    refused.append(f"the release condition of {hold['id']} does not hold: phase {n} is {word}, not PASS")
+        found = assess_decision(root, task, plan_rel, approved, rev, assignments, decisions, req)
+        if found["errors"]:
+            return {"status": "error", "error": "; ".join(found["errors"])}
+        test_pause("commit")
+        kind, aid = req["kind"], req["assignment"]
         base = {"task": task, "assignment": aid, "text": req["text"], "key": key, "source": req["source"],
                 "channel": channel(), "expected_seq": expected, "at": time.time(),
                 **{k: req[k] for k in ("hold", "release_condition", "scope") if k in req}}
         rec_id = next_id("d", [r["id"] for r in decisions])
-        if refused:
+        if found["refused"]:
             rec = {"id": rec_id, "seq": None, "kind": "refusal", "request_kind": kind, **base,
-                   "refused": "; ".join(refused)}
+                   "refused": "; ".join(text for _, text in found["refused"])}
             append_record(governance_file(root, "decisions.jsonl"), rec)
             return {"status": "refused", "decision": rec}
-        affected = list(hold.get("affected") or []) if hold is not None else descendants(assignments, aid)
-        rec = {"id": rec_id, "seq": latest + 1, "kind": kind, **base, "affected": affected}
+        rec = {"id": rec_id, "seq": latest + 1, "kind": kind, **base, "affected": found["affected"]}
         append_record(governance_file(root, "decisions.jsonl"), rec)
         return {"status": "committed", "decision": rec}
 
