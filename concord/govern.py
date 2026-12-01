@@ -1405,11 +1405,11 @@ def cutoff_banner(proj: Projection) -> Raw:
     return h("p", attrs, " ".join(text))
 
 
-def page(title: str, depth: int, banner: Raw, body: Raw) -> str:
+def page(title: str, depth: int, banner: Raw, body: Raw, wide: bool = False) -> str:
     """A whole page: language, viewport, the content security policy (scripts only from the page's own origin: the
     static view includes none, a live page only its context's script: /assets/live.js, or /assets/decide.js on
     the control page), the stylesheet at `depth` folders up, a skip link,
-    the cutoff banner and the main landmark."""
+    the cutoff banner and the main landmark (class wide: the full window width, for the flow map and the board)."""
     rel = "../" * depth
     ctx = live_ctx()
     head = join(h("meta", {"charset": "utf-8"}),
@@ -1420,7 +1420,7 @@ def page(title: str, depth: int, banner: Raw, body: Raw) -> str:
                 h("script", {"src": ctx.script, "defer": "defer"}) if ctx is not None else None)
     attrs = None if ctx is None else {"data-version": str(ctx.version), "data-poll-ms": str(ctx.poll_ms)}
     body_el = h("body", attrs, h("a", {"class": "skip", "href": "#main"}, "Skip to content"), banner,
-                h("main", {"id": "main"}, body))
+                h("main", {"id": "main", "class": "wide" if wide else None}, body))
     return "<!DOCTYPE html>\n" + h("html", {"lang": "en"}, h("head", None, head), body_el) + "\n"
 
 
@@ -1526,30 +1526,39 @@ def _inbox_page(proj: Projection, decisions: Optional[List[dict]] = None) -> str
                 for i in t.items if i.open]
         last = ("last observation " + fmt_time(t.latest) if t.latest is not None
                 else "no observation placed at or before the cutoff")
+        running = sum(1 for n in fl.nodes if n.kind == "attempt" and n.state == "running")
+        tone = ("needs" if fl.needs else "running" if running else "fail" if any(r[1] == "fail" for r in fl.rail)
+                else "pass" if fl.phases and fl.done == fl.phases else "")
+        about = " · ".join(x for x in (os.path.basename(t.plan) if t.plan else "", _fact_value(t.facts, "task_cost")) if x)
         tasks.append(h("li", {"class": "task", "data-task": t.task_id, "data-key": t.key, "data-state": t.state,
-                             "data-needs": fl.needs},
-                       h("a", {"href": "tasks/%s/flow.html" % t.task_id}, t.title or t.task_id), " ",
-                       rail_svg(fl.rail), " ",
-                       h("p", {"class": "status"}, "%d of %d phases passed" % (fl.done, fl.phases)
-                         + (" · %d needs you" % fl.needs if fl.needs else "")),
-                       h("span", {"class": "key"}, t.key), " ",
-                       h("span", {"class": "state"}, t.state), " ",
-                       h("span", {"class": "last", "data-last": iso(t.latest) if t.latest is not None else ""}, last),
+                             "data-needs": fl.needs, "data-tone": tone or None},
+                       h("a", {"href": "tasks/%s/flow.html" % t.task_id, "class": "tkname"},
+                         h("strong", None, t.title or t.task_id)),
+                       h("span", {"class": "muted"}, about) if about else None,
+                       rail_svg(fl.rail),
+                       h("p", {"class": "tkstat"},
+                         h("span", {"class": ("st " + tone) if tone else "st"}, "%d of %d phases passed" % (fl.done, fl.phases)
+                           + (" · %d running" % running if running else "")),
+                         h("span", {"class": "need"}, _count(fl.needs, "question") + " for you") if fl.needs else None),
+                       h("p", {"class": "meta"}, h("span", {"class": "key"}, t.key), " · ",
+                         h("span", {"class": "state"}, t.state), " · ",
+                         h("span", {"class": "last", "data-last": iso(t.latest) if t.latest is not None else ""}, last)),
                        h("ul", {"class": "items"}, *mine) if mine else None))
     reviews = [h("li", {"class": "pr-review", "data-run": rv.run_id, "data-state": rv.slug},
                  rv.run_id, " ", h("span", {"class": "state"}, rv.label), " ",
                  src_link(_folder_source(proj, rv.run_id))) for rv in proj.pr_reviews]
     gaps = [h("li", {"class": "gap", "data-gap": slug}, text) for slug, text in proj.gaps]
     body = join(
-        h("h1", None, "Open items"),
-        h("p", None, "%s in %s." % (_count(open_items, "open item"), _count(len(proj.tasks), "task"))),
+        h("div", {"class": "titlerow"}, h("h1", None, "Open items"), live_badge()),
+        h("p", {"class": "muted"}, "%s in %s. What waits on you comes first." % (_count(open_items, "open item"),
+                                                                                  _count(len(proj.tasks), "task"))),
         h("h2", None, "Tasks"),
-        h("ul", {"class": "tasks"}, *tasks) if tasks else h("p", None, "No task is on record at the cutoff."),
+        h("ul", {"class": "tasks board"}, *tasks) if tasks else h("p", None, "No task is on record at the cutoff."),
         h("h2", None, "PR reviews"),
         h("ul", {"class": "reviews"}, *reviews) if reviews else h("p", None, "No PR review is on record at the cutoff."),
         h("h2", None, "What the records cannot show"),
         h("ul", {"class": "gaps"}, *gaps))
-    return page("Open items", 0, cutoff_banner(proj), body)
+    return page("Open items", 0, cutoff_banner(proj), body, wide=True)
 
 
 def _item_article(item: Item) -> Raw:
@@ -1576,7 +1585,9 @@ def _phase_item(ph: PhaseView, runs_by_anchor: Dict[str, RunView]) -> Raw:
 
 def _task_page(proj: Projection, t: TaskView) -> str:
     by_anchor = {rv.anchor: rv for rv in t.runs}
-    nav = task_tabs(t, "records")
+    head = h("header", {"class": "taskhead"}, task_crumbs(t), h("div", {"class": "titlerow"}, h("h1", None, t.title or t.task_id),
+                                                              live_badge()),
+             h("div", {"class": "bar"}, task_tabs(t, "records")))
     if t.split == "table":
         split_body = join(h("p", None, "The plan has a split table; it names these children."),
                           h("ul", {"class": "split-children"},
@@ -1602,8 +1613,7 @@ def _task_page(proj: Projection, t: TaskView) -> str:
     assignments = ([assignments_section(ctx.assignments)]
                    if ctx is not None and ctx.assignments is not None else [])   # step B
     body = join(
-        nav,
-        h("h1", None, t.title or t.task_id),
+        head,
         h("section", {"class": "facts"}, h("h2", None, "Facts"), *[fact_html(f) for f in t.facts],
           h("ul", {"class": "gaps"}, *[h("li", {"class": "gap"}, g) for g in t.gaps]) if t.gaps else None),
         h("section", {"class": "items"}, h("h2", None, "Open items"),
@@ -1651,8 +1661,8 @@ def render(proj: Projection) -> Dict[str, str]:
       OPEN item with a link to "tasks/ID/index.html#" + anchor_id("item-", ITEM); a section with a
       <li class="pr-review" data-run=RUN data-state=SLUG> per PR review (its run id, its label and a src_link to its
       folder's meta.json or first file); a section with a <li class="gap" data-gap=SLUG> per gap. Step A3: each task
-      links "tasks/ID/flow.html" instead, carries data-needs (its open asks), a p.status and an svg.rail, and the
-      tasks that need you come first.
+      links "tasks/ID/flow.html" instead, carries data-needs (its open asks) and data-tone, an svg.rail and a
+      p.tkstat, and the tasks that need you come first.
     - "tasks/ID/flow.html" (depth 2, step A3): flow_page with the decision records placed at the cutoff.
     - "tasks/ID/index.html" (depth 2), the task: a link back to "../../index.html"; the title; its facts; its gaps;
       each item (open or resolved) as <article class="item" id=anchor_id("item-", ITEM) data-open=yes|no> with its
@@ -1695,7 +1705,15 @@ LOOP_WORDS = {"ok": "yes", "fail": "failed", "run": "running", "wait": "waiting 
 EDGE_KINDS = ("flow", "future", "retry", "ask", "answer", "decision")
 FAIL_SLUGS = ("not-launched", "close-incomplete", "ended-not-recorded", "holder-gone")
 ASK_PREFIX, ASK_SUFFIX = "EXECUTOR BLOCKED: ", " (answer it in the phase's Decisions"
-COL_W, ROW_H, NODE_W, NODE_H, HEAD_H, LEFT = 176, 66, 150, 50, 30, 96
+COL_CARD, COL_PILL, COL_X0, HEAD_H = 172, 108, 106, 40     # map: column widths, the first column's left edge, heads
+CARD_W, CARD_H, TALL_H, PILL_W, PILL_H = 148, 60, 74, 96, 28
+PILLS, TALLS = ("fork", "join"), ("ask", "decision")
+LANE_CAPTION = {"you": "decide · answer · merge", "concord": "planner · dispatcher", "executors": "phase runs",
+                "reviewers": "verify · review · PR"}
+CHIP = {"pass": "PASS", "fail": "FAIL", "running": "RUNNING", "open": "OPEN", "awaiting": "AWAITING",
+        "needs": "NEEDS YOU", "blocked": "BLOCKED", "superseded": "SUPERSEDED", "aborted": "ABORTED",
+        "unknown": "UNKNOWN", "future": "NOT YET", "done": "DONE", "decision": "DECIDED", "refused": "REFUSED",
+        "outside": "OUTSIDE"}
 WHY_ROUTE = re.compile(r"/why-([A-Za-z0-9._-]+)\.html")
 
 
@@ -1718,19 +1736,42 @@ class FlowNode:
     decisions: List[dict] = field(default_factory=list)
     earlier: int = 0          # the oldest drawn attempt: how many older attempts are not drawn
     facts: List[Fact] = field(default_factory=list)
+    sub: str = ""             # the card's second line: executor, question, decision text
+    chip: str = ""            # the card's status chip when CHIP[state] says less (APPROVED, CLEAN, REV 1)
+    meta: str = ""            # the card's small print: cost, phase count
+    badge: str = ""           # a superseded attempt's decision: "by d1"
+    no: int = 0               # an attempt's number within its phase
 
 
 @dataclass
 class Flow:
-    columns: List[Tuple[str, str]]          # (kind, label): plan, fork, attempt, join, other, pr, close
+    columns: List[Tuple[str, str, str]]     # (kind, label, sub): plan, fork, attempt, join, other, pr, close; a stage's
+                                            # attempt columns after its first have the label ""
     nodes: List[FlowNode]
     edges: List[List[str]]                  # [src, dst, kind, label], kind one of EDGE_KINDS
-    chips: List[Tuple[str, str]]            # (data-chip, text): phases, stages, runs, needs, decisions
+    chips: List[Tuple[str, str]]            # (data-chip, text): progress, running, needs, decisions
     needs: int                              # open asks
     done: int                               # phases done
     phases: int
-    rail: List[Tuple[str, str]]             # (step, state): plan, verified, stage-1..n, pr, report
+    rail: List[Tuple[str, str, str, List[str]]]   # (step, state, label, the state of each phase of a parallel
+                                                  # stage): plan, verified, stage-1..n, pr, report
     lenses: List[Tuple[str, str]]           # (nid, question), at most 3
+
+
+def _fact_value(facts: List[Fact], name: str) -> str:
+    """The value of the fact `name`; "" when it is missing or unknown."""
+    f = next((f for f in facts if f.name == name), None)
+    return "" if f is None or f.value.startswith("unknown") else f.value
+
+
+def _phase_name(ph: PhaseView) -> str:
+    return "%s · %s" % (ph.key, ph.title) if ph.title else "Phase %s" % ph.key
+
+
+def _label(n: "FlowNode") -> str:
+    """The node's name where it stands alone (a tooltip, a screen reader, a lens): its title and, after a phase's first
+    attempt, the try."""
+    return n.title + (" · try %d" % n.no if n.no > 1 else "")
 
 
 def _hold_text(hold: dict) -> str:
@@ -1879,8 +1920,11 @@ def flow_model(proj: Projection, t: TaskView, decisions: Optional[List[dict]] = 
 
     nodes: List[FlowNode] = []
     edges: List[List[str]] = []
-    cols: List[Tuple[str, str]] = [("plan", "Plan")]
+    cols: List[Tuple[str, str, str]] = [("plan", "Plan", "")]
     asks: List[Tuple[FlowNode, Optional[dict]]] = []
+
+    def exe(rv: RunView) -> str:
+        return _fact_value(rv.facts, "executor").split(" (", 1)[0] or "executor unknown"
 
     def add(n: FlowNode) -> FlowNode:
         nodes.append(n)
@@ -1892,38 +1936,58 @@ def flow_model(proj: Projection, t: TaskView, decisions: Optional[List[dict]] = 
     plan_state = "done" if t.mandate_source else "unknown"
     add(FlowNode("plan", "plan", "concord", 0, 0, "Plan", plan_state,
                  "The plan text is on record." if t.mandate_source else "No plan text is on record at the cutoff.",
-                 facts=list(t.facts)))
+                 facts=list(t.facts), sub=os.path.basename(t.mandate_source) or "no plan text on record",
+                 chip="GOVERNED" if views is not None else "ON RECORD" if t.mandate_source else "",
+                 meta=_count(len(by_key), "phase")))
     rev = next((f for f in t.facts if f.name == "revision"), None)
     add(FlowNode("verify", "verify", "reviewers", 0, 0, "Plan approved", "pass" if rev else "unknown",
                  rev.value if rev else "No approved plan revision with its plan read is placed at or before the cutoff; "
-                 "Concord 3.3.0 records no verifier rejection.", facts=[rev] if rev else []))
+                 "Concord 3.3.0 records no verifier rejection.", facts=[rev] if rev else [], sub="plan verifier",
+                 chip="APPROVED" if rev else ""))
     edge("plan", "verify")
     if not t.phases:
         add(FlowNode("note", "note", "executors", 0, 0, "No phases", "unknown",
-                     "No phase is on record: the plan text is missing or holds no phase heading."))
+                     "No phase is on record: the plan text is missing or holds no phase heading.",
+                     sub="no phase heading on record"))
     stages = flow_stages(t.phases)
     pos = {k: i for stage in stages for i, k in enumerate(stage)}
     exit_ = "verify"
     for si, stage in enumerate(stages, 1):
         par = len(stage) > 1
         if par:
-            cols.append(("fork", "Fork"))
-            fork = add(FlowNode("fork-%d" % si, "fork", "concord", len(cols) - 1, 0, "Fork: stage %d" % si,
+            cols.append(("fork", "Fork", ""))
+            fork = add(FlowNode("fork-%d" % si, "fork", "concord", len(cols) - 1, 0, "Fork · %d" % len(stage),
                                 "done" if any(runs[k] for k in stage) else "future",
                                 "Phases %s run side by side." % ", ".join(stage)))
             edge(exit_, fork.nid)
         width = max([len(runs[k][-ATTEMPT_CAP:]) + (1 if not runs[k] or next_amend(k) else 0) for k in stage] + [1])
         first = len(cols)
-        cols += [("attempt", "Stage %d" % si if j == 0 else "Attempt %d" % (j + 1)) for j in range(width)]
+        afters = [a for a in dict.fromkeys(a for k in stage for a in by_key[k].after) if a in by_key and a not in stage]
+        after = ("after the plan" if not afters else "after phase " + afters[0] if len(afters) == 1
+                 else "after phases %s and %s" % (", ".join(afters[:-1]), afters[-1]))
+        if par:
+            subs = ["in parallel"] + ["retries"] * (width - 1)
+        else:
+            drawn0 = runs[stage[0]][-ATTEMPT_CAP:]
+            subs = [after] + ["try %d" % (len(runs[stage[0]]) - len(drawn0) + j + 1) for j in range(1, len(drawn0))]
+            subs += ["next try"] * (width - len(subs))
+        label = "Phases " + ", ".join(stage) if par else "Phase " + stage[0]
+        cols += [("attempt", label if j == 0 else "", subs[j]) for j in range(width)]
         lasts = []
         for i, k in enumerate(stage):
             drawn = runs[k][-ATTEMPT_CAP:]
             cards: List[str] = []
             for j, rv in enumerate(drawn):
                 state, why = attempt(rv)
+                no, sup = len(runs[k]) - len(drawn) + j + 1, superseder(rv)
                 n = add(FlowNode("run-" + anchor_id("", rv.run_id), "attempt", "executors", first + j, i,
-                                 "Phase %s · try %d" % (k, len(runs[k]) - len(drawn) + j + 1), state, why, phase=k, run=rv, loop=loop_of(rv), assignment=aid_of(rv),
-                                 earlier=len(runs[k]) - len(drawn) if j == 0 else 0, facts=list(rv.facts)))
+                                 _phase_name(by_key[k]), state, why, phase=k, run=rv, loop=loop_of(rv),
+                                 assignment=aid_of(rv), earlier=len(runs[k]) - len(drawn) if j == 0 else 0,
+                                 facts=list(rv.facts), no=no,
+                                 sub=" · ".join(x for x in (("try %d" % no, exe(rv)) if no > 1 else (exe(rv), aid_of(rv)))
+                                                if x),
+                                 meta=_fact_value(rv.facts, "executor_cost"),
+                                 badge="by " + str(sup["id"]) if state == "superseded" and sup is not None else ""))
                 if cards:
                     edge(cards[-1], n.nid, "retry")
                 cards.append(n.nid)
@@ -1935,11 +1999,12 @@ def flow_model(proj: Projection, t: TaskView, decisions: Optional[List[dict]] = 
                              ("done", "Answered by %s: %s" % (sup["id"], first_line(str(sup.get("text") or ""))))
                              if sup is not None else ("needs", "The executor asks: " + q))
                     report = folders[rv.run_id].files.get("report.md", "") if rv.run_id in folders else ""
-                    a = add(FlowNode("ask-" + anchor_id("", rv.run_id), "ask", "you", first + j, 2 * i, "Question",
-                                     st, w, phase=k, run=rv, ask=q, assignment=aid_of(rv),
+                    a = add(FlowNode("ask-" + anchor_id("", rv.run_id), "ask", "you", first + j, 2 * i,
+                                     "Phase %s asks" % k, st, w, phase=k, run=rv, ask=q, assignment=aid_of(rv),
                                      answerable=views is not None and st == "needs"
                                      and aid_of(rv) in [v.aid for v in views],
-                                     facts=[Fact("question", "Question", q, report, "EXECUTOR BLOCKED")] if report else []))
+                                     facts=[Fact("question", "Question", q, report, "EXECUTOR BLOCKED")] if report else [],
+                                     sub="“%s”" % q, chip="ANSWERED" if st == "done" else ""))
                     edge(n.nid, a.nid, "ask")
                     asks.append((a, sup))
                 f = folders.get(rv.run_id)
@@ -1954,7 +2019,9 @@ def flow_model(proj: Projection, t: TaskView, decisions: Optional[List[dict]] = 
                                      "Review verdict %s." % last, phase=k, run=rv,
                                      facts=[Fact("review", "Review", "%s by %s" % (e["verdict"], e.get("reviewer")
                                                  or e.get("model") or "unknown reviewer"), f.files["meta.json"], "reviews")
-                                            for e in placed]))
+                                            for e in placed],
+                                     sub=str(placed[-1].get("reviewer") or placed[-1].get("model") or "reviewer unknown"),
+                                     chip=last.upper()))
                     edge(n.nid, r.nid)
             pend = next_amend(k)
             if not runs[k]:
@@ -1962,13 +2029,17 @@ def flow_model(proj: Projection, t: TaskView, decisions: Optional[List[dict]] = 
                 why = ("Waits for phase%s %s: no PASS yet." % ("s" if len(waits) > 1 else "", ", ".join(waits)) if waits
                        else "Ready: every phase it waits for passed (or it waits for none); no run is on record yet.")
                 cards.append(add(FlowNode("future-" + anchor_id("", k), "future", "executors", first, i,
-                                          "Phase %s: %s" % (k, by_key[k].title), "future", why + holds_note(k),
-                                          phase=k, assignment=phase_aid[k])).nid)
+                                          _phase_name(by_key[k]), "future", why + holds_note(k),
+                                          phase=k, assignment=phase_aid[k],
+                                          sub=" · ".join(x for x in (by_key[k].planned.get("Executor", ""),
+                                                                     phase_aid[k]) if x) or "not started")).nid)
             elif pend is not None:
                 n = add(FlowNode("next-" + anchor_id("", k), "next", "executors", first + len(drawn), i,
-                                 "Phase %s again" % k, "future", "Decision %s amended assignment %s (now revision %d); no "
-                                 "attempt has started since." % (pend["id"], phase_aid[k], len(amends_of(phase_aid[k])))
-                                 + holds_note(k), phase=k, assignment=phase_aid[k]))
+                                 _phase_name(by_key[k]), "future", "Decision %s amended assignment %s (now revision %d); "
+                                 "no attempt has started since." % (pend["id"], phase_aid[k],
+                                                                    len(amends_of(phase_aid[k]))) + holds_note(k),
+                                 phase=k, assignment=phase_aid[k], sub="next try · " + phase_aid[k],
+                                 chip="REV %d" % len(amends_of(phase_aid[k]))))
                 edge(cards[-1], n.nid, "future")
                 cards.append(n.nid)
             if par:
@@ -1977,9 +2048,10 @@ def flow_model(proj: Projection, t: TaskView, decisions: Optional[List[dict]] = 
                 edge(exit_, cards[0])
             lasts.append(cards[-1])
         if par:
-            cols.append(("join", "Join"))
+            cols.append(("join", "Join", ""))
             waiting = [k for k in stage if not done(k)]
-            join_ = add(FlowNode("join-%d" % si, "join", "concord", len(cols) - 1, 0, "Join: stage %d" % si,
+            join_ = add(FlowNode("join-%d" % si, "join", "concord", len(cols) - 1, 0,
+                                 "Join · %d/%d" % (len(stage) - len(waiting), len(stage)),
                                  "future" if waiting else "pass",
                                  ("Waits for phase%s %s: no PASS yet." % ("s" if len(waiting) > 1 else "",
                                                                           ", ".join(waiting))) if waiting
@@ -1990,12 +2062,13 @@ def flow_model(proj: Projection, t: TaskView, decisions: Optional[List[dict]] = 
         else:
             exit_ = lasts[0]
     if other:
-        cols.append(("other", "Other runs"))
+        cols.append(("other", "Other runs", "phase not in the plan"))
         for i, rv in enumerate(other):
             state, why = attempt(rv)
             add(FlowNode("run-" + anchor_id("", rv.run_id), "attempt", "executors", len(cols) - 1, i, rv.run_id, state,
-                         why, run=rv, loop=loop_of(rv), facts=list(rv.facts)))
-    cols.append(("pr", "PR"))
+                         why, run=rv, loop=loop_of(rv), facts=list(rv.facts), sub=exe(rv),
+                         meta=_fact_value(rv.facts, "executor_cost")))
+    cols.append(("pr", "PR", ""))
     mine, prs = {rv.run_id for rv in t.runs}, []
     for rv in proj.pr_reviews:
         f = next((x for x in proj.records.pr_folders if x.run_id == rv.run_id), None)
@@ -2004,19 +2077,24 @@ def flow_model(proj: Projection, t: TaskView, decisions: Optional[List[dict]] = 
             prs.append(add(FlowNode("pr-" + anchor_id("", rv.run_id), "pr", "reviewers", len(cols) - 1, len(prs),
                                     "PR gate", {"PASS": "pass", "FAIL": "fail"}.get(rv.verdict, "awaiting"),
                                     rv.label + ".", facts=[Fact("pr_gate", "PR gate", "%s: %s" % (rv.run_id, rv.label),
-                                                                _folder_source(proj, rv.run_id), "runs")])))
+                                                                _folder_source(proj, rv.run_id), "runs")],
+                                    sub=rv.label)))
     if not prs:
         prs.append(add(FlowNode("pr-none", "pr", "reviewers", len(cols) - 1, 0, "PR gate", "future",
-                                "No PR gate record placed at the cutoff names a run of this task.")))
-    cols.append(("close", "Close"))
+                                "No PR gate record placed at the cutoff names a run of this task.",
+                                sub="must print REVIEWED")))
+    cols.append(("close", "Close", ""))
     rep = next((f for f in t.facts if f.name == "test_report"), None)
     rstate = ("done" if rep is not None and not rep.value.startswith("unknown") else
               "unknown" if t.state == "closed" else "future")
     add(FlowNode("report", "report", "concord", len(cols) - 1, 0, "Test report", rstate,
                  {"done": "The test report is on record.", "unknown": "The ticket is closed, but no test report is placed "
-                  "at the cutoff.", "future": "Written when the ticket closes."}[rstate], facts=[rep] if rep else []))
+                  "at the cutoff.", "future": "Written when the ticket closes."}[rstate], facts=[rep] if rep else [],
+                 sub=rep.value if rstate == "done" else "when the ticket closes",
+                 chip="ON FILE" if rstate == "done" else ""))
     add(FlowNode("merge", "merge", "you", len(cols) - 1, 0, "Merge", "outside",
-                 "Concord keeps no record of a merge: you merge the PR once --pr-status prints REVIEWED."))
+                 "Concord keeps no record of a merge: you merge the PR once --pr-status prints REVIEWED.",
+                 sub="yours alone", chip="YOURS"))
     for n in prs:
         edge(exit_, n.nid)
         edge(n.nid, "merge", "future", "REVIEWED")
@@ -2039,10 +2117,12 @@ def flow_model(proj: Projection, t: TaskView, decisions: Optional[List[dict]] = 
                    else d.get("kind") if d.get("kind") in ("hold", "release") and type(d.get("seq")) is int
                    else "refused") for d in ds]
         src = os.path.join(proj.records.root, "governance", "decisions.jsonl")
-        dn = add(FlowNode("decision-" + ds[0]["id"], "decision", "you", c, 2 * pos[k] + 1, "Decision " + ", ".join(labels),
+        dn = add(FlowNode("decision-" + ds[0]["id"], "decision", "you", c, 2 * pos[k] + 1,
+                          "Decision " + ", ".join(str(d["id"]) for d in ds),
                           "refused" if all(x == "refused" for x in labels) else "decision",
                           " ".join("%s (%s): %s" % (d["id"], x, first_line(str(d.get("text") or ""))) for d, x in zip(ds, labels)),
-                          phase=k, decisions=ds,
+                          phase=k, decisions=ds, sub=first_line(str(ds[-1].get("text") or "")),
+                          chip=", ".join(labels).upper(),
                           facts=[Fact("decision", "Decision", "%s (%s): %s" % (d["id"], x, d.get("text") or ""), src,
                                       "id " + d["id"]) for d, x in zip(ds, labels)]))
         card = next((n for n in nodes if n.lane == "executors" and n.col == c and n.row == pos[k]), None)
@@ -2059,20 +2139,26 @@ def flow_model(proj: Projection, t: TaskView, decisions: Optional[List[dict]] = 
             e[2] = "future"
 
     needs = sum(1 for n in nodes if n.kind == "ask" and n.state == "needs")
-    chips = [("phases", _count(len(by_key), "phase")), ("stages", _count(len(stages), "stage")),
-             ("runs", _count(len(t.runs), "run"))]
-    chips += [("needs", "%d needs you" % needs)] if needs else []
+    running = sum(1 for n in nodes if n.kind == "attempt" and n.state == "running")
+    passed = sum(1 for k in by_key if done(k))
+    chips = [("progress", "%d of %d phases passed" % (passed, len(by_key)))]
+    chips += [("running", "%d running" % running)] if running else []
+    chips += [("needs", _count(needs, "question") + " for you")] if needs else []
     chips += [("decisions", _count(len(decs), "decision"))] if decs else []
-    rail = [("plan", plan_state), ("verified", state["verify"])]
+
+    def stage_state(keys: List[str]) -> str:
+        mine_ = [n for n in nodes if n.phase in keys]
+        newest = [n for k in keys for n in [x for x in mine_ if x.kind == "attempt" and x.phase == k][-1:]]
+        return ("needs" if any(n.kind == "ask" and n.state == "needs" for n in mine_) else
+                "pass" if all(done(k) for k in keys) else
+                "running" if any(n.kind == "attempt" and n.state in ("running", "open") for n in mine_) else
+                "fail" if any(n.state in ("fail", "blocked") for n in newest) else "future")
+
+    rail = [("plan", plan_state, "Plan", []), ("verified", state["verify"], "Verified", [])]
     for si, stage in enumerate(stages, 1):
-        mine_ = [n for n in nodes if n.phase in stage]
-        newest = [n for k in stage for n in [x for x in mine_ if x.kind == "attempt" and x.phase == k][-1:]]
-        rail.append(("stage-%d" % si,
-                     "needs" if any(n.kind == "ask" and n.state == "needs" for n in mine_) else
-                     "pass" if all(done(k) for k in stage) else
-                     "running" if any(n.kind == "attempt" and n.state in ("running", "open") for n in mine_) else
-                     "fail" if any(n.state in ("fail", "blocked") for n in newest) else "future"))
-    rail += [("pr", prs[-1].state), ("report", rstate)]
+        rail.append(("stage-%d" % si, stage_state(stage), ("Phases " + ", ".join(stage)) if len(stage) > 1
+                     else "Phase " + stage[0], [stage_state([k]) for k in stage] if len(stage) > 1 else []))
+    rail += [("pr", prs[-1].state, "PR", []), ("report", rstate, "Report", [])]
     retried = {e[1] for e in edges if e[2] == "retry"}
     ordered = sorted(nodes, key=lambda n: (n.col, LANES.index(n.lane), n.row))
     lenses = [(n.nid, "Why is phase %s running again?" % n.phase) for n in ordered
@@ -2080,7 +2166,7 @@ def flow_model(proj: Projection, t: TaskView, decisions: Optional[List[dict]] = 
     lenses += [(n.nid, "What is the join of stage %s waiting for?" % n.nid.split("-", 1)[1]) for n in ordered
                if n.kind == "join" and n.state == "future"][:1]
     lenses += [(n.nid, "What is phase %s waiting for?" % n.phase) for n in ordered if n.kind == "future"][:1]
-    return Flow(cols, nodes, edges, chips, needs, sum(1 for k in by_key if done(k)), len(by_key), rail, lenses)
+    return Flow(cols, nodes, edges, chips, needs, passed, len(by_key), rail, lenses)
 
 
 def flow_causes(flow: Flow, nid: str) -> List[str]:
@@ -2106,77 +2192,219 @@ def _short(text: str, n: int = 22) -> str:
     return text if len(text) <= n else text[:n - 1] + "…"
 
 
-def flow_svg(flow: Flow, lens: Optional[str] = None, causes: Tuple[str, ...] = ()) -> Raw:
-    """The map: lanes top to bottom, column heads, edges (a path with an arrowhead and its label) and nodes (an <a>
-    to the node's drawer with its shape, title, state and loop dots). A lens page adds sel, cause or dim to each node
-    and dim to each edge not between them."""
-    rows = {lane: 1 + max([n.row for n in flow.nodes if n.lane == lane] or [0]) for lane in LANES}
-    top, y = {}, HEAD_H
-    for lane in LANES:
-        top[lane], y = y, y + rows[lane] * ROW_H
-    width = LEFT + len(flow.columns) * COL_W
-    at = {n.nid: (LEFT + n.col * COL_W + (COL_W - NODE_W) // 2, top[n.lane] + n.row * ROW_H + (ROW_H - NODE_H) // 2)
-          for n in flow.nodes}
-    keep = {lens, *causes} if lens else None
-    state, ctx = {n.nid: n.state for n in flow.nodes}, live_ctx()
-    parts = [h("defs", None, h("marker", {"id": "arrow", "viewBox": "0 0 10 10", "refX": "9", "refY": "5",
-                                          "markerWidth": "7", "markerHeight": "7", "orient": "auto-start-reverse"},
-                               h("path", {"d": "M0,0 L10,5 L0,10 z", "class": "arrowhead"})))]
-    for lane in LANES:
-        parts.append(h("g", {"class": "lane", "data-lane": lane},
-                       h("rect", {"x": 0, "y": top[lane], "width": width, "height": rows[lane] * ROW_H}),
-                       h("text", {"x": 10, "y": top[lane] + 22}, LANE_TITLE[lane])))
-    for i, (kind, label) in enumerate(flow.columns):
-        parts.append(h("text", {"class": "col-head", "data-col": i, "data-col-kind": kind, "text-anchor": "middle",
-                                "x": LEFT + i * COL_W + COL_W // 2, "y": 20}, label))
-    for a, b, kind, label in flow.edges:
-        (x1, y1), (x2, y2) = at[a], at[b]
-        if x1 == x2:
-            down = y2 > y1
-            sx, sy, ex, ey = x1 + NODE_W // 2, y1 + (NODE_H if down else 0), x2 + NODE_W // 2, y2 + (0 if down else NODE_H)
-            d = "M%d,%d L%d,%d" % (sx, sy, ex, ey)
+def _lines(text: str, n: int, k: int) -> List[str]:
+    """text word by word in at most k lines of at most n characters; a cut line ends in "…"."""
+    out: List[str] = []
+    for w in text.split():
+        if out and len(out[-1]) + 1 + len(w) <= n:
+            out[-1] += " " + w
         else:
-            sx, sy, ex, ey = x1 + NODE_W, y1 + NODE_H // 2, x2, y2 + NODE_H // 2
-            d = "M%d,%d C%d,%d %d,%d %d,%d" % (sx, sy, sx + 30, sy, ex - 30, ey, ex, ey)
+            out.append(w)
+    out = [_short(x, n) for x in out]
+    if len(out) > k:
+        out = out[:k]
+        out[-1] = out[-1][:n - 1] + "…"
+    return out
+
+
+def _px(v: float) -> str:
+    return format(round(v, 1), "g")
+
+
+ICONS = {   # 16-unit line icons, drawn by the .ico rules
+    "doc": (("path", {"d": "M4 1.5h5.5L13 5v9.5H4z"}), ("path", {"d": "M9.5 1.5V5H13"}), ("path", {"d": "M6 8.5h5M6 11h5"})),
+    "shield": (("path", {"d": "M8 1.5l5.5 2v4.3c0 3.2-2.3 5.6-5.5 6.7-3.2-1.1-5.5-3.5-5.5-6.7V3.5z"}),
+               ("path", {"d": "M5.5 8l1.8 1.8 3.5-3.5"})),
+    "cpu": (("rect", {"x": 4, "y": 4, "width": 8, "height": 8, "rx": 1.5}),
+            ("path", {"d": "M6.5 1.5V4M9.5 1.5V4M6.5 12v2.5M9.5 12v2.5M1.5 6.5H4M1.5 9.5H4M12 6.5h2.5M12 9.5h2.5"})),
+    "fork": (("circle", {"cx": 4.5, "cy": 3, "r": 1.6}), ("circle", {"cx": 4.5, "cy": 13, "r": 1.6}),
+             ("circle", {"cx": 11.5, "cy": 5, "r": 1.6}), ("path", {"d": "M4.5 4.6v6.8M11.5 6.6c0 3-3 3.6-7 4.6"})),
+    "join": (("path", {"d": "M2 3c5 0 6 5 11 5M2 13c5 0 6-5 11-5"}), ("path", {"d": "M10.5 5.6L13.5 8l-3 2.4"})),
+    "ask": (("path", {"d": "M2.5 3h11v8H8l-3 2.5V11H2.5z"}), ("path", {"d": "M6.4 5.6a1.6 1.6 0 1 1 2.1 1.5c-.5.2-.6.5-.6 1"}),
+            ("path", {"d": "M7.9 9.4v.1"})),
+    "eye": (("path", {"d": "M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z"}),
+            ("circle", {"cx": 8, "cy": 8, "r": 2})),
+    "flag": (("path", {"d": "M3.5 14.5V2"}), ("path", {"d": "M3.5 2.5h8l-1.8 3 1.8 3h-8"})),
+    "merge": (("circle", {"cx": 4.5, "cy": 3.5, "r": 1.7}), ("circle", {"cx": 4.5, "cy": 12.5, "r": 1.7}),
+              ("circle", {"cx": 11.5, "cy": 8.5, "r": 1.7}), ("path", {"d": "M4.5 5.2v5.6M4.5 5.5c0 2.5 2.5 3 5.3 3"})),
+    "pen": (("path", {"d": "M10.8 2.2l3 3L6 13H3v-3z"}), ("path", {"d": "M9.3 3.7l3 3"})),
+}
+KIND_ICON = {"plan": "doc", "report": "doc", "note": "doc", "verify": "shield", "attempt": "cpu", "future": "cpu",
+             "next": "cpu", "fork": "fork", "join": "join", "ask": "ask", "review": "eye", "pr": "flag", "merge": "merge",
+             "decision": "pen"}
+
+
+def _elbow(sx: float, sy: float, gx: float, ex: float, ey: float, r: float = 8) -> str:
+    """An orthogonal path with rounded corners: from (sx, sy) along y to x=gx, along x to y=ey, then to x=ex."""
+    if abs(ey - sy) < 1:
+        return "M%s %s H%s" % (_px(sx), _px(sy), _px(ex))
+    h1, h2, v = (1 if gx >= sx else -1), (1 if ex >= gx else -1), (1 if ey > sy else -1)
+    r = min(r, abs(gx - sx), abs(ex - gx), abs(ey - sy) / 2)
+    return "M%s %s H%s Q%s %s %s %s V%s Q%s %s %s %s H%s" % tuple(_px(p) for p in (
+        sx, sy, gx - h1 * r, gx, sy, gx, sy + v * r, ey - v * r, gx, ey, gx + h2 * r, ey, ex))
+
+
+def flow_svg(flow: Flow, lens: Optional[str] = None, causes: Tuple[str, ...] = ()) -> Raw:
+    """The map: four numbered lanes under a row of column heads (a stage's label spans its attempt columns; a column
+    holding a running, open or needed node is marked now), orthogonal edges with rounded corners and an arrowhead per
+    kind, and the nodes: cards (icon, title, second line, loop dots, status chip, small print), tall cards for
+    questions and decisions, pills for forks and joins. Each node is an <a> to its drawer carrying its data; a lens
+    page adds sel, cause or dim to each node and dim to each edge not between them."""
+    ctx = live_ctx()
+    colx: List[Tuple[int, int]] = []
+    x = COL_X0
+    for kind, _, _ in flow.columns:
+        colx.append((x, COL_PILL if kind in PILLS else COL_CARD))
+        x += colx[-1][1]
+    width = x + 10
+    # rows top to bottom; in the You lane the first phase's question sits lowest, next to the run that asks it
+    used = {lane: sorted({n.row for n in flow.nodes if n.lane == lane}, reverse=lane == "you") or [0] for lane in LANES}
+    slot = {lane: TALL_H if any(n.kind in TALLS for n in flow.nodes if n.lane == lane) else CARD_H for lane in LANES}
+    pitch = {lane: slot[lane] + (12 if slot[lane] == TALL_H else 10) for lane in LANES}
+    top: Dict[str, int] = {}
+    lane_h: Dict[str, int] = {}
+    y = HEAD_H
+    for lane in LANES:
+        top[lane], lane_h[lane] = y, 24 + len(used[lane]) * pitch[lane] - (pitch[lane] - slot[lane])
+        y += lane_h[lane]
+    height = y + 4
+    box: Dict[str, Tuple[int, int, int, int]] = {}
+    for n in flow.nodes:
+        left, w = colx[n.col]
+        bw, bh = (PILL_W, PILL_H) if n.kind in PILLS else (CARD_W, TALL_H if n.kind in TALLS else CARD_H)
+        row_top = top[n.lane] + 12 + used[n.lane].index(n.row) * pitch[n.lane]
+        box[n.nid] = (left + (w - bw) // 2, row_top + (slot[n.lane] - bh) // 2, bw, bh)
+    keep = {lens, *causes} if lens else None
+    state, col_of = {n.nid: n.state for n in flow.nodes}, {n.nid: n.col for n in flow.nodes}
+    now = {n.col for n in flow.nodes if n.state in ("running", "open", "needs")}
+    markers = [h("marker", {"id": "ah-" + k, "viewBox": "0 0 10 10", "refX": 8, "refY": 5, "markerWidth": 6.5,
+                            "markerHeight": 6.5, "orient": "auto-start-reverse"},
+                 h("path", {"class": "ah ah-" + k, "d": "M0 1L9 5 0 9z"}))
+               for k in ("flow", "retry", "decision", "ask", "future")]
+    parts = [h("defs", None, h("pattern", {"id": "dots", "width": 16, "height": 16, "patternUnits": "userSpaceOnUse"},
+                               h("circle", {"class": "gd", "cx": 1.5, "cy": 1.5, "r": 1})), *markers),
+             h("rect", {"class": "bg", "x": 0, "y": 0, "width": width, "height": height, "fill": "url(#dots)"})]
+    for i, lane in enumerate(LANES):
+        mid = top[lane] + lane_h[lane] / 2
+        parts += [h("rect", {"class": "lane alt" if i % 2 else "lane", "data-lane": lane, "x": 0, "y": top[lane],
+                             "width": width, "height": lane_h[lane]}),
+                  h("text", {"class": "ln", "x": 14, "y": _px(mid - 10)}, "%02d" % (i + 1)),
+                  h("text", {"class": "lt", "x": 14, "y": _px(mid + 4)}, LANE_TITLE[lane].upper()),
+                  h("text", {"class": "lc", "x": 14, "y": _px(mid + 17)}, LANE_CAPTION[lane])]
+    parts += [h("rect", {"class": "nowcol", "x": colx[c][0] + 4, "y": 5, "width": colx[c][1] - 8, "height": height - 9,
+                         "rx": 10}) for c in sorted(now)]
+    parts.append(h("line", {"class": "lsep", "x1": 100, "y1": HEAD_H, "x2": 100, "y2": height - 4}))
+    i = 0
+    while i < len(flow.columns):
+        j = i + 1
+        while j < len(flow.columns) and flow.columns[j][0] == "attempt" and not flow.columns[j][1]:
+            j += 1
+        left, right = colx[i][0], colx[j - 1][0] + colx[j - 1][1]
+        parts.append(h("text", {"class": "ch", "data-col": i, "data-col-kind": flow.columns[i][0],
+                                "x": _px((left + right) / 2), "y": 19, "text-anchor": "middle"},
+                       _short(flow.columns[i][1].upper(), max(4, int((right - left - 8) / 7.2)))))
+        for c in range(i, j):
+            sub = " · ".join(s for s in (flow.columns[c][2], "now" if c in now else "") if s)
+            if sub:
+                parts.append(h("text", {"class": "cs now" if c in now else "cs", "x": _px(colx[c][0] + colx[c][1] / 2),
+                                        "y": 33, "text-anchor": "middle"}, _short(sub, int((colx[c][1] - 6) / 5.6))))
+        i = j
+    for a, b, kind, label in flow.edges:
+        (ax, ay, aw, ah), (bx, by, bw, bh) = box[a], box[b]
+        if col_of[a] == col_of[b]:
+            down = by > ay
+            lo, hi = (ay + ah, by) if down else (by + bh, ay)
+            if not any(col_of[o] == col_of[a] and o not in (a, b) and box[o][1] < hi and box[o][1] + box[o][3] > lo
+                       for o in box):
+                cx = ax + aw / 2
+                sy, ey = (ay + ah, by - 3) if down else (ay, by + bh + 3)
+                d, lx, ly, anchor = "M%s %s V%s" % (_px(cx), _px(sy), _px(ey)), cx + 7, (sy + ey) / 2, "start"
+            else:   # nodes between them: out of the right side, along the gutter, into the target's right side
+                gx = ax + aw + 9
+                d = _elbow(ax + aw, ay + ah / 2, gx, bx + bw + 3, by + bh / 2, 6)
+                lx, ly, anchor = gx - 4, (ay + ah / 2 + by + bh / 2) / 2, "end"
+        else:
+            fwd = col_of[a] < col_of[b]
+            sx, sy, ex, ey = (ax + aw if fwd else ax), ay + ah / 2, (bx - 3 if fwd else bx + bw + 3), by + bh / 2
+            gx = sx + min(9, (bx - sx) / 2) if fwd else sx - min(9, (sx - bx - bw) / 2)
+            d = _elbow(sx, sy, gx, ex, ey)
+            lx, ly, anchor = ((sx + ex) / 2, sy - 6, "middle") if abs(sy - ey) < 1 else (gx - 4, (sy + ey) / 2, "end")
         dim = keep is not None and not (a in keep and b in keep)
         parts.append(h("g", {"class": "edge %s%s%s" % (kind, " into-running" if state[b] == "running" else "",
                                                        " dim" if dim else ""), "data-from": a, "data-to": b,
                              "data-kind": kind},
-                       h("path", {"d": d, "marker-end": "url(#arrow)"}),
-                       h("text", {"x": (sx + ex) // 2 if x1 == x2 else ex - 8, "y": (sy + ey) // 2 - 4 if x1 == x2
-                                  else ey - 8, "text-anchor": "middle" if x1 == x2 else "end"}, label)
+                       h("path", {"class": "line", "d": d,
+                                  "marker-end": "url(#ah-%s)" % ("decision" if kind == "answer" else kind)}),
+                       h("text", {"class": "el", "x": _px(lx), "y": _px(ly), "text-anchor": anchor}, label)
                        if label else None))
     for n in flow.nodes:
-        x, y0 = at[n.nid]
+        x0, y0, bw, bh = box[n.nid]
         mark = "" if keep is None else " sel" if n.nid == lens else " cause" if n.nid in causes else " dim"
-        body = [h("title", None, "%s: %s" % (n.title, STATE_LABEL[n.state])),
-                h("rect", {"x": x, "y": y0, "width": NODE_W, "height": NODE_H, "rx": 9}),
-                h("text", {"class": "t", "x": x + 9, "y": y0 + 19}, _short(n.title, 16 if n.loop else 22)),
-                h("text", {"class": "s", "x": x + 9, "y": y0 + 38}, STATE_LABEL[n.state])]
-        if n.loop:
-            body += [h("circle", {"class": "dot " + v, "cx": x + NODE_W - 34 + 11 * i, "cy": y0 + 14, "r": 4})
-                     for i, v in enumerate(n.loop)]
-        if n.earlier:
-            body.append(h("text", {"class": "earlier", "x": x, "y": y0 - 3}, "+%d earlier" % n.earlier))
-        el = (next((f.elapsed for f in n.run.facts if f.elapsed is not None), None)
-              if ctx is not None and n.run is not None and n.state == "running" else None)
-        if el is not None and el[1]:
-            full, by = NODE_W - 18, y0 + NODE_H - 8
-            body += [h("rect", {"class": "pbg", "x": x + 9, "y": by, "width": full, "height": 3}),
-                     h("rect", {"class": "pfg", "x": x + 9, "y": by, "height": 3,
-                                "width": int(full * min(1.0, max(0.0, ctx.now - el[0]) / (el[1] * 60))),
-                                "data-elapsed-since": format(el[0], ".3f"), "data-estimate-min": format(el[1], "g"),
-                                "data-full": full})]
-        parts.append(h("a", {"class": "node %s %s%s" % (n.kind, n.state, mark), "id": "n-" + n.nid,
+        shape = "pill" if n.kind in PILLS else "tall" if n.kind in TALLS else "card"
+        icon = [h(tag, attrs) for tag, attrs in ICONS[KIND_ICON.get(n.kind, "doc")]]
+        body = [h("title", None, "%s: %s" % (_label(n), STATE_LABEL[n.state]))]
+        if n.state in ("needs", "running"):
+            body.append(h("rect", {"class": "halo", "x": x0 - 4, "y": y0 - 4, "width": bw + 8, "height": bh + 8,
+                                   "rx": 18 if shape == "pill" else 13}))
+        body.append(h("rect", {"class": "box", "x": x0, "y": y0, "width": bw, "height": bh,
+                               "rx": 14 if shape == "pill" else 10}))
+        if shape == "pill":
+            body += [h("g", {"class": "ico", "transform": "translate(%s %s) scale(.85)" % (x0 + 10, _px(y0 + 7.2))}, *icon),
+                     h("text", {"class": "t", "x": x0 + 29, "y": y0 + 18}, _short(n.title, 10))]
+        else:
+            chip = n.chip or CHIP[n.state]
+            cw = 12 + 4.95 * len(chip)
+            cx0, cy0 = x0 + bw - 8 - cw, y0 + bh - 20
+            body += [h("rect", {"class": "ibox", "x": x0 + 7, "y": y0 + 6, "width": 18, "height": 18, "rx": 5}),
+                     h("g", {"class": "ico", "transform": "translate(%s %s) scale(.875)" % (x0 + 9, y0 + 8)}, *icon),
+                     h("text", {"class": "t", "x": x0 + 31, "y": y0 + 19}, _short(n.title, 18))]
+            if shape == "tall":
+                body += [h("text", {"class": "s q", "x": x0 + 9, "y": _px(y0 + 34 + 12.5 * k)}, line)
+                         for k, line in enumerate(_lines(n.sub, 24, 2))]
+            else:
+                dots = list(n.loop) if n.loop else ["none"] * 3 if n.kind in ("future", "next") else []
+                body.append(h("text", {"class": "s", "x": x0 + 9, "y": y0 + 34}, _short(n.sub, 24)) if n.sub else None)
+                for k, v in enumerate(dots):
+                    cx = x0 + 13 + 11 * k
+                    if k:
+                        body.append(h("line", {"class": "dl", "x1": _px(cx - 7.4), "y1": y0 + 47, "x2": _px(cx - 3.6),
+                                               "y2": y0 + 47}))
+                    body.append(h("circle", {"class": "dot d-" + v, "cx": cx, "cy": y0 + 47, "r": 3.3}))
+                mx = x0 + (42 if dots else 9)
+                room = int((cx0 - mx - 4) / 5.5)
+                if n.meta and room > 2:
+                    body.append(h("text", {"class": "m", "x": mx, "y": y0 + 50}, _short(n.meta, room)))
+            body += [h("rect", {"class": "chip", "x": _px(cx0), "y": cy0, "width": _px(cw), "height": 14, "rx": 7}),
+                     h("text", {"class": "ct", "x": _px(cx0 + cw / 2), "y": _px(cy0 + 10.2), "text-anchor": "middle"},
+                       chip)]
+            el = (next((f.elapsed for f in n.run.facts if f.elapsed is not None), None)
+                  if ctx is not None and n.run is not None and n.state == "running" else None)
+            if el is not None and el[1]:
+                full = CARD_W - 16
+                body += [h("rect", {"class": "pbg", "x": x0 + 8, "y": _px(y0 + 56.5), "width": full, "height": 2,
+                                    "rx": 1}),
+                         h("rect", {"class": "pfg", "x": x0 + 8, "y": _px(y0 + 56.5), "height": 2, "rx": 1,
+                                    "width": int(full * min(1.0, max(0.0, ctx.now - el[0]) / (el[1] * 60))),
+                                    "data-elapsed-since": format(el[0], ".3f"), "data-estimate-min": format(el[1], "g"),
+                                    "data-full": full})]
+            for text, bx_ in ((n.badge, None), ("+%d earlier" % n.earlier if n.earlier else "", x0 + 8)):
+                if text:
+                    tw = 10 + 4.95 * len(text)
+                    left = x0 + bw - 6 - tw if bx_ is None else bx_
+                    body += [h("rect", {"class": "badge", "x": _px(left), "y": y0 - 8, "width": _px(tw), "height": 15,
+                                        "rx": 7.5}),
+                             h("text", {"class": "bt", "x": _px(left + tw / 2), "y": _px(y0 + 2.6),
+                                        "text-anchor": "middle"}, text)]
+        parts.append(h("a", {"class": "node %s %s %s%s" % (shape, n.kind, n.state, mark), "id": "n-" + n.nid,
                              "href": "#d-" + n.nid, "data-node": n.nid, "data-kind": n.kind, "data-lane": n.lane,
                              "data-col": n.col, "data-row": n.row, "data-state": n.state,
                              "data-run": n.run.run_id if n.run is not None else None, "data-phase": n.phase or None,
                              "data-loop": " ".join(n.loop) if n.loop else None, "data-ask": n.ask or None,
                              "data-earlier": n.earlier or None,
                              "data-decision": " ".join(d["id"] for d in n.decisions) or None,
-                             "aria-label": "%s: %s" % (n.title, STATE_LABEL[n.state])}, *body))
-    return h("svg", {"class": "flow", "data-columns": len(flow.columns), "viewBox": "0 0 %d %d" % (width, y),
-                     "width": width, "height": y, "role": "group", "aria-label": "The task's flow"}, *parts)
+                             "aria-label": "%s: %s" % (_label(n), STATE_LABEL[n.state])}, *body))
+    return h("svg", {"class": "flow", "data-columns": len(flow.columns), "viewBox": "0 0 %d %d" % (width, height),
+                     "width": width, "height": height, "role": "group", "aria-label": "The task's flow"}, *parts)
 
 
 def answer_form(t: TaskView, n: FlowNode) -> Raw:
@@ -2185,17 +2413,25 @@ def answer_form(t: TaskView, n: FlowNode) -> Raw:
     base, tid = "/tasks/%s/decisions" % t.task_id, "answer-" + n.nid
     return h("form", {"class": "answer", "data-preview": base + "/preview", "data-commit": base,
                       "data-assignment": n.assignment, "data-kind": "amend"},
-             h("label", {"for": tid}, "Your answer, recorded as an amend of assignment %s. It becomes part of the next "
-               "run's instruction, so it must stand on its own: the question is not copied." % n.assignment),
+             h("h3", None, "Your answer"),
+             h("label", {"for": tid}, "Recorded as an amend of assignment %s. It becomes part of the next run's "
+               "instruction, so it must stand on its own: the question is not copied." % n.assignment),
              h("textarea", {"id": tid, "name": "text", "rows": "3"}),
-             h("button", {"type": "button", "class": "preview"}, "Preview"),
-             h("button", {"type": "button", "class": "send", "disabled": "disabled"}, "Send"),
+             h("div", {"class": "actions"}, h("button", {"type": "button", "class": "preview"}, "Preview"),
+               h("button", {"type": "button", "class": "send", "disabled": "disabled"}, "Send")),
              h("div", {"class": "preview-slot"}), h("p", {"class": "result", "role": "status"}))
 
 
+DRAWER_KIND = {"plan": "PLAN", "verify": "PLAN VERIFIER", "attempt": "EXECUTOR RUN", "future": "PHASE NOT STARTED",
+               "next": "NEXT ATTEMPT", "ask": "QUESTION FROM AN EXECUTOR", "decision": "YOUR DECISION",
+               "review": "REVIEW", "pr": "PR GATE", "report": "TEST REPORT", "merge": "MERGE", "fork": "FORK",
+               "join": "JOIN", "note": "PLAN"}
+
+
 def drawer_html(t: TaskView, n: FlowNode) -> Raw:
-    """The node's drawer (shown by :target): title, status and why, the phase's scope, the loop in words, facts,
-    links, the ask's answer path, and a close link back to the map."""
+    """The node's drawer (shown by :target): what it is, its title and chip, the answer box or path of an open ask,
+    the status and why, the executor's question, the phase's scope, the loop step by step, its records (facts with
+    their sources) and links, and a close link back to the map."""
     ctx = live_ctx()
     live = ctx is not None
     ph = next((p for p in t.phases if p.key == n.phase), None)
@@ -2204,45 +2440,78 @@ def drawer_html(t: TaskView, n: FlowNode) -> Raw:
     if v is not None:
         rows += [("Assignment", v.aid + (" (%s)" % v.label if v.label else "")), ("Revision", str(v.rev)),
                  ("Holds", ", ".join(_hold_text(x) for x in v.holds) or "none")]
-    scope = h("dl", {"class": "scope"}, *[join(h("dt", None, k), h("dd", None, val)) for k, val in rows]) if rows else None
-    loop = h("ul", {"class": "loop"}, *[h("li", {"data-step": step, "data-dot": v}, "%s: %s" % (step, LOOP_WORDS[v]))
-                                        for step, v in zip(("ran", "graded", "verdict"), n.loop)]) if n.loop else None
-    links = [h("li", None, h("a", {"href": _run_href(n.run.anchor)}, "Run " + n.run.run_id))] if n.run is not None else []
-    links += [h("li", None, h("a", {"href": "index.html#" + anchor_id("item-", i.item_id)}, "Open item: " + i.title))
-              for i in t.items if i.open and n.run is not None and i.run_id == n.run.run_id]
-    if live:
-        links += [h("li", None, h("a", {"href": "decisions/" + d["id"]}, "Decision " + d["id"])) for d in n.decisions]
-        links.append(h("li", None, h("a", {"href": "why-%s.html" % n.nid}, "What led here")))
+    kind = " · ".join(s for s in (DRAWER_KIND.get(n.kind, n.kind.upper()), "PHASE " + n.phase if n.phase else "",
+                                  "TRY %d" % n.no if n.no else "") if s)
+    head = h("header", None, h("p", {"class": "kind"}, kind),
+             h("a", {"class": "close", "href": "#flow", "aria-label": "Close the details"}, "×"),
+             h("h2", None, n.title), h("span", {"class": "dchip " + n.state}, n.chip or CHIP[n.state]))
     answer = None
     if n.kind == "ask" and n.state == "needs":
-        if n.answerable:
-            answer = answer_form(t, n)
-        else:
-            answer = h("p", {"class": "answer-path"}, "Answer it in the phase's Decisions (a new plan revision) and run "
-                       "the phase again" + ("." if live else "; for a governed ticket, the live view (govern.py serve) "
-                                                             "can record your answer as an amend."))
-    return h("aside", {"class": "drawer", "id": "d-" + n.nid, "aria-label": n.title},
-             h("h2", None, n.title), h("p", {"class": "status", "data-state": n.state}, "Status: " + STATE_LABEL[n.state]),
-             h("p", {"class": "why"}, n.why), scope, loop, *[fact_html(f) for f in n.facts],
-             h("ul", {"class": "links"}, *links) if links else None, answer,
-             h("a", {"class": "close", "href": "#flow"}, "Close"))
+        answer = (answer_form(t, n) if n.answerable else
+                  h("section", {"class": "answer"}, h("h3", None, "How to answer"),
+                    h("p", {"class": "answer-path"}, "Answer it in the phase's Decisions (a new plan revision) and run "
+                      "the phase again" + ("." if live else "; for a governed ticket, the live view (govern.py serve) "
+                                                          "can record your answer as an amend."))))
+    status = h("section", {"class": "status " + n.state}, h("h3", None, "Status and why"),
+               h("p", {"class": "status", "data-state": n.state}, "Status: " + STATE_LABEL[n.state]),
+               h("p", {"class": "why"}, n.why))
+    asked = (h("section", None, h("h3", None, "The executor asks"), h("blockquote", None, n.ask))
+             if n.kind == "ask" and n.ask and n.ask not in n.why else None)
+    scope = None
+    if ph is not None or rows:
+        scope = h("section", None, h("h3", None, "Scope · what phase %s was asked to do" % ph.key if ph else "Scope"),
+                  h("p", None, h("strong", None, _phase_name(ph))) if ph is not None else None,
+                  h("dl", {"class": "scope"}, *[h("div", None, h("dt", None, k), h("dd", None, val)) for k, val in rows])
+                  if rows else None)
+    loop = (h("section", None, h("h3", None, "Loop"),
+              h("ol", {"class": "loop"}, *[h("li", {"class": dot, "data-step": step, "data-dot": dot},
+                                           h("strong", None, step.capitalize()), " " + LOOP_WORDS[dot])
+                                         for step, dot in zip(("ran", "graded", "verdict"), n.loop)]))
+            if n.loop else None)
+    facts = h("section", None, h("h3", None, "Records"), *[fact_html(f) for f in n.facts]) if n.facts else None
+    links = ([h("a", {"href": _run_href(n.run.anchor)}, "Run %s: report, output and prompt" % n.run.run_id)]
+             if n.run is not None else [])
+    links += [h("a", {"href": "index.html#" + anchor_id("item-", i.item_id)}, "Open item: " + i.title)
+              for i in t.items if i.open and n.run is not None and i.run_id == n.run.run_id]
+    if live:
+        links += [h("a", {"href": "decisions/" + d["id"]}, "Decision " + d["id"]) for d in n.decisions]
+        links.append(h("a", {"href": "why-%s.html" % n.nid}, "What led here"))
+    return h("aside", {"class": "drawer", "id": "d-" + n.nid, "aria-label": "Details: " + _label(n)},
+             head, answer, status, asked, scope, loop, facts, h("footer", None, *links) if links else None)
+
+
+def task_crumbs(t: TaskView) -> Raw:
+    """The way back to the inbox, then the task's plan file."""
+    return h("nav", {"class": "crumbs", "aria-label": "Breadcrumb"}, h("a", {"href": "../../index.html"}, "Open items"),
+             " / " + (os.path.basename(t.plan) if t.plan else t.task_id))
 
 
 def task_tabs(t: TaskView, current: str) -> Raw:
-    """The task's tabs: Open items, Flow (flow.html), Records (index.html) and, live for a task that takes decisions,
-    Decide; the current tab carries aria-current="page"."""
+    """The task's tabs: Flow (flow.html), Records (index.html) and, live for a task that takes decisions, Decide; the
+    current tab carries class on and aria-current="page"."""
     ctx = live_ctx()
-    tabs = [("../../index.html", "Open items", ""), ("flow.html", "Flow", "flow"), ("index.html", "Records", "records")]
+    tabs = [("flow.html", "Flow", "flow"), ("index.html", "Records", "records")]
     if ctx is not None and ctx.ticket is not None:
         tabs.append(("decide", "Decide", "decide"))
-    return h("nav", {"class": "tabs"}, *[h("a", {"href": href, "aria-current": "page" if key == current else None},
-                                           label) for href, label, key in tabs])
+    return h("nav", {"class": "tabs", "aria-label": "Views"},
+             *[h("a", {"href": href, "class": "on" if key == current else None,
+                       "aria-current": "page" if key == current else None}, label) for href, label, key in tabs])
+
+
+def live_badge() -> Optional[Raw]:
+    return h("span", {"class": "live-badge"}, h("span", {"class": "pulse"}), "LIVE") if live_ctx() is not None else None
+
+
+LEGEND_STATES = ("pass", "fail", "running", "needs", "blocked", "superseded", "decision", "future")
+LEGEND_EDGES = (("flow", "work moves on"), ("decision", "your decision"), ("ask", "question to you"),
+                ("retry", "retry"), ("future", "not yet"))
 
 
 def flow_page(proj: Projection, t: TaskView, lens: Optional[str] = None, decisions: Optional[List[dict]] = None) -> str:
-    """tasks/T/flow.html (depth 2): the tabs, the header (title, LIVE badge on live pages, chips), the lens bar and
-    the lens callout (live), the map with its zoom radios, the legend and one drawer per node. The static export
-    passes the decision records placed at its cutoff; a live page reads its context's records and views."""
+    """tasks/T/flow.html (depth 2): the header (crumbs; title, LIVE badge on live pages and chips; the first open
+    question; the tabs and, live, the lens bar), the lens callout, the map with its zoom radios, the legend and one
+    drawer per node. The static export passes the decision records placed at its cutoff; a live page reads its
+    context's records and views."""
     ctx = live_ctx()
     views = None
     if ctx is not None:
@@ -2250,124 +2519,366 @@ def flow_page(proj: Projection, t: TaskView, lens: Optional[str] = None, decisio
     flow = flow_model(proj, t, decisions, views)
     causes = tuple(flow_causes(flow, lens)) if lens else ()
     by = {n.nid: n for n in flow.nodes}
-    head = h("header", {"class": "flow-head"}, h("h1", None, t.title or t.task_id),
-             h("span", {"class": "live-badge"}, "LIVE") if ctx is not None else None,
-             h("ul", {"class": "chips"}, *[h("li", {"class": "chip", "data-chip": k}, v) for k, v in flow.chips]))
+    chips = ([("gov", "Governance on")] if ctx is not None and ctx.ticket is not None else []) + flow.chips
+    cost, tokens = _fact_value(t.facts, "task_cost"), _fact_value(t.facts, "task_tokens")
+    if cost or tokens:
+        chips.append(("cost", " · ".join(s for s in (cost, ("{:,} tokens".format(int(tokens)) if tokens.isdigit()
+                                                            else tokens + " tokens") if tokens else "") if s)))
+    ask = next((n for n in flow.nodes if n.kind == "ask" and n.state == "needs"), None)
+    needs = (h("a", {"class": "needs", "href": "#d-" + ask.nid}, h("span", {"class": "nd"}),
+               "Phase %s asks you: “%s”" % (ask.phase, ask.ask),
+               h("strong", None, "Answer →" if ask.answerable else "How to answer →")) if ask is not None else None)
     lenses = callout = None
     if ctx is not None:
-        lenses = h("nav", {"class": "lenses"}, h("a", {"href": "flow.html"}, "Map"),
-                   *[h("a", {"class": "lens", "data-lens": nid, "href": "why-%s.html" % nid}, q) for nid, q in flow.lenses])
+        lenses = h("nav", {"class": "lenses", "aria-label": "Lenses"}, h("span", {"class": "lab"}, "LENS"),
+                   h("a", {"href": "flow.html", "class": None if lens else "on"}, "Map"),
+                   *[h("a", {"class": "lens on" if nid == lens else "lens", "data-lens": nid,
+                             "href": "why-%s.html" % nid}, q) for nid, q in flow.lenses])
     if lens:
-        q = next((q for nid, q in flow.lenses if nid == lens), "What led to %s?" % by[lens].title)
+        q = next((q for nid, q in flow.lenses if nid == lens), "What led to %s?" % _label(by[lens]))
         callout = h("section", {"class": "callout", "data-lens": lens}, h("h2", None, q),
-                    h("ol", None, *[h("li", {"class": "cause", "data-cause": c}, h("a", {"href": "#d-" + c}, by[c].title),
+                    h("ol", None, *[h("li", {"class": "cause", "data-cause": c}, h("a", {"href": "#d-" + c}, _label(by[c])),
                                       " (%s): %s" % (STATE_LABEL[by[c].state], by[c].why)) for c in causes])
                     if causes else h("p", None, "Nothing before it is waiting or failed."))
-    zoom = [x for key, label in (("fit", "Fit"), ("100", "100%"), ("150", "150%"))
-            for x in (h("input", {"type": "radio", "name": "zoom", "id": "z-" + key,
-                                  "checked": "checked" if key == "fit" else None}),
-                      h("label", {"for": "z-" + key}, label))]
-    legend = h("section", {"class": "legend"}, h("h2", None, "Legend"),
-               h("ul", None, *[h("li", {"class": "lg " + s}, STATE_LABEL[s]) for s in STATE_LABEL]),
-               h("ul", None, *[h("li", {"class": "lg-edge " + k}, k) for k in EDGE_KINDS]),
-               h("p", None, "Loop dots on an attempt: ran · graded · verdict."))
-    body = join(task_tabs(t, "flow"), head, lenses, callout,
-                h("section", {"class": "flow", "id": "flow", "aria-label": "Flow map"}, *zoom,
-                  h("div", {"class": "canvas"}, flow_svg(flow, lens, causes))),
-                legend, h("section", {"class": "drawers"}, *[drawer_html(t, n) for n in flow.nodes]))
-    return page((t.title or t.task_id) + ": flow", 2, cutoff_banner(proj), body)
+    head = h("header", {"class": "taskhead"}, task_crumbs(t),
+             h("div", {"class": "titlerow"}, h("h1", None, t.title or t.task_id), live_badge(),
+               h("ul", {"class": "chips"}, *[h("li", {"class": "chip", "data-chip": k}, v) for k, v in chips])),
+             needs, h("div", {"class": "bar"}, task_tabs(t, "flow"), lenses))
+    zoom = (("out", "−", "Zoom out"), ("100", "100%", "Actual size"), ("in", "+", "Zoom in"))
+    stage = h("section", {"class": "flow stage", "id": "flow", "aria-label": "Flow map"},
+              *[h("input", {"type": "radio", "name": "zoom", "id": "z-" + key, "aria-label": name,
+                            "checked": "checked" if key == "100" else None}) for key, _, name in zoom],
+              h("div", {"class": "zoombar"}, *[h("label", {"for": "z-" + key, "title": name}, text)
+                                               for key, text, name in zoom]),
+              h("div", {"class": "canvas"}, flow_svg(flow, lens, causes)))
+    legend = h("section", {"class": "legend", "aria-label": "Legend"},
+               h("ul", None, *[h("li", {"class": "k " + s}, h("span", {"class": "sw"}), STATE_LABEL[s])
+                               for s in LEGEND_STATES]),
+               h("ul", None, h("li", {"class": "k loopk"}, h("span", {"class": "dots"}, h("i"), h("i"), h("i")),
+                               "loop: ran · graded · verdict"),
+                 *[h("li", {"class": "k e-" + k}, h("span", {"class": "ln"}), text) for k, text in LEGEND_EDGES]))
+    body = join(head, callout, stage, legend, h("section", {"class": "drawers"}, *[drawer_html(t, n) for n in flow.nodes]))
+    return page((t.title or t.task_id) + ": flow", 2, cutoff_banner(proj), body, wide=True)
 
 
-def rail_svg(rail: List[Tuple[str, str]]) -> Raw:
-    """The inbox's rail of a task: one step per plan, verified, stage, PR and report, coloured by state."""
-    return h("svg", {"class": "rail", "viewBox": "0 0 %d 26" % (24 * len(rail)), "width": 24 * len(rail), "height": 26,
-                     "role": "img", "aria-label": ", ".join("%s %s" % (s, STATE_LABEL.get(v, v)) for s, v in rail)},
-             *[h("g", {"class": "step " + v, "data-step": s, "data-state": v},
-                 h("title", None, "%s: %s" % (s, STATE_LABEL.get(v, v))),
-                 h("circle", {"cx": 12 + 24 * i, "cy": 13, "r": 7})) for i, (s, v) in enumerate(rail)])
+def rail_svg(rail: List[Tuple[str, str, str, List[str]]]) -> Raw:
+    """The inbox's rail of a task: one step per plan, verified, stage, PR and report, coloured by state, labelled
+    under it; a parallel stage branches into one dot per phase and joins again."""
+    parts = []
+    for i, (step, st, label, subs) in enumerate(rail):
+        cx = 14 + 92 * i
+        g = [h("title", None, "%s: %s" % (label, STATE_LABEL.get(st, st)))]
+        if i:
+            prev = rail[i - 1]
+            g.append(h("line", {"class": "rl " + ("flow" if prev[1] in ("pass", "done") else "future"),
+                                "x1": cx - 92 + (44 if prev[3] else 9), "y1": 32, "x2": cx - (44 if subs else 9),
+                                "y2": 32}))
+        if subs:
+            m = len(subs)
+            gap = min(21.0, 42.0 / (m - 1))
+            r = min(5.5, gap / 2 - .5)
+            for j, s in enumerate(subs):
+                yj = 32 + (j - (m - 1) / 2) * gap
+                line = "rl " + ("flow" if s in ("pass", "done") else "future")
+                g += [h("path", {"class": line, "d": "M%d 32 Q%d %s %d %s H%d" % (cx - 44, cx - 34, _px(yj), cx - 26,
+                                                                                _px(yj), cx - 7)}),
+                      h("path", {"class": line, "d": "M%d %s H%d Q%d %s %d 32" % (cx + 7, _px(yj), cx + 26, cx + 34,
+                                                                                _px(yj), cx + 44)}),
+                      h("circle", {"class": "rd " + s, "cx": cx, "cy": _px(yj), "r": _px(r)})]
+                if s in ("running", "needs"):
+                    g.append(h("circle", {"class": "rd-halo " + s, "cx": cx, "cy": _px(yj), "r": _px(r + 3)}))
+        else:
+            g.append(h("circle", {"class": "rd " + st, "cx": cx, "cy": 32, "r": 7}))
+            if st in ("running", "needs"):
+                g.append(h("circle", {"class": "rd-halo " + st, "cx": cx, "cy": 32, "r": 10.5}))
+        g.append(h("text", {"class": "rt " + st, "x": cx, "y": 78, "text-anchor": "middle"}, _short(label, 16)))
+        parts.append(h("g", {"class": "step", "data-step": step, "data-state": st}, *g))
+    width = 50 + 92 * (len(rail) - 1)     # room for the last label
+    return h("svg", {"class": "rail", "viewBox": "0 0 %d 86" % width, "width": width, "height": 86, "role": "img",
+                     "aria-label": ", ".join("%s %s" % (label, STATE_LABEL.get(st, st)) for _, st, label, _ in rail)},
+             *parts)
 
 
 FLOW_CSS = """\
-nav.tabs { display: flex; gap: .3rem; flex-wrap: wrap; margin: 0 0 1rem; }
-nav.tabs a { padding: .3rem .8rem; border: 1px solid var(--line); border-radius: 999px; text-decoration: none; }
-nav.tabs a[aria-current="page"] { background: var(--ink); color: var(--paper); border-color: var(--ink); }
-header.flow-head { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1rem; }
-header.flow-head h1 { margin: 0; }
-span.live-badge { background: var(--green); color: #fff; font-weight: 700; font-size: .75rem; padding: .1rem .5rem;
-  border-radius: 4px; letter-spacing: .05em; }
-ul.chips { display: flex; flex-wrap: wrap; gap: .4rem; list-style: none; margin: 0; padding: 0; }
-li.chip { border: 1px solid var(--line); border-radius: 999px; padding: .1rem .6rem; font-size: .85rem; }
-li.chip[data-chip="needs"] { background: var(--amber-soft); border-color: var(--amber); font-weight: 700; }
-nav.lenses { display: flex; flex-wrap: wrap; gap: .5rem; margin: .8rem 0; }
-nav.lenses a { border: 1px dashed var(--line); border-radius: 6px; padding: .2rem .6rem; }
-section.callout { border-left: 4px solid var(--amber); padding: .2rem 1rem; margin: .8rem 0; background: var(--surface); }
-section.flow { margin: 1rem 0; }
-section.flow > input { position: absolute; opacity: 0; }
-section.flow > label { display: inline-block; padding: .15rem .6rem; border: 1px solid var(--line); border-radius: 6px;
-  margin: 0 .3rem .5rem 0; cursor: pointer; font-size: .85rem; }
-section.flow > input:checked + label { background: var(--ink); color: var(--paper); }
-section.flow > input:focus-visible + label { outline: 2px solid var(--focus, #2563eb); outline-offset: 2px; }
-div.canvas { overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); }
-div.canvas svg { display: block; max-width: none; }
-#z-fit:checked ~ div.canvas svg { width: 100%; height: auto; }
-#z-150:checked ~ div.canvas svg { zoom: 1.5; }
-svg.flow { font: 12px system-ui, sans-serif; }
-svg.flow g.lane rect { fill: var(--surface); stroke: var(--line); }
-svg.flow g.lane:nth-of-type(odd) rect { fill: var(--paper); }
-svg.flow g.lane text, svg.flow text.col-head { fill: var(--muted); font-weight: 700; }
-svg.flow g.edge path { fill: none; stroke: var(--muted); stroke-width: 1.5; }
-svg.flow g.edge text { fill: var(--muted); font-size: 11px; }
-svg.flow g.edge.future path { stroke-dasharray: 5 4; opacity: .7; }
-svg.flow g.edge.retry path { stroke: var(--red); }
-svg.flow g.edge.ask path, svg.flow g.edge.answer path { stroke: var(--amber); stroke-dasharray: 2 3; }
-svg.flow g.edge.decision path { stroke: var(--ink); stroke-width: 2; }
-svg.flow .arrowhead { fill: var(--muted); }
-svg.flow a.node rect { fill: var(--paper); stroke: var(--line); stroke-width: 1.5; }
-svg.flow a.node text.t { fill: var(--ink); font-weight: 600; }
-svg.flow a.node text.s, svg.flow a.node text.earlier { fill: var(--muted); font-size: 11px; }
-svg.flow a.node:focus-visible rect, svg.flow a.node:hover rect { stroke: var(--ink); stroke-width: 2.5; }
-svg.flow a.node.pass rect, svg.flow a.node.done rect { stroke: var(--green); }
-svg.flow a.node.fail rect, svg.flow a.node.blocked rect { stroke: var(--red); }
-svg.flow a.node.needs rect { stroke: var(--amber); stroke-width: 3; fill: var(--amber-soft); }
-svg.flow a.node.awaiting rect, svg.flow a.node.running rect, svg.flow a.node.open rect { stroke: var(--amber); }
-svg.flow a.node.future rect, svg.flow a.node.outside rect { stroke-dasharray: 5 4; }
-svg.flow a.node.superseded rect, svg.flow a.node.aborted rect { opacity: .55; }
-svg.flow a.node.decision rect { fill: var(--surface); stroke: var(--ink); }
-svg.flow a.node.refused rect { stroke: var(--red); stroke-dasharray: 2 3; }
-svg.flow .dot { fill: var(--line); }
-svg.flow .dot.ok { fill: var(--green); } svg.flow .dot.fail { fill: var(--red); }
-svg.flow .dot.run, svg.flow .dot.wait, svg.flow .dot.unknown { fill: var(--amber); }
-svg.flow a.node.dim, svg.flow g.edge.dim { opacity: .25; }
-svg.flow a.node.sel rect { stroke: var(--ink); stroke-width: 3.5; }
-svg.flow a.node.cause rect { stroke-width: 3; }
-section.legend ul { display: flex; flex-wrap: wrap; gap: .3rem .9rem; list-style: none; padding: 0; font-size: .85rem; }
-section.drawers aside.drawer { display: none; }
-section.drawers aside.drawer:target { display: block; position: fixed; top: 0; right: 0; bottom: 0; width: min(30rem, 100%);
-  overflow: auto; background: var(--paper); border-left: 1px solid var(--line); padding: 1rem 1.25rem;
-  box-shadow: -6px 0 24px rgba(0, 0, 0, .18); z-index: 10; }
-aside.drawer dl.scope { display: grid; grid-template-columns: max-content 1fr; gap: .2rem .8rem; }
-aside.drawer dl.scope dt { color: var(--muted); }
-aside.drawer dl.scope dd { margin: 0; }
-aside.drawer a.close { display: inline-block; margin-top: 1rem; }
-form.answer textarea { width: 100%; font: inherit; }
-form.answer button { margin: .5rem .5rem 0 0; font: inherit; padding: .3rem .9rem; }
-ul.tasks svg.rail { vertical-align: middle; margin-left: .5rem; }
-svg.rail g.step circle { fill: var(--line); }
-svg.rail g.step.pass circle, svg.rail g.step.done circle { fill: var(--green); }
-svg.rail g.step.fail circle { fill: var(--red); }
-svg.rail g.step.needs circle, svg.rail g.step.running circle, svg.rail g.step.awaiting circle { fill: var(--amber); }
-li.task[data-needs]:not([data-needs="0"]) { border-left: 4px solid var(--amber); padding-left: .5rem; }
+:root {
+  --accent-soft: #ede9fe; --blue: #1d4ed8; --blue-soft: #dbeafe; --lane: #f8fafc; --lane-alt: #f1f5f9; --gd: #d5dce5;
+  --now: rgba(109, 40, 217, .05); --shadow: 0 18px 48px rgba(15, 23, 42, .18);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --accent-soft: #2a1f4a; --blue: #60a5fa; --blue-soft: #10243f; --lane: #0f141b; --lane-alt: #121821; --gd: #1f2731;
+    --now: rgba(167, 139, 250, .06); --shadow: 0 18px 48px rgba(0, 0, 0, .55);
+  }
+}
+main.wide { max-width: none; padding: .6rem 2rem 3rem; }
+main.wide > .titlerow:first-child { margin: .9rem 0 .3rem; }
+.taskhead nav, .bar nav { margin: 0; }
+nav.crumbs { font-size: .8rem; color: var(--muted); }
+.titlerow { display: flex; align-items: center; gap: .7rem; flex-wrap: wrap; margin: .15rem 0 0; }
+.titlerow h1 { font-size: 1.3rem; line-height: 1.25; margin: 0; }
+span.live-badge { display: inline-flex; align-items: center; gap: .35rem; font: 700 .64rem/1 var(--mono);
+  letter-spacing: .08em; color: var(--green); border: 1px solid var(--green); border-radius: 999px;
+  padding: .25rem .5rem .25rem .42rem; }
+span.live-badge .pulse { width: .45rem; height: .45rem; border-radius: 50%; background: var(--green); }
+ul.chips { list-style: none; display: flex; flex-wrap: wrap; gap: .35rem; padding: 0; margin: 0 0 0 .3rem; }
+li.chip { font-size: .76rem; padding: .12rem .55rem; border-radius: 999px; background: var(--neutral-soft);
+  border: 1px solid var(--line-soft); }
+li.chip[data-chip="gov"] { background: var(--accent-soft); color: var(--accent); border-color: transparent; font-weight: 600; }
+li.chip[data-chip="running"] { background: var(--blue-soft); color: var(--blue); border-color: transparent; font-weight: 600; }
+li.chip[data-chip="needs"] { background: var(--amber-soft); color: var(--amber); border-color: transparent; font-weight: 700; }
+a.needs { display: flex; align-items: center; gap: .6rem; margin: .55rem 0 0; padding: .45rem .8rem; border-radius: 10px;
+  border: 1px solid var(--amber); background: var(--amber-soft); color: var(--ink); text-decoration: none;
+  font-size: .86rem; }
+a.needs strong { margin-left: auto; color: var(--amber); white-space: nowrap; }
+a.needs .nd { flex: none; width: .55rem; height: .55rem; border-radius: 50%; background: var(--amber); }
+.bar { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap;
+  margin: .55rem 0 .5rem; border-bottom: 1px solid var(--line); }
+nav.tabs a { display: inline-block; padding: .35rem .8rem; color: var(--muted); text-decoration: none; font-weight: 600;
+  font-size: .85rem; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+nav.tabs a + a, nav.lenses a + a { margin-left: 0; }
+nav.tabs a.on { color: var(--ink); border-bottom-color: var(--accent); }
+nav.lenses { display: flex; align-items: center; flex-wrap: wrap; gap: .3rem; padding-bottom: .3rem; }
+nav.lenses .lab { font: 700 .62rem/1 var(--mono); letter-spacing: .1em; color: var(--muted); margin-right: .15rem; }
+nav.lenses a { font-size: .76rem; padding: .18rem .6rem; border-radius: 999px; border: 1px solid var(--line);
+  color: var(--ink); text-decoration: none; }
+nav.lenses a.on { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+section.callout { margin: 0 0 .55rem; padding: .5rem .85rem; border-radius: 10px; border: 1px solid var(--blue);
+  background: var(--blue-soft); }
+section.callout h2 { margin: 0 0 .2rem; font-size: .92rem; }
+section.callout ol { margin: 0; padding-left: 1.1rem; font-size: .84rem; }
+section.callout p { margin: .2rem 0 0; }
+section.stage { position: relative; }
+section.stage > input { position: absolute; opacity: 0; pointer-events: none; }
+.zoombar { position: absolute; left: .55rem; top: .5rem; z-index: 2; display: flex; border: 1px solid var(--line);
+  border-radius: 8px; overflow: hidden; background: var(--paper); }
+.zoombar label { padding: .12rem .55rem; font: 600 .74rem/1.4 var(--mono); color: var(--muted); cursor: pointer; }
+.zoombar label + label { border-left: 1px solid var(--line); }
+#z-out:checked ~ .zoombar label[for="z-out"], #z-100:checked ~ .zoombar label[for="z-100"],
+#z-in:checked ~ .zoombar label[for="z-in"] { background: var(--ink); color: var(--paper); }
+#z-out:focus-visible ~ .zoombar label[for="z-out"], #z-100:focus-visible ~ .zoombar label[for="z-100"],
+#z-in:focus-visible ~ .zoombar label[for="z-in"] { outline: 3px solid var(--accent); outline-offset: -3px; }
+#z-out:checked ~ div.canvas svg.flow { zoom: .8; }
+#z-in:checked ~ div.canvas svg.flow { zoom: 1.25; }
+div.canvas { overflow: auto; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); }
+svg.flow { display: block; max-width: none; font-family: var(--sans); }
+svg.flow .gd { fill: var(--gd); }
+svg.flow .lane { fill: var(--lane); opacity: .55; }
+svg.flow .lane.alt { fill: var(--lane-alt); opacity: .75; }
+svg.flow .lsep { stroke: var(--line); }
+svg.flow .ln { font: 600 10px var(--mono); fill: var(--muted); }
+svg.flow .lt { font: 800 11px var(--sans); letter-spacing: .08em; fill: var(--ink); }
+svg.flow .lc { font: 9.5px var(--sans); fill: var(--muted); }
+svg.flow .ch { font: 700 10px var(--mono); letter-spacing: .12em; fill: var(--muted); }
+svg.flow .cs { font: 10px var(--sans); fill: var(--muted); }
+svg.flow .cs.now { fill: var(--accent); font-weight: 700; }
+svg.flow .nowcol { fill: var(--now); stroke: var(--accent); stroke-opacity: .35; stroke-dasharray: 4 5; }
+svg.flow .node { --tone: var(--muted); --soft: var(--neutral-soft); cursor: pointer; }
+svg.flow .node .box { fill: var(--paper); stroke: var(--tone); stroke-width: 1.4; }
+svg.flow .node .halo { fill: none; stroke: var(--tone); stroke-width: 2; stroke-opacity: .35; }
+svg.flow .node .ibox { fill: var(--soft); }
+svg.flow .node .ico { fill: none; stroke: var(--tone); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+svg.flow .node .t { font: 650 11px var(--sans); fill: var(--ink); }
+svg.flow .node .s { font: 10px var(--sans); fill: var(--muted); }
+svg.flow .node .s.q { font-style: italic; fill: var(--ink); opacity: .85; }
+svg.flow .node .m { font: 9px var(--mono); fill: var(--muted); }
+svg.flow .node .chip { fill: var(--soft); }
+svg.flow .node .ct { font: 700 8.5px var(--mono); letter-spacing: .04em; fill: var(--tone); }
+svg.flow .node .badge { fill: var(--paper); stroke: var(--tone); }
+svg.flow .node .bt { font: 700 8.5px var(--mono); fill: var(--tone); }
+svg.flow .node .dl { stroke: var(--line); stroke-width: 1.2; }
+svg.flow .node .dot { stroke-width: 1.3; fill: transparent; stroke: var(--line); }
+svg.flow .node .dot.d-ok { fill: var(--green); stroke: var(--green); }
+svg.flow .node .dot.d-fail { fill: var(--red); stroke: var(--red); }
+svg.flow .node .dot.d-run { fill: var(--blue); stroke: var(--blue); }
+svg.flow .node .dot.d-wait { fill: var(--amber); stroke: var(--amber); }
+svg.flow .node .dot.d-unknown { stroke: var(--amber); stroke-dasharray: 2 1.5; }
+svg.flow .node .pbg { fill: var(--blue-soft); }
+svg.flow .node .pfg { fill: var(--blue); }
+svg.flow .node.pass { --tone: var(--green); --soft: var(--green-soft); }
+svg.flow .node.done { --tone: var(--ink); --soft: var(--neutral-soft); }
+svg.flow .node.fail { --tone: var(--red); --soft: var(--red-soft); }
+svg.flow .node.fail .box { fill: var(--red-soft); }
+svg.flow .node.awaiting, svg.flow .node.blocked { --tone: var(--amber); --soft: var(--amber-soft); }
+svg.flow .node.decision { --tone: var(--accent); --soft: var(--accent-soft); }
+svg.flow .node.decision .box { fill: var(--accent-soft); }
+svg.flow .node.needs { --tone: var(--amber); --soft: var(--amber-soft); }
+svg.flow .node.needs .box { stroke-width: 1.8; }
+svg.flow .node.tall.needs .box { fill: var(--amber-soft); }
+svg.flow .node.running, svg.flow .node.open { --tone: var(--blue); --soft: var(--blue-soft); }
+svg.flow .node.running .box { stroke-width: 1.8; }
+svg.flow .node.superseded .box { stroke-dasharray: 5 4; fill: var(--surface); }
+svg.flow .node.superseded .t, svg.flow .node.superseded .s { text-decoration: line-through; fill: var(--muted); }
+svg.flow .node.open .box, svg.flow .node.aborted .box, svg.flow .node.unknown .box,
+svg.flow .node.outside .box { stroke-dasharray: 5 4; }
+svg.flow .node.refused { --tone: var(--red); --soft: var(--red-soft); }
+svg.flow .node.refused .box { fill: var(--red-soft); stroke-dasharray: 2 3; }
+svg.flow .node.future { --tone: var(--line); }
+svg.flow .node.future .box { stroke-dasharray: 5 4; fill: transparent; }
+svg.flow .node.future .t { fill: var(--muted); }
+svg.flow .node.future .ico, svg.flow .node.future .badge { stroke: var(--muted); }
+svg.flow .node.future .ct, svg.flow .node.future .bt { fill: var(--muted); }
+svg.flow a.node:hover .box { stroke-width: 2.6; }
+svg.flow a.node:focus-visible { outline: none; }
+svg.flow a.node:focus-visible .box { stroke: var(--accent); stroke-width: 3; }
+svg.flow .node.dim { opacity: .2; }
+svg.flow .node.sel .box { stroke-width: 3; }
+svg.flow .node.cause .box { stroke-width: 2.2; }
+svg.flow .edge .line { fill: none; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+svg.flow .edge .el { font: 600 9.5px var(--sans); paint-order: stroke; stroke: var(--paper); stroke-width: 4px;
+  stroke-linejoin: round; }
+svg.flow .edge.flow .line { stroke: var(--muted); }
+svg.flow .edge.flow .el, svg.flow .edge.future .el { fill: var(--muted); }
+svg.flow .edge.decision .line, svg.flow .edge.answer .line { stroke: var(--accent); stroke-dasharray: 6 5; stroke-width: 1.7; }
+svg.flow .edge.decision .el, svg.flow .edge.answer .el { fill: var(--accent); }
+svg.flow .edge.ask .line { stroke: var(--amber); stroke-dasharray: 6 5; stroke-width: 1.7; }
+svg.flow .edge.ask .el { fill: var(--amber); }
+svg.flow .edge.retry .line { stroke: var(--red); stroke-dasharray: 6 5; stroke-width: 1.7; }
+svg.flow .edge.retry .el { fill: var(--red); }
+svg.flow .edge.future .line { stroke: var(--line); stroke-dasharray: 2 5; }
+svg.flow .edge.dim { opacity: .14; }
+svg.flow .ah { stroke: none; }
+svg.flow .ah-flow { fill: var(--muted); }
+svg.flow .ah-decision { fill: var(--accent); }
+svg.flow .ah-ask { fill: var(--amber); }
+svg.flow .ah-retry { fill: var(--red); }
+svg.flow .ah-future { fill: var(--line); }
+section.legend { display: flex; flex-wrap: wrap; gap: .35rem 2rem; margin: .5rem 0 0; padding: .45rem .8rem;
+  border: 1px solid var(--line-soft); border-radius: 10px; background: var(--surface); }
+section.legend ul { list-style: none; display: flex; flex-wrap: wrap; gap: .2rem .95rem; padding: 0; margin: 0; }
+section.legend li { font-size: .74rem; display: inline-flex; align-items: center; gap: .35rem; color: var(--muted); }
+section.legend .sw { width: 1.25rem; height: .8rem; border-radius: 4px; border: 1.4px solid var(--muted); }
+section.legend .pass .sw { border-color: var(--green); background: var(--green-soft); }
+section.legend .fail .sw { border-color: var(--red); background: var(--red-soft); }
+section.legend .running .sw { border-color: var(--blue); background: var(--blue-soft); }
+section.legend .needs .sw { border-color: var(--amber); background: var(--amber-soft); }
+section.legend .blocked .sw { border-color: var(--amber); }
+section.legend .superseded .sw { border-style: dashed; background: var(--surface); }
+section.legend .decision .sw { border-color: var(--accent); background: var(--accent-soft); }
+section.legend .future .sw { border-style: dashed; border-color: var(--line); }
+section.legend .dots { display: inline-flex; gap: 3px; }
+section.legend .dots i { width: 7px; height: 7px; border-radius: 50%; background: var(--green); }
+section.legend .dots i:last-child { background: var(--red); }
+section.legend .ln { width: 1.6rem; border-top: 2px solid var(--muted); }
+section.legend .e-decision .ln { border-top: 2px dashed var(--accent); }
+section.legend .e-ask .ln { border-top: 2px dashed var(--amber); }
+section.legend .e-retry .ln { border-top: 2px dashed var(--red); }
+section.legend .e-future .ln { border-top: 2px dotted var(--line); }
+aside.drawer { display: none; position: fixed; top: 12px; right: 12px; bottom: 12px; width: min(400px, calc(100vw - 24px));
+  overflow-y: auto; z-index: 20; background: var(--paper); border: 1px solid var(--line); border-radius: 14px;
+  box-shadow: var(--shadow); padding: .9rem 1.05rem 1.1rem; }
+aside.drawer:target { display: block; }
+aside.drawer header { position: relative; padding-right: 2rem; }
+aside.drawer .kind { margin: 0; font: 700 .64rem/1.3 var(--mono); letter-spacing: .09em; color: var(--muted); }
+aside.drawer h2 { margin: .15rem 0 .35rem; font-size: 1.12rem; line-height: 1.3; }
+aside.drawer a.close { position: absolute; right: 0; top: -.2rem; font-size: 1.4rem; line-height: 1; color: var(--muted);
+  text-decoration: none; padding: .1rem .35rem; border-radius: 6px; }
+aside.drawer a.close:hover { background: var(--neutral-soft); color: var(--ink); }
+.dchip { display: inline-block; font: 700 .64rem/1 var(--mono); letter-spacing: .05em; padding: .3rem .55rem;
+  border-radius: 999px; background: var(--neutral-soft); color: var(--muted); }
+.dchip.pass { background: var(--green-soft); color: var(--green); }
+.dchip.running, .dchip.open { background: var(--blue-soft); color: var(--blue); }
+.dchip.needs, .dchip.awaiting, .dchip.blocked { background: var(--amber-soft); color: var(--amber); }
+.dchip.decision { background: var(--accent-soft); color: var(--accent); }
+.dchip.fail, .dchip.refused { background: var(--red-soft); color: var(--red); }
+aside.drawer section { margin: .85rem 0 0; }
+aside.drawer h3 { margin: 0 0 .3rem; font: 700 .66rem/1.2 var(--mono); letter-spacing: .09em; text-transform: uppercase;
+  color: var(--muted); }
+aside.drawer p { margin: .25rem 0; font-size: .86rem; }
+aside.drawer section.status { padding: .55rem .7rem; border-radius: 10px; border-left: 3px solid var(--line);
+  background: var(--surface); }
+aside.drawer section.status.pass { border-left-color: var(--green); }
+aside.drawer section.status.running, aside.drawer section.status.open { border-left-color: var(--blue); }
+aside.drawer section.status.needs, aside.drawer section.status.awaiting,
+aside.drawer section.status.blocked { border-left-color: var(--amber); }
+aside.drawer section.status.fail, aside.drawer section.status.refused { border-left-color: var(--red); }
+aside.drawer section.status.superseded { border-left-color: var(--muted); }
+aside.drawer section.status.decision { border-left-color: var(--accent); }
+aside.drawer p.status { color: var(--muted); font-size: .78rem; }
+aside.drawer blockquote { margin: .3rem 0; padding: .45rem .7rem; border-left: 3px solid var(--line); font-size: .86rem;
+  background: var(--surface); border-radius: 0 8px 8px 0; overflow-wrap: anywhere; }
+aside.drawer dl { margin: .3rem 0 0; }
+aside.drawer dl div { display: grid; grid-template-columns: 6.2rem 1fr; gap: .5rem; padding: .22rem 0;
+  border-top: 1px solid var(--line-soft); font-size: .82rem; }
+aside.drawer dt { color: var(--muted); }
+aside.drawer dd { margin: 0; overflow-wrap: anywhere; }
+aside.drawer .fact { grid-template-columns: 6.2rem 1fr; gap: .1rem .5rem; padding: .22rem 0; font-size: .82rem; }
+ol.loop { list-style: none; margin: 0; padding: 0; font-size: .83rem; }
+ol.loop li { position: relative; padding: .18rem 0 .18rem 1.2rem; }
+ol.loop li::before { content: ""; position: absolute; left: .1rem; top: .5rem; width: .55rem; height: .55rem;
+  border-radius: 50%; border: 1.5px solid var(--line); }
+ol.loop li.ok::before { background: var(--green); border-color: var(--green); }
+ol.loop li.fail::before { background: var(--red); border-color: var(--red); }
+ol.loop li.run::before { background: var(--blue); border-color: var(--blue); }
+ol.loop li.wait::before { background: var(--amber); border-color: var(--amber); }
+ol.loop li.unknown::before { border-color: var(--amber); border-style: dashed; }
+aside.drawer footer { margin: 1rem 0 0; display: flex; flex-direction: column; gap: .3rem; font-size: .84rem; }
+aside.drawer .answer { margin: .8rem 0 0; padding: .7rem .75rem; border: 1px solid var(--amber); border-radius: 10px;
+  background: var(--amber-soft); }
+aside.drawer .answer h3 { color: var(--amber); }
+aside.drawer form.answer label { display: block; margin: 0 0 .35rem; font-size: .78rem; color: var(--muted); }
+aside.drawer textarea { width: 100%; font: .86rem var(--sans); color: var(--ink); background: var(--paper);
+  border: 1px solid var(--line); border-radius: 8px; padding: .4rem .5rem; resize: vertical; }
+aside.drawer .actions { display: flex; align-items: center; gap: .5rem; margin: .45rem 0 .1rem; }
+aside.drawer button { font: 650 .84rem var(--sans); border-radius: 8px; padding: .4rem .9rem; cursor: pointer; }
+aside.drawer button.send { color: #fff; background: var(--amber); border: 1px solid var(--amber); }
+aside.drawer button.preview { color: var(--amber); background: var(--paper); border: 1px solid var(--amber); }
+aside.drawer button:disabled { opacity: .45; cursor: not-allowed; }
+@media (prefers-color-scheme: dark) { aside.drawer button.send { color: #1a1300; } }
+ul.board { display: grid; gap: .7rem; max-width: 64rem; margin: .8rem 0 0; }
+ul.board > li.task { margin: 0; padding: .65rem .9rem .5rem; border: 1px solid var(--line);
+  border-left: 4px solid var(--line); border-radius: 12px; }
+ul.board > li.task[data-tone="needs"] { border-left-color: var(--amber); }
+ul.board > li.task[data-tone="running"] { border-left-color: var(--blue); }
+ul.board > li.task[data-tone="fail"] { border-left-color: var(--red); }
+ul.board > li.task[data-tone="pass"] { border-left-color: var(--green); }
+a.tkname { color: var(--ink); text-decoration: none; }
+a.tkname:hover strong, a.tkname:focus-visible strong { text-decoration: underline; }
+li.task > span.muted { margin-left: .45rem; }
+svg.rail { display: block; margin: .35rem 0 .1rem; max-width: 100%; height: auto; }
+svg.rail .rl { stroke-width: 1.8; fill: none; }
+svg.rail .rl.flow { stroke: var(--muted); }
+svg.rail .rl.future { stroke: var(--line); stroke-dasharray: 2 4; }
+svg.rail .rd { stroke-width: 1.8; fill: var(--paper); stroke: var(--line); }
+svg.rail .rd.pass, svg.rail .rd.done { stroke: var(--green); fill: var(--green-soft); }
+svg.rail .rd.fail { stroke: var(--red); fill: var(--red-soft); }
+svg.rail .rd.running { stroke: var(--blue); fill: var(--blue); }
+svg.rail .rd.needs { stroke: var(--amber); fill: var(--amber); }
+svg.rail .rd.awaiting { stroke: var(--amber); fill: var(--amber-soft); }
+svg.rail .rd.future, svg.rail .rd.unknown, svg.rail .rd.outside { stroke-dasharray: 3 3; }
+svg.rail .rd-halo { fill: none; stroke-width: 1.8; stroke-opacity: .35; }
+svg.rail .rd-halo.running { stroke: var(--blue); }
+svg.rail .rd-halo.needs { stroke: var(--amber); }
+svg.rail .rt { font: 600 10.5px var(--sans); fill: var(--ink); }
+svg.rail .rt.future, svg.rail .rt.unknown { fill: var(--muted); font-weight: 500; }
+svg.rail .rt.fail { fill: var(--red); }
+svg.rail .rt.running { fill: var(--blue); }
+svg.rail .rt.needs { fill: var(--amber); }
+p.tkstat { margin: 0; display: flex; gap: .7rem; flex-wrap: wrap; align-items: center; font-size: .82rem; }
+.st.running { color: var(--blue); font-weight: 600; }
+.st.fail { color: var(--red); font-weight: 600; }
+.st.needs { color: var(--amber); font-weight: 600; }
+.st.pass { color: var(--green); font-weight: 600; }
+span.need { background: var(--amber-soft); color: var(--amber); font-weight: 700; padding: .08rem .5rem; border-radius: 999px; }
+p.meta { margin: .3rem 0 0; font-size: .76rem; color: var(--muted); }
+p.meta .key, p.meta .state, p.meta .last { font-size: inherit; }
 body[data-paused="yes"] p.live::after { content: " Updates paused while you write an answer."; font-weight: 700; }
-svg.flow rect.pbg { fill: var(--line); stroke: none; }
-svg.flow rect.pfg { fill: var(--amber); stroke: none; }
 @media (prefers-reduced-motion: no-preference) {
-  body[data-version] svg.flow a.node.running rect:not(.pbg):not(.pfg) { animation: flow-pulse 1.6s ease-in-out infinite; }
-  body[data-version] svg.flow g.edge.into-running path { stroke-dasharray: 6 4; animation: flow-dash 1s linear infinite; }
-  @keyframes flow-pulse { 50% { stroke-width: 4; } }
-  @keyframes flow-dash { to { stroke-dashoffset: -10; } }
+  aside.drawer:target { animation: flow-slide .18s ease-out; }
+  body[data-version] svg.flow .node .halo, body[data-version] svg.rail .rd-halo {
+    animation: flow-halo 1.6s ease-in-out infinite; }
+  body[data-version] svg.flow .node .dot.d-run, body[data-version] span.live-badge .pulse,
+  body[data-version] a.needs .nd { animation: flow-blink 1.4s ease-in-out infinite; }
+  body[data-version] svg.flow .edge.into-running .line { stroke-dasharray: 6 5; }
+  body[data-version] svg.flow .edge.decision .line, body[data-version] svg.flow .edge.answer .line,
+  body[data-version] svg.flow .edge.ask .line, body[data-version] svg.flow .edge.into-running .line {
+    animation: flow-march 1.2s linear infinite; }
+  @keyframes flow-halo { 0%, 100% { stroke-opacity: .55; } 50% { stroke-opacity: .06; } }
+  @keyframes flow-blink { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+  @keyframes flow-march { to { stroke-dashoffset: -22; } }
+  @keyframes flow-slide { from { transform: translateX(16px); opacity: 0; } to { transform: none; opacity: 1; } }
 }
 @media (max-width: 40rem) {
-  section.drawers aside.drawer:target { width: 100%; }
+  main.wide { padding: .6rem 1rem 3rem; }
 }
 """
 
