@@ -71,6 +71,21 @@ linkrepo(){ newrepo 'python3 tests/test_a.py'; mv "$R/tests/test_a.py" "$R/tests
 accplan(){ newrepo true; printf 'build/\n' >> "$R/.gitignore"; printf 'b\n' > "$R/b.txt"; git -C "$R" add -A; git -C "$R" commit -qm ign
   printf '# Plan\n## Phase 1 - change a\nExecutor: deepseek-flash\nFiles: a.py\nAcceptance:\n- `grep -q y a.py`\n- `%s`\n' "$1" > "$R/PLAN_T.md"
   approve PLAN_T.md "$R" || exit 1; }
+# keep NAME MAKE: $R as MAKE leaves it (MAKE: a function that makes a repository and one run in it, the run's id in ID
+# and its output in $T/out.txt), made by MAKE on the first call in this process and kept as $T/tpl/NAME with the output
+# and the id; later calls copy all three back instead. A run's record lives in $R/.git, so each check gets its own copy
+# of the same run; a section run alone makes its own. Sets ID. NAME holds a hyphen, which newrepo's keys never do.
+keep(){ local k="$T/tpl/$1"
+  if [ -d "$k" ]; then rm -rf "$R"; cp -Rp "$k" "$R" && cp -p "$k.out" "$T/out.txt" && IFS= read -r ID < "$k.id" \
+    || { echo "setup failed: copy of $k"; exit 1; }; return; fi
+  "$2"; rm -rf "$k"; cp -Rp "$R" "$k" && cp -p "$T/out.txt" "$k.out" && printf '%s\n' "$ID" > "$k.id" \
+    || { echo "setup failed: keep $k"; exit 1; }; }
+# yrun: newrepo 'grep -q y a.py' and one fake run that appends y to a.py (its id in RID); keep shares the run
+ymake(){ newrepo 'grep -q y a.py'; run 'echo y >> a.py'; ID=$(rid); }
+yrun(){ keep run-y ymake; RID=$ID; }
+# smake, lmake: sessionrun on newrepo 'python3 tests/test_a.py' (keep sess-a smake) or on linkrepo (keep link-a lmake)
+smake(){ newrepo 'python3 tests/test_a.py'; sessionrun; ID=$BID; }
+lmake(){ linkrepo; sessionrun; ID=$BID; }
 
 if sel N; then echo "== N. network"
 pyblock <<'EOF'
@@ -161,14 +176,14 @@ $DP --review "$RID" --packet --repo "$R" > "$T/pk.txt" 2>&1; PK=$(sed -n 's/^PAC
 [ -f "$PK" ] && grep -q '^+y$' "$PK" && ! grep -q 'test_new\|^+y = 3' "$PK" \
   && ok "the review packet's diff shows only the executor's change on a dirty start" || bad "dirty-start packet diff '$PK'"
 # a run recorded before 3.1.0 (no start tree) and a run whose trees git gc pruned: no PASS and no review
-newrepo 'grep -q y a.py'; run 'echo y >> a.py'; RID=$(rid)
+yrun
 python3 -I -c 'import json, sys; p = sys.argv[1]; m = json.load(open(p)); [m.pop(k, None) for k in ("start_tree", "candidate")]; json.dump(m, open(p, "w"))' "$R/.git/concord/$RID/meta.json"
 $DP --verdict "$RID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?; $DP --review "$RID" --packet --repo "$R" > "$T/pk.txt" 2>&1; RP=$?
 [ $RC -eq 7 ] && grep -qF "recorded before 3.1.0" "$T/v.txt" && [ $RP -eq 2 ] && grep -qF "run the phase again" "$T/pk.txt" \
   && ok "a run recorded before 3.1.0: PASS refused (exit 7) and review refused (exit 2), both saying to run the phase again" \
   || { bad "legacy run: verdict rc=$RC review rc=$RP"; cat "$T/v.txt" "$T/pk.txt"; }
 # git gc prunes a candidate no ref holds; a clean start tree is HEAD's tree and stays, a dirty one goes too
-newrepo 'grep -q y a.py'; run 'echo y >> a.py'; RID=$(rid)
+yrun
 git -C "$R" -c gc.reflogExpire=now gc -q --prune=now
 $DP --verdict "$RID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?; $DP --review "$RID" --packet --repo "$R" > "$T/pk.txt" 2>&1; RP=$?
 newrepo 'grep -q y a.py'; printf 'n = 1\n' > "$R/new.py"; run 'echo y >> a.py'; RID2=$(rid)
@@ -209,7 +224,7 @@ $DP --grade "$RID" --repo "$R" > "$T/g.txt" 2>&1; RC=$?
 # PASS judges the grade it records: a failing regrade lands after the verdict read the passing one, while the verdict
 # waits for the run's meta lock. The verdict pause point holds the verdict until the test holds that lock; released, the
 # verdict must wait for it (1 s with no exit code), and the regrade is written before the lock is let go.
-newrepo 'grep -q y a.py'; run 'echo y >> a.py'; RID=$(rid); rm -rf "$T/vp"; mkdir -p "$T/vp"
+yrun; rm -rf "$T/vp"; mkdir -p "$T/vp"
 ( CONCORD_TEST_PAUSE="verdict:$T/vp" $DP --verdict "$RID" PASS --repo "$R" > "$T/v.txt" 2>&1; echo $? > "$T/vp/rc" ) & VP=$!
 python3 -I - "$R/.git/concord/$RID" "$T/vp" <<'PY'; READY=$?
 import fcntl, json, os, sys, time
@@ -267,7 +282,7 @@ $DP --verdict "$RID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
   && ok "the same grading file's target keeps its content but loses its executable bit after the run: PASS refused (exit 7)" \
   || { bad "ignored grader target chmod -x: PASS rc=$RC verdict=$(meta "$RID" verdict)"; cat "$T/v.txt"; }
 # --grade refuses a change outside the run's write scope and lists it
-newrepo 'grep -q y a.py'; run 'echo y >> a.py'; RID=$(rid)
+yrun
 echo z >> "$R/b.py"
 $DP --grade "$RID" --repo "$R" > "$T/g.txt" 2>&1; RC=$?
 [ $RC -ne 0 ] && grep -qF "b.py" "$T/g.txt" && ok "--grade refuses a tree that differs from the start outside the write scope, naming the path" \
@@ -319,7 +334,7 @@ while [ -n "$CP" ] && kill -0 "$CP" 2>/dev/null && [ $SECONDS -lt $END ]; do sle
 fi
 
 if sel A; then echo "== A. acceptance after run"
-newrepo 'grep -q y a.py'; run 'echo y >> a.py'; RID=$(rid)
+yrun
 line "acceptance after run:" "1/1 pass" && [ "$(meta "$RID" acceptance_after_rc)" = "[0]" ] \
   && ok "post-run acceptance: 1/1 pass, rc stored" || { bad "post-run acceptance: $(grep -i 'after run' "$T/out.txt") rc=$(meta "$RID" acceptance_after_rc)"; }
 $DP --verdict "$RID" FAIL --repo "$R" > "$T/v.txt" 2>&1
@@ -340,13 +355,13 @@ cp -p "$SRC/executors.conf" "$T/concord/executors.conf"; fake_env
 $DP --verdict "$RID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
 [ -z "$(grep -i 'acceptance after run' "$T/out.txt")" ] && [ $RC -eq 7 ] && [ "$(verdict_of "$RID")" = "None" ] \
   && ok "PASS refused (exit 7) when a command has no result from after the run (post-run acceptance off)" || { bad "missing result: rc=$RC verdict=$(verdict_of "$RID")"; cat "$T/v.txt"; }
-newrepo 'grep -q y a.py'; run 'echo y >> a.py'; RID=$(rid)
+yrun
 $DP --verdict "$RID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
 [ "$(meta "$RID" acceptance_after_rc)" = "[0]" ] && [ $RC -eq 0 ] && [ "$(verdict_of "$RID")" = "PASS" ] && ! grep -qF "(forced)" "$T/v.txt" \
   && ok "every result from after the run is the expected one: PASS recorded, not forced" || { bad "green run: rc=$RC"; cat "$T/v.txt"; }
 ! has "NO CHANGES" && ok "a run with changes prints no NO CHANGES line" || bad "false NO CHANGES"
 # acceptance passed at the run's end, then the file is edited so it would fail: the old exit 0 is stale evidence
-newrepo 'grep -q y a.py'; run 'echo y >> a.py'; RID=$(rid)
+yrun
 printf 'z = 3\n' > "$R/a.py"
 $DP --verdict "$RID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
 [ "$(meta "$RID" acceptance_after_rc)" = "[0]" ] && [ $RC -eq 7 ] && [ "$(verdict_of "$RID")" = "None" ] && grep -qF "a.py" "$T/v.txt" \
@@ -359,10 +374,7 @@ $DP --verdict "$RID" PASS --force --note "owner accepts" --repo "$R" > "$T/v.txt
 [ $RC -eq 0 ] && [ "$(verdict_of "$RID")" = "PASS" ] && grep -qF "PASS (forced)" "$T/v.txt" \
   && ok "--force still records the stale PASS, marked forced" || { bad "forced stale PASS rc=$RC"; cat "$T/v.txt"; }
 # a grading file (a Test plan home the acceptance command runs) edited after --end so it would fail: same stale evidence
-newrepo 'python3 tests/test_a.py'
-$DP --begin 1 --label implementer --plan PLAN_T.md --repo "$R" > "$T/b.txt" 2>&1
-BID=$(sed -n 's/.*concord.py --end \([^ ]*\).*/\1/p' "$T/b.txt" | tail -1)
-echo y >> "$R/a.py"; $DP --end "$BID" --repo "$R" > "$T/out.txt" 2>&1
+keep sess-a smake; BID=$ID
 printf 'raise SystemExit(1)\n' > "$R/tests/test_a.py"
 $DP --verdict "$BID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
 [ "$(meta "$BID" acceptance_after_rc)" = "[0]" ] && [ $RC -eq 7 ] && [ "$(verdict_of "$BID")" = "None" ] && grep -qF "tests/test_a.py" "$T/v.txt" \
@@ -378,8 +390,8 @@ $DP --verdict "$BID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
 [ "$(meta "$BID" acceptance_after_rc)" = "[0]" ] && [ $RC -eq 7 ] && grep -qF "tests/test_a.py" "$T/v.txt" \
   && ok "a grading script loses its executable bit after --end: PASS refused (exit 7), the file named" \
   || { bad "grading script chmod -x after --end: rc=$RC verdict=$(verdict_of "$BID")"; cat "$T/v.txt"; }
-newrepo 'python3 tests/test_a.py'
-sessionrun; cp "$R/tests/test_a.py" "$R/tests/real_a.py"; rm "$R/tests/test_a.py"; ln -s real_a.py "$R/tests/test_a.py"
+keep sess-a smake; BID=$ID
+cp "$R/tests/test_a.py" "$R/tests/real_a.py"; rm "$R/tests/test_a.py"; ln -s real_a.py "$R/tests/test_a.py"
 $DP --verdict "$BID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
 [ $RC -eq 7 ] && grep -qF "tests/test_a.py" "$T/v.txt" \
   && ok "a grading script replaced after --end by a symlink with the same bytes: PASS refused (exit 7), the file named" \
@@ -394,16 +406,16 @@ $DP --verdict "$BID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
   && ok "a grading script replaced during the run by a symlink with the same bytes: run rejected, PASS refused (exit 7), the file named" \
   || { bad "grading script swapped for a symlink during the run: rc=$RC verdict=$(verdict_of "$BID")"; cat "$T/v.txt"; }
 # a symlinked grading script is compared by its link text and by the script it points to (not itself a grading file)
-linkrepo; sessionrun
+keep link-a lmake; BID=$ID
 $DP --verdict "$BID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
 [ $RC -eq 0 ] && [ "$(verdict_of "$BID")" = "PASS" ] \
   && ok "an unchanged symlinked grading script: PASS recorded" || { bad "unchanged symlinked grader: rc=$RC"; cat "$T/v.txt"; }
-linkrepo; sessionrun; printf 'raise SystemExit(1)\n' > "$R/tests/real_a.py"
+keep link-a lmake; BID=$ID; printf 'raise SystemExit(1)\n' > "$R/tests/real_a.py"
 $DP --verdict "$BID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
 [ "$(meta "$BID" acceptance_after_rc)" = "[0]" ] && [ $RC -eq 7 ] && grep -qF "tests/real_a.py" "$T/v.txt" \
   && ok "the script a symlinked grading file points to is edited after --end: PASS refused (exit 7), the changed script named" \
   || { bad "link target edited after --end: rc=$RC verdict=$(verdict_of "$BID")"; cat "$T/v.txt"; }
-linkrepo; sessionrun; chmod -x "$R/tests/real_a.py"
+keep link-a lmake; BID=$ID; chmod -x "$R/tests/real_a.py"
 $DP --verdict "$BID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
 [ $RC -eq 7 ] && grep -qF "tests/real_a.py" "$T/v.txt" \
   && ok "the script a symlinked grading file points to loses its executable bit after --end: PASS refused (exit 7), the changed script named" \
@@ -447,18 +459,18 @@ $DP --verdict "$RID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
 [ $RC -eq 7 ] && [ "$(verdict_of "$RID")" = "None" ] && grep -qF "scratch.txt" "$T/v.txt" \
   && ok "acceptance leaving a new untracked file outside the ignored output: PASS refused (exit 7), the file named" \
   || { bad "untracked acceptance write accepted: rc=$RC verdict=$(verdict_of "$RID")"; cat "$T/v.txt"; }
+# two expected-red commands in one run: tests/red.py fails (a red result, which PASS takes only with a --note), and
+# no-such-command-zq7 cannot run (exit 127: no red result, which no --note turns into one)
 newrepo 'true'
-printf '# Plan\n## Phase 1 - tests first\nExecutor: deepseek-flash\nFiles: a.py\nAcceptance:\n- `python3 tests/red.py` (fails until phase 2)\n' > "$R/PLAN_T.md"
+printf '# Plan\n## Phase 1 - tests first\nExecutor: deepseek-flash\nFiles: a.py\nAcceptance:\n- `python3 tests/red.py` (fails until phase 2)\n- `no-such-command-zq7` (fails until phase 2)\n' > "$R/PLAN_T.md"
 printf 'import sys\nsys.exit(1)\n' > "$R/tests/red.py"; approve PLAN_T.md "$R" || exit 1
 run 'echo y >> a.py'; RID=$(rid)
 $DP --verdict "$RID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
-[ "$(meta "$RID" acceptance_after_rc)" = "[1]" ] && [ $RC -ne 0 ] && [ "$(verdict_of "$RID")" = "None" ] \
-  && ok "an expected-red command that fails: PASS without --note is refused, nothing recorded" || { bad "expected-red, no note: rc=$RC verdict=$(verdict_of "$RID")"; cat "$T/v.txt"; }
-printf '# Plan\n## Phase 1 - tests first\nExecutor: deepseek-flash\nFiles: a.py\nAcceptance:\n- `no-such-command-zq7` (fails until phase 2)\n' > "$R/PLAN_T.md"; approve PLAN_T.md "$R" || exit 1
-run 'echo z >> a.py'; RID=$(rid)
-$DP --verdict "$RID" PASS --note "no-such-command-zq7 fails: not written yet" --repo "$R" > "$T/v.txt" 2>&1; RC=$?
-[ "$(meta "$RID" acceptance_after_rc)" = "[127]" ] && [ $RC -ne 0 ] && [ "$(verdict_of "$RID")" = "None" ] \
-  && ok "an expected-red command that exits 127 (not runnable) is not red: PASS refused even with a --note" || { bad "exit 127: rc=$RC verdict=$(verdict_of "$RID") after=$(meta "$RID" acceptance_after_rc)"; cat "$T/v.txt"; }
+[ "$(meta "$RID" acceptance_after_rc)" = "[1, 127]" ] && [ $RC -ne 0 ] && [ "$(verdict_of "$RID")" = "None" ] && grep -qF -- "--note" "$T/v.txt" \
+  && ok "an expected-red command that fails: PASS without --note is refused, saying it needs one, nothing recorded" || { bad "expected-red, no note: rc=$RC verdict=$(verdict_of "$RID") after=$(meta "$RID" acceptance_after_rc)"; cat "$T/v.txt"; }
+$DP --verdict "$RID" PASS --note "the phase 2 tests fail: not written yet" --repo "$R" > "$T/v.txt" 2>&1; RC=$?
+[ $RC -ne 0 ] && [ "$(verdict_of "$RID")" = "None" ] && grep -qF "no-such-command-zq7" "$T/v.txt" && ! grep -qF "tests/red.py" "$T/v.txt" \
+  && ok "an expected-red command that exits 127 (not runnable) is not red: PASS refused even with a --note, naming that command alone" || { bad "exit 127: rc=$RC verdict=$(verdict_of "$RID")"; cat "$T/v.txt"; }
 fi
 
 if sel S; then echo "== S. review skips generated files"
@@ -507,7 +519,7 @@ print("  ok   diff_hunks: header-like content lines, quoted non-ASCII paths"
       if not problems else "  FAIL diff hunks: " + "; ".join(problems))
 sys.exit(1 if problems else 0)
 EOF
-newrepo 'grep -q y a.py'; run 'echo y >> a.py'; RID=$(rid)
+yrun
 cat > "$T/rev.txt" <<'EOF'
 REVIEW-JSON
 {"findings": [

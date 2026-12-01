@@ -21,7 +21,7 @@ bash tests/package_test.sh
 bash tests/demo_test.sh
 ```
 
-A suite runs on its own as `bash concord/tests/<name>_test.sh`; several suites can run at once. `prgate`, `papers` and `govern_live` also take section names as arguments to run a part (`--sections` lists them), the way `run_all.sh` splits them.
+A suite runs on its own as `bash concord/tests/<name>_test.sh`; several suites can run at once. `prgate`, `papers`, `govern_live`, `govern_steer`, `worktree`, `delta` and `guards` also take section names as arguments to run a part (`--sections` lists them), the way `run_all.sh` splits them.
 
 | The change touches | Run locally |
 |---|---|

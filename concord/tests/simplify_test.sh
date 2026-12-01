@@ -45,12 +45,15 @@ rid(){ sed -n 's/^DELEGATE RESULT \([^ ]*\).*/\1/p' "$T/out.txt" | head -1; }
 pk(){ sed -n 's/^PACKET \([^ ]*\).*/\1/p' "$T/out.txt" | head -1; }
 sec(){ sed -n "/^## $1/,/^## /p" "$2"; }
 tokens(){ tr ' ,():|' '\n' | grep -qxF -- "$1"; }
-newrepo(){ rm -rf "$R"; mkdir -p "$R/tests"; (
+# newrepo: a repository with a.py, b.py, tests/test_a.py, tests/test_b.py and cases.md committed, made on the first call
+# and kept as $T/tpl before anything else touches it; later calls copy that to the same path
+newrepo(){ rm -rf "$R"; if [ -d "$T/tpl" ]; then cp -Rp "$T/tpl" "$R" || { echo "setup failed: copy of $T/tpl"; exit 1; }; return; fi
+  mkdir -p "$R/tests"; (
   cd "$R" && git init -q -b main && git config user.email t@t && git config user.name t
   printf 'x = 1\n' > a.py; printf 'y = 2\n' > b.py; printf 'assert True\n' > tests/test_a.py
   printf 'assert True\n' > tests/test_b.py; printf 'case 1\n' > cases.md
   printf '.claude/\n' > .gitignore
-  git add -A && git commit -qm init ); }
+  git add -A && git commit -qm init ) && cp -Rp "$R" "$T/tpl" || { echo "setup failed: newrepo"; exit 1; }; }
 tplan(){ cat > "$R/PLAN_T.md" <<P
 # Plan
 ## Test plan
@@ -100,14 +103,7 @@ $DP --review-pr 5 --packet --repo "$P" > "$T/out.txt" 2>&1; PK=$(pk)
 [ -n "$PK" ] && [ -f "$PK" ] && grep -qF "$MARK_B" "$PK" \
   && ok "B.2 the PR packet carries the REVIEW.md prompt" \
   || bad "B.2 packet '$PK' marker=$(grep -cF "$MARK_B" "$PK" 2> /dev/null)"
-newrepo; tplan a.py   # a fork run: it starts at a snapshot commit that holds earlier uncommitted work
-( cd "$R" && echo '# earlier' >> a.py && git commit -qam snapshot ) || { echo "setup failed: snapshot"; exit 1; }
-run 'echo "# r" >> a.py'; RID=$(rid)
-( cd "$R" && git reset -q --soft HEAD~1 ) || { echo "setup failed: reset"; exit 1; }
-$DP --review "$RID" --packet --repo "$R" > "$T/out.txt" 2>&1; PK=$(pk)
-[ -n "$PK" ] && grep -qF '+# r' "$PK" && ! grep -qF '+# earlier' "$PK" \
-  && ok "B.3 a run whose start commit is no ancestor of HEAD shows only its own change" \
-  || bad "B.3 packet '$PK' earlier=$(grep -cF '# earlier' "$PK" 2> /dev/null)"
+# B.3 (a start commit no ancestor of HEAD) is kept by papers_test.sh's "start commit no longer an ancestor of HEAD and the created file deleted since: the packet still holds the run's graded change" and "the review packet's diff shows only the executor's change on a dirty start"
 fi
 
 if sel D; then echo "== D. After: takes the leading phase numbers"
@@ -168,10 +164,7 @@ fi
 
 if sel F; then echo "== F. acceptance files come from the Test plan and the repo's Cases file"
 printf '# repo: binding facts\nCases: cases.md\n' > "$T/concord/repo-notes/repo.md"
-newrepo; tplan a.py
-run 'echo "# r" >> a.py; echo "# t" >> tests/test_a.py'; RID=$(rid)
-line "REJECTED (not graded)" "tests/test_a.py" \
-  && ok "F.1 an edit of a Test plan Home file is outside the write scope: the run is rejected" || { bad "F.1 not rejected"; head -3 "$T/out.txt"; }
+# F.1 (an edit of a Test plan Home file rejects the run) is kept by "F.6 an edit of a Test plan Home file is outside the write scope (the run is rejected), and an escaped pipe in a cell leaves the Home column in place": the same run, an escaped pipe added
 newrepo; tplan a.py
 run 'echo "# r" >> a.py; echo "# t" >> tests/test_b.py'
 RID=$(rid); python3 -I -c "import json,sys; g=json.load(open(sys.argv[1]))['grading_files']; sys.exit(0 if g and 'tests/test_b.py' not in g else 1)" "$R/.git/concord/$RID/meta.json" \
@@ -189,7 +182,7 @@ line "REJECTED (not graded)" "cases.md" \
 newrepo; tplan a.py 'mode full\|edit'
 run 'echo "# r" >> a.py; echo "# t" >> tests/test_a.py'
 line "REJECTED (not graded)" "tests/test_a.py" \
-  && ok "F.6 an escaped pipe in a Test plan cell leaves the Home column in place" \
+  && ok "F.6 an edit of a Test plan Home file is outside the write scope (the run is rejected), and an escaped pipe in a cell leaves the Home column in place" \
   || { bad "F.6 not rejected"; head -3 "$T/out.txt"; }
 fi
 

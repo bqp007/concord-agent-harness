@@ -5,7 +5,8 @@
 # sees (its open and note findings, decisions and assumptions are checked as units), records Claude reviews with
 # --review-record (the answer quotes its packet), keeps every severity, keeps a low review's MEDIUM as a note, retries
 # one unparsable answer, and shows the CURRENT plan phase.
-# No network: fake qwen reviewer/executor, fake gh, local bare origin.
+# No network: fake qwen reviewer/executor. The PR path (a ledger per PR in a real PR review) is checked in
+# pr_review_test.sh.
 # Run: bash ~/.claude/concord/tests/protocol_test.sh   (exit 0 = all passed).
 set -u
 SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
@@ -22,14 +23,7 @@ echo ran >> "$T/calls"; printf '%s\n' "$1" > "$T/last_prompt.txt"
 if [ -f "$T/garbage" ]; then n=$(cat "$T/garbage"); if [ "$n" -gt 0 ]; then echo $((n-1)) > "$T/garbage"; echo "I think this change looks fine overall."; exit 0; fi; fi
 cat "${FAKE_REVIEW:-$T/rev_fix.json}"
 EOF
-cat > "$T/bin/gh" <<'EOF'
-#!/bin/sh
-[ "$1" = pr ] && [ "$2" = view ] || exit 1
-n=$(printf '%s' "$3" | sed -E 's|.*/pull/||; s|.*#||')
-[ -f "$T/pr$n.json" ] && cat "$T/pr$n.json" && exit 0
-echo "no pull requests found for $3" >&2; exit 1
-EOF
-chmod +x "$T/bin/qwen" "$T/bin/gh"
+chmod +x "$T/bin/qwen"
 # The /usr/bin git and python3 are xcrun shims; inside the macOS sandbox xcrun cannot write its cache and prints
 # "couldn't create cache file" on stderr, which pollutes captured output. Prefer the developer dir's real binaries.
 XDEV="$(xcode-select -p 2>/dev/null)"; [ -n "$XDEV" ] && [ -x "$XDEV/usr/bin/git" ] && [ -x "$XDEV/usr/bin/python3" ] && export PATH="$XDEV/usr/bin:$PATH"
@@ -274,6 +268,10 @@ EOF
 
 echo "== review run: schema, dispatcher verdict, ledger"
 newrepo; run 'echo y >> a.py'; RID=$(rid); RUN="$R/.git/concord/$RID"
+# the repository as this run left it (no review, no ledger yet): two blocks below start from a copy of it at the
+# same path
+RID0=$RID; rm -rf "$T/repo0"; cp -Rp "$R" "$T/repo0" || { echo "setup failed: copy of the run's repository"; exit 1; }
+fresh0(){ rm -rf "$R" && cp -Rp "$T/repo0" "$R" || { echo "setup failed: restore of the run's repository"; exit 1; }; RID=$RID0; RUN="$R/.git/concord/$RID"; }
 rm -f "$T/calls"; review "$RID"; RC=$?; RV=$(rv); RVD="$R/.git/concord/$RV"
 [ $RC -eq 0 ] && [ "$(calls)" = 1 ] && grep -q '^\[HIGH\] a.py:L2: off by one. Fix: use <=. Repro: clamp(2) -> expected 2; got 1. {F1}$' "$RVD/report.md" \
   && grep -q '^\[NOTE\] a.py:L2: no guard for empty. Fix: guard it. {F2} (auto: no reproduction, was MEDIUM)$' "$RVD/report.md" \
@@ -327,7 +325,8 @@ review "$RID"; RV=$(rv); RVD="$R/.git/concord/$RV"
 grep -q "ORIGINAL-PURPOSE" "$RVD/prompt.txt" && ! grep -q "not found in plan" "$T/out.txt" && ok "phase gone from the plan: prompt falls back to the dispatch snapshot, no stderr noise" || bad "no snapshot fallback / noise"
 mv "$R/PLAN_T.md.bak" "$R/PLAN_T.md"
 $DP --review ledger --via qwen --model fake/m --repo "$R" > "$T/out.txt" 2>&1; RC=$?
-[ $RC -eq 2 ] && ! has Traceback && ok "--review ledger: refused (exit 2), the ledger directory is not a run" || bad "ledger dir as run rc=$RC"
+[ $RC -eq 2 ] && has "ledger is not a run" && ! has Traceback && ok "--review ledger: refused (exit 2), the ledger directory is not a run" \
+  || { bad "ledger dir as run rc=$RC"; tail -2 "$T/out.txt"; }
 
 echo "== --review-record keeps every severity; a finding outside the diff is labeled, not downgraded"
 cat > "$T/rev_s14.json" <<'EOF'
@@ -339,7 +338,7 @@ REVIEW-JSON
  ], "clauses": [], "tests": [], "verdict": "BLOCK"}
 END-REVIEW-JSON
 EOF
-newrepo; run 'echo y >> a.py'; RID=$(rid); RUN="$R/.git/concord/$RID"
+fresh0
 record "$RID" reviewer-opus55 "$T/rev_s14.json" "$R" > "$T/out.txt" 2>&1; RC=$?; REP=$(mj "$RUN/meta.json" 'm["reviews"][-1]["report"]')
 [ $RC -eq 0 ] && [ "$(mj "$RUN/meta.json" '(m["reviews"][-1]["highs"], m["reviews"][-1]["blockers"], m["reviews"][-1]["verdict"])')" = "(2, 1, 'BLOCK')" ] \
   && grep -q '^\[HIGH\] a.py:L40:.*outside diff' "$REP" && ! grep -q 'was HIGH\|was BLOCKER' "$REP" \
@@ -354,7 +353,7 @@ newrepo low; run 'echo y >> a.py'; RID=$(rid); review "$RID" "$T/rev_med.json"; 
   || { bad "low MEDIUM: verdict text or the note is missing ('$RV')"; cat "$RVD/report.md" 2>/dev/null; }
 
 echo "== --review-record quotes the packet it answers"
-newrepo; run 'echo y >> a.py'; RID=$(rid); RUN="$R/.git/concord/$RID"
+fresh0
 $DP --review "$RID" --packet --repo "$R" > "$T/out.txt" 2>&1; PK1=$(sed -n 's/^PACKET \(.*\)$/\1/p' "$T/out.txt" | head -1)
 echo '# changed between the packets' >> "$R/a.py"
 $DP --review "$RID" --packet --repo "$R" > "$T/out.txt" 2>&1; PK2=$(sed -n 's/^PACKET \(.*\)$/\1/p' "$T/out.txt" | head -1)
@@ -372,24 +371,11 @@ sign "$T/a.json" "$PK1"; $DP --review-record "$RID" --reviewer reviewer-opus55 -
 sign "$T/a.json" "$PK2"; $DP --review-record "$RID" --reviewer reviewer-opus55 --file "$T/a.json" --repo "$R" > "$T/out.txt" 2>&1; RC=$?
 [ $RC -eq 0 ] && grep -qF "$(pksha "$PK2")" "$RUN/meta.json" && ok "an answer quoting the second packet is recorded against the second" || { bad "record against packet 2: rc=$RC"; cat "$T/out.txt"; }
 
-echo "== PR path: ledger per PR, packet carries it"
-O="$T/origin.git"; C="$T/clone"
-git init -q --bare -b main "$O" && git clone -q "$O" "$C" 2> /dev/null && ( set -e; cd "$C" && git config user.email t@t && git config user.name t
-  printf 'x = 1\n' > a.py; printf '.claude/\n' > .gitignore; git add -A && git commit -qm init && git push -q origin main
-  git checkout -qb pr7; printf 'x = 2\n' > a.py; git add -A && git commit -qm pr7 && git push -q origin HEAD:refs/pull/7/head; git checkout -q main ) \
-  || { echo "setup failed: pr repo"; exit 1; }
-H7=$(git -C "$O" rev-parse refs/pull/7/head)
-printf '{"baseRefName": "main", "headRefOid": "%s", "title": "t", "body": "b"}\n' "$H7" > "$T/pr7.json"
-FAKE_REVIEW="$T/rev_fix.json" $DP --review-pr 7 --via qwen --model fake/m --repo "$C" > "$T/out.txt" 2>&1; RC=$?
-PRL="$C/.git/concord/ledger/pr7.json"
-[ $RC -eq 0 ] && [ -f "$PRL" ] && [ "$(mj "$PRL" '[f["id"] for f in m["findings"]]')" = "['F1', 'F2']" ] \
-  && ok "PR review writes ledger pr7.json" || { bad "pr ledger rc=$RC"; tail -3 "$T/out.txt"; }
-$DP --review-pr 7 --packet --repo "$C" > "$T/out.txt" 2>&1
-PK=$(sed -n 's/^PACKET \([^ ]*\).*/\1/p' "$T/out.txt" | head -1)
-[ -f "$PK" ] && grep -q "^Review ledger pr7" "$PK" && grep -q "REVIEW-JSON" "$PK" && grep -q "F1 \[HIGH\] a.py:L2: off by one" "$PK" \
-  && ok "Opus packet carries the PR ledger and the JSON instructions" || bad "packet '$PK' without ledger"
-$DP --pr-status 7 --repo "$C" > "$T/out.txt" 2>&1
-has "FINDINGS OPEN" && has "1 HIGH" && ok "--pr-status reads the rendered report (1 HIGH open)" || { bad "pr-status"; cat "$T/out.txt"; }
+# The PR path's checks (ledger per PR, the packet carries it, --pr-status reads the report) went to
+# pr_review_test.sh, whose PR 7 runs make the same calls: the keepers are pr_review "the flash review writes its HIGH
+# to the PR's own ledger pr7.json as open F1", "the PR packet carries the PR's ledger with its open F1, and the
+# REVIEW-JSON answer format" and "--pr-status counts the open HIGHs the three flash reviews at the head recorded (F1,
+# F2, F3: 3 HIGH)".
 
 echo "passed $pass, failed $fail"
 [ $fail -eq 0 ]

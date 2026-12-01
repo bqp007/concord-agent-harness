@@ -47,10 +47,14 @@ mj(){ python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); print(eval
 meta(){ mj "$RUNS/$1/meta.json" "m.get('$2')"; }
 conf(){ cp -p "$SRC/executors.conf" "$T/concord/executors.conf"; fake_env; for l in "$@"; do printf '%s\n' "$l" >> "$T/concord/executors.conf"; done; }
 printf 'REVIEW-JSON\n{"findings": [], "clauses": [], "tests": [], "verdict": "CLEAN"}\nEND-REVIEW-JSON\n' > "$T/clean.txt"
-# newrepo NAME PLAN-TEXT: a fresh repository at $T/NAME holding PLAN_B.md (R and RUNS point at it), the plan approved
-newrepo(){ R="$T/$1"; RUNS="$R/.git/concord"; rm -rf "${R:?}"; mkdir -p "$R" && ( cd "$R" && git init -q -b main && git config user.email t@t \
-  && git config user.name t && printf 'x = 1\n' > a.py && printf 'b = 1\n' > b.py && printf '.claude/\n' > .gitignore \
-  && printf '%b' "$2" > PLAN_B.md && git add a.py b.py .gitignore && git commit -qm init ) || { echo "setup failed: $1"; exit 1; }
+# newrepo NAME PLAN-TEXT: a fresh repository at $T/NAME holding PLAN_B.md (R and RUNS point at it), the plan approved.
+# Each one is a copy of one committed base (a.py, b.py, .gitignore) made once; the base has no checkout id yet, so each
+# repository still gets its own at its approval.
+newrepo(){ R="$T/$1"; RUNS="$R/.git/concord"; rm -rf "${R:?}"
+  [ -d "$T/base.repo" ] || { mkdir -p "$T/base.repo" && ( cd "$T/base.repo" && git init -q -b main && git config user.email t@t \
+    && git config user.name t && printf 'x = 1\n' > a.py && printf 'b = 1\n' > b.py && printf '.claude/\n' > .gitignore \
+    && git add a.py b.py .gitignore && git commit -qm init ); } || { echo "setup failed: base repository"; exit 1; }
+  cp -Rp "$T/base.repo" "$R" && printf '%b' "$2" > "$R/PLAN_B.md" || { echo "setup failed: $1"; exit 1; }
   approve PLAN_B.md "$R" || exit 1; }
 # phase N ACCEPTANCE-LINES [EXTRA-FIELDS]: one phase on a.py
 phase(){ printf '## Phase %s - p%s\nExecutor: deepseek-flash\nRisk: low\n%sFiles: a.py\n%s\n' "$1" "$1" "${3:-}" "$2"; }
@@ -193,9 +197,12 @@ begin 2; RC=$?
   && ok "G an interrupted lock write (a truncated lock) refuses the next run (exit 2) instead of reading as free" \
   || { bad "G truncated lock read as free: rc=$RC"; cat "$T/out.txt"; }
 newrepo g2 "$(phase 1 'Acceptance:\n- `true`')"
-for i in $(seq 1 24); do ( $DP 1 --plan PLAN_B.md --via qwen --model fake/m --dry-run --repo "$R" > "$T/g$i.out" 2>&1; echo $? > "$T/g$i.rc" ) & done; wait
+# Six starts name their folders within the same second (one second for 4 to 24 starts on a loaded Mac; six share a
+# second while they spread over less than 4 s), so they race for one name; a create that is not exclusive loses
+# folders in every trial at 4, 6, 8 or 24 starts.
+for i in $(seq 1 6); do ( $DP 1 --plan PLAN_B.md --via qwen --model fake/m --dry-run --repo "$R" > "$T/g$i.out" 2>&1; echo $? > "$T/g$i.rc" ) & done; wait
 NBAD=$(cat "$T"/g*.rc | grep -vcx 0); NDIR=$(ls "$RUNS" | grep -c -- '-dry-')
-[ "$NBAD" = 0 ] && [ "$NDIR" = 24 ] && ok "G 24 parallel runs of one phase in one second: 24 folders, no crash" \
+[ "$NBAD" = 0 ] && [ "$NDIR" = 6 ] && ok "G 6 parallel runs of one phase in one second: 6 folders, no crash" \
   || { bad "G parallel run folders: $NBAD failed, $NDIR folders"; grep -h "Error" "$T"/g*.out | sort | uniq -c | head -3; }
 fi
 
@@ -306,9 +313,10 @@ fi
 
 if sel N; then echo "== N. run folders are private to their owner"
 newrepo n1 "$(phase 1 'Acceptance:\n- `grep -q r a.py`')"
-run 1 --no-baseline; N1=$(rid)
+# a dry run's folder comes from the call that makes an executor run's (new_run_dir in cmd_run), at a fraction of the cost
+run 1 --dry-run; N1=$(sed -n 's/^DRY RUN \([^ ]*\)$/\1/p' "$T/out.txt" | head -1)
 MODES=$(python3 -I -c 'import os,sys; print(" ".join(oct(os.stat(p).st_mode & 0o777) for p in sys.argv[1:]))' "$RUNS" "$RUNS/$N1")
-[ "$MODES" = "0o700 0o700" ] && ok "N the runs root and a run folder are created owner-only (0700)" || bad "N run folder modes: $MODES"
+[ -n "$N1" ] && [ "$MODES" = "0o700 0o700" ] && ok "N the runs root and a run folder are created owner-only (0700)" || bad "N run folder modes: $MODES (run '$N1')"
 fi
 
 echo

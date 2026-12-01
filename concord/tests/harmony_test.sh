@@ -92,14 +92,19 @@ mkdir -p "$T/outside" && printf '{"phase": "1", "repo": "x"}\n' > "$T/outside/me
   && printf 'r\n' > "$T/outside/report.md" && printf 'REVIEW-JSON\n{"findings": [], "clauses": [], "tests": [], "verdict": "CLEAN"}\nEND-REVIEW-JSON\n' > "$T/clean.txt"
 tree_sha(){ ( cd "$1" && find . -type f | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 ); }
 OUT_SHA=$(tree_sha "$T/outside")
-# runid NAME ARGS: ARGS with @ replaced by each hostile run id; each must exit 2 with "no such run"
+# runid NAME ARGS: ARGS with @ replaced by each run id in IDS; each must exit 2 with "no such run"
 runid(){ local name=$1 v a n=0; shift
-  for v in "$LONG" .. . a/b "$T/outside"; do
+  for v in "${IDS[@]}"; do
     local args=(); for a in "$@"; do if [ "$a" = @ ]; then args+=("$v"); else args+=("$a"); fi; done
     fc "${args[@]}" && has "no such run" || { n=$((n+1)); echo "    $name '${v:0:24}': rc=$RC $(tail -1 "$T/out.txt" | cut -c1-100)"; }
   done
-  [ $n -eq 0 ] && ok "1 $name: an over-long name, '..', '.', 'a/b' and an outside folder exit 2 'no such run'" || bad "1 $name ($n of 5 values)"; }
+  [ $n -eq 0 ] && ok "1 $name: $WHAT exit 2 'no such run'" || bad "1 $name ($n of ${#IDS[@]} values)"; }
+IDS=("$LONG" .. . a/b "$T/outside"); WHAT="an over-long name, '..', '.', 'a/b' and an outside folder"
 runid --show --show @
+# Every other run-id flag reads its id through the same find_run before anything else uses it, so one value per flag
+# proves the routing: the outside folder holds a meta.json, a state.json and a report.md, so a flag that bypassed
+# find_run would take it for a run (and the tree hash below would catch a write through it).
+IDS=("$T/outside"); WHAT="an outside folder as the run id (find_run, as for --show)"
 runid --restore --restore @
 runid --mutate --mutate @
 runid --end --end @
@@ -107,36 +112,38 @@ runid --abort --abort @
 runid --verdict --verdict @ PASS
 runid --review-record --review-record @ --reviewer x --file "$T/clean.txt"
 runid "--review --packet" --review @ --packet
-# On a case-insensitive filesystem (the macOS default) LEDGER and Ledger name the review ledger folder.
+# On a case-insensitive filesystem (the macOS default) LEDGER and Ledger name the review ledger folder. find_run
+# refuses any case of the name before it looks at the filesystem, so the refusal is the same on every filesystem.
 mkdir -p "$R/.git/concord/ledger"; n=0
-for args in "--show Ledger" "--restore LEDGER" "--mutate LEDGER" "--end LEDGER" "--abort LEDGER" \
-  "--verdict LEDGER PASS" "--review-record LEDGER --reviewer x --file $T/clean.txt" "--review Ledger --packet"; do
-  fc $args && { has "no such run" || has "ledger is not a run"; } || { n=$((n+1)); echo "    $args: rc=$RC $(tail -1 "$T/out.txt" | cut -c1-100)"; }
+for args in "--show Ledger" "--review LEDGER --packet"; do
+  fc $args && has "ledger is not a run" || { n=$((n+1)); echo "    $args: rc=$RC $(tail -1 "$T/out.txt" | cut -c1-100)"; }
 done
-[ $n -eq 0 ] && ok "1 a case variant of the ledger name (LEDGER, Ledger) exits 2 on every run-id flag" || bad "1 ledger case variants ($n of 8)"
+[ $n -eq 0 ] && ok "1 a case variant of the ledger name (Ledger, LEDGER) exits 2 'ledger is not a run' (find_run, which every run-id flag goes through)" \
+  || bad "1 ledger case variants ($n of 2)"
 fc --verdict "" PASS && has "no such run" && ok "1 --verdict with an empty run id: exit 2 'no such run'" \
   || bad "1 --verdict '': rc=$RC $(tail -1 "$T/out.txt" | cut -c1-100)"
 [ "$(tree_sha "$T/outside")" = "$OUT_SHA" ] && ok "1 a folder outside the runs root is never written through a run id" \
   || { bad "1 the outside folder was changed"; ls -la "$T/outside"; }
 printf '# P\n## Phase 1 - x (P1 <- S1)\nExecutor: qwen\nFiles: a.py\n\377\376\n' > "$R/PLAN_bad.md"
 printf '# P\n' > "$R/PLAN_locked.md"; chmod 000 "$R/PLAN_locked.md"
-# plan NAME ARGS: ARGS with @ replaced by an over-long plan name, a plan that is not UTF-8 and an unreadable plan
+# plan NAME ARGS: ARGS with @ replaced by each plan in PLANS (an over-long plan name, a plan that is not UTF-8, an
+# unreadable plan)
 plan(){ local name=$1 a n=0 v want; shift
-  for v in "$LONG" PLAN_bad.md PLAN_locked.md; do
+  for v in "${PLANS[@]}"; do
     case "$v" in PLAN_bad.md) want="plan is not UTF-8 text";; PLAN_locked.md) want="plan not readable";; *) want="plan not found";; esac
     local args=(); for a in "$@"; do if [ "$a" = @ ]; then args+=("$v"); else args+=("$a"); fi; done
     fc "${args[@]}" && has "$want" || { n=$((n+1)); echo "    $name '${v:0:24}': rc=$RC $(tail -1 "$T/out.txt" | cut -c1-100)"; }
   done
-  [ $n -eq 0 ] && ok "1 $name: an over-long plan name, a non-UTF-8 plan and an unreadable plan exit 2 with the reason" \
-    || bad "1 $name ($n of 3 values)"; }
+  [ $n -eq 0 ] && ok "1 $name: $WHAT exit 2 with the reason" || bad "1 $name ($n of ${#PLANS[@]} values)"; }
+PLANS=("$LONG" PLAN_bad.md PLAN_locked.md); WHAT="an over-long plan name, a non-UTF-8 plan and an unreadable plan"
 plan --lint --lint 1 --plan @ --dry-run --via qwen --model fake/m
+# --begin and a run read the plan through the same read_plan (load_plan_phase) as --lint: one value each proves it
+PLANS=(PLAN_bad.md); WHAT="a non-UTF-8 plan (read_plan, as for --lint)"
 plan --begin --begin 1 --plan @
 plan "a run" 1 --plan @ --via qwen --model fake/m --dry-run
-chmod 644 "$R/PLAN_locked.md"     # the tree capture (git add -A) must read every file of the checkout
-run "echo y >> a.py"; G=$(rid)
-$DP --show "$G" --repo "$R" > "$T/out.txt" 2>&1; RC1=$?; $DP --show last --repo "$R" > "$T/out.txt" 2>&1; RC2=$?
-[ -n "$G" ] && [ $RC1 -eq 0 ] && [ $RC2 -eq 0 ] && ok "1 a real run id and 'last' still resolve (characterization)" \
-  || bad "1 real run id rc=$RC1/$RC2 id='$G'"
+# 'a real run id and last still resolve' went: every check that names a run resolves it through find_run, here
+# harmony "8 an untouched run restores a.py; a second --restore after a new edit changes nothing" (a real id) and
+# grading_state "an out-of-scope edit of a skip-worktree file rejects the run, and the real index keeps the bit" (--end last)
 fi
 
 if sel 4; then
@@ -148,12 +155,12 @@ res(){ $DP --resolve "$1" 2>&1 | python3 -I -c 'import json,sys; d=json.load(sys
   && ok "4 free-glm-flash -> opencode/glm-5.3-flash-free, free tier" || bad "4 free-glm-flash: $(res free-glm-flash | tail -1)"
 [ "$(res zen-glm)" = "opencode/glm-5.3|OpenCode Zen credits" ] && [ "$(res deepseek-flash)" = "opencode-go/deepseek-v4.1-flash#high|OpenCode Go subscription allowance" ] \
   && ok "4 zen-glm stays Zen credits, deepseek-flash stays Go (characterization)" || bad "4 labels: $(res zen-glm) / $(res deepseek-flash)"
+# one run whose log holds both refusals: the report names every refusal it finds (provider_refusals), so each line is
+# its own check
 mkrepo "$BASIC"
-run "echo 'Error: Free usage limit reached. Add credits to continue.'"
+run "echo 'Error: Free usage limit reached. Add credits to continue.'; echo 'Error: usage limit exceeded'"
 has "PROVIDER LIMIT: the Zen free tier's daily limit is used up" && ok "4 'Free usage limit reached' is a PROVIDER LIMIT, not an executor failure" \
   || { bad "4 free limit"; grep -E 'PROVIDER|limit' "$T/out.txt" | head -3; }
-mkrepo "$BASIC"
-run "echo 'Error: usage limit exceeded'"
 has "PROVIDER LIMIT: the subscription allowance is used up" && ok "4 'usage limit exceeded' keeps its line (characterization)" \
   || { bad "4 go limit"; grep -E 'PROVIDER|limit' "$T/out.txt" | head -3; }
 fi
@@ -223,8 +230,8 @@ FAKE_WT_FAIL=1 PATH="$T/gitbin:$PATH" $WT new T2 --repo "$M2" --no-fetch > "$T/o
   && ok "6 a failed new removes the branch it made and the empty worktree folder" || { bad "6 rollback rc=$RC"; git -C "$M2" branch; ls "$M2/.claude/worktrees"; }
 [ $RC -eq 2 ] && has "wt: git worktree add " && has "failed: fatal: simulated failure after the branch was made" \
   && ! has "Traceback" && ok "6 a failed add exits 2 with git's own message" || { bad "6 add message rc=$RC"; tail -3 "$T/out.txt"; }
-$WT new T2 --repo "$M2" --no-fetch > "$T/out.txt" 2>&1; RC=$?
-[ $RC -eq 0 ] && has "branch feature/T2 (new from harness/main at $HS)" && ok "6 a retry after a failed new starts clean" || { bad "6 retry rc=$RC"; cat "$T/out.txt"; }
+# 'a retry after a failed new starts clean' went: a failed new makes only the branch and the folder before the add
+# (wt.py cmd_new), and harmony "6 a failed new removes the branch it made and the empty worktree folder" checks both
 $WT new T4 --repo "$M2" --no-fetch --base HEAD > "$T/out.txt" 2>&1; RC=$?
 [ $RC -eq 0 ] && has "branch feature/T4 (new from HEAD at $LS)" && ok "6 --base is used as given (HEAD, not the remote default)" || { bad "6 --base rc=$RC"; cat "$T/out.txt"; }
 $WT new T9 --repo "$M2" --no-fetch --branch bad..name > "$T/out.txt" 2>&1; RC=$?
@@ -234,13 +241,14 @@ $WT new T9 --repo "$M2" --no-fetch --branch bad..name > "$T/out.txt" 2>&1; RC=$?
 M4="$T/main4"; rm -rf "$M4"; gitrepo "$M4"
 ( cd "$M4" && printf 'x\n' > a && git add a && git commit -qm one && git checkout -q --detach && git checkout -q main ) > /dev/null 2>&1
 NB=$(git -C "$M4" for-each-ref refs/heads | wc -l | tr -d ' '); n=0
-for v in -m -f '@{-1}'; do
+# -f is refused by the same check-ref-format --branch as -m (git: "'-f' is not a valid branch name"), so -m stands for both
+for v in -m '@{-1}'; do
   $WT new T13 --repo "$M4" --no-fetch "--branch=$v" > "$T/out.txt" 2>&1; RC=$?
   [ $RC -eq 2 ] && [ "$(git -C "$M4" symbolic-ref --short HEAD)" = main ] && [ "$(git -C "$M4" for-each-ref refs/heads | wc -l | tr -d ' ')" = "$NB" ] \
     && [ ! -e "$M4/.claude/worktrees/T13" ] || { n=$((n+1)); echo "    --branch=$v: rc=$RC $(tail -1 "$T/out.txt" | cut -c1-100)"; }
 done
-[ $n -eq 0 ] && ok "6 a --branch git reads as an option or as another commit (-m, -f, @{-1}): exit 2, no branch renamed or made" \
-  || bad "6 option-like --branch ($n of 3)"
+[ $n -eq 0 ] && ok "6 a --branch git reads as an option or as another commit (-m, @{-1}): exit 2, no branch renamed or made" \
+  || bad "6 option-like --branch ($n of 2)"
 FAKE_RACE="$M2/.claude/worktrees/T12" FAKE_RACE_BASE=harness/main PATH="$T/gitbin:$PATH" $WT new T12 --repo "$M2" --no-fetch > "$T/out.txt" 2>&1; RC=$?
 [ $RC -eq 2 ] && [ "$(git -C "$M2" rev-parse -q --verify --short=7 refs/heads/feature/T12)" = "$HS" ] \
   && [ "$(git -C "$M2/.claude/worktrees/T12" symbolic-ref --short HEAD 2>/dev/null)" = feature/T12 ] \
@@ -260,8 +268,8 @@ FAKE_WT_FAIL=1 PATH="$T/gitbin:$PATH" $WT new T3 --repo "$M2" --no-fetch > "$T/o
   && ok "6 a failed new never deletes a branch that existed before (characterization)" || bad "6 existing branch rc=$RC"
 [ ! -e "$M2/.claude/worktrees/T3" ] && ok "6 a failed new on an existing branch removes the empty folder it left" \
   || { bad "6 existing-branch folder left"; rm -rf "$M2/.claude/worktrees/T3"; }
-$WT new T3 --repo "$M2" --no-fetch > "$T/out.txt" 2>&1; RC=$?
-[ $RC -eq 0 ] && has "branch feature/T3 (existing at $LS)" && ok "6 an existing branch: 'existing at <sha>'" || { bad "6 existing rc=$RC"; cat "$T/out.txt"; }
+# 'an existing branch: existing at <sha>' went: harmony "6 a tag named like the existing branch: the branch's sha is
+# printed" is an existing branch too and asserts the same 'existing at <sha>' line
 git -C "$M2" branch feature/T11 HEAD && git -C "$M2" tag feature/T11 harness/main
 $WT new T11 --repo "$M2" --no-fetch > "$T/out.txt" 2>&1; RC=$?
 [ $RC -eq 0 ] && has "branch feature/T11 (existing at $LS)" && [ "$(git -C "$M2/.claude/worktrees/T11" rev-parse --short=7 HEAD)" = "$LS" ] \
@@ -303,22 +311,27 @@ fi
 if sel 8; then
 echo "== 8 --restore puts back only what the run left, in the checkout the run belongs to"
 mkrepo "$BASIC"; run "echo y >> a.py"; G=$(rid); [ -n "$G" ] || { echo "setup failed: run"; cat "$T/out.txt"; exit 1; }
+# The checks below up to the deleted-file one each start from the repository exactly as this run left it: a copy of the
+# whole checkout (the run folder, its meta.json and backup, the plan approval, a.py) is put back at the same path,
+# which the run recorded, before each of them.
+S8="$T/repo8"; rm -rf "$S8"; cp -Rp "$R" "$S8" || { echo "setup failed: copy of the run's repository"; exit 1; }
+fresh8(){ rm -rf "$R" && cp -Rp "$S8" "$R" || { echo "setup failed: restore of the run's repository"; exit 1; }; }
 echo "z = 9" >> "$R/a.py"; EDITED=$(cat "$R/a.py")
 $DP --restore "$G" --repo "$R" > "$T/out.txt" 2>&1; RC=$?
 [ "$(cat "$R/a.py")" = "$EDITED" ] && has "not restored" && has "a.py" \
   && ok "8 a hand edit made after the run: --restore leaves a.py as it is and lists it as not restored" || { bad "8 later edit overwritten rc=$RC: $(tr '\n' '|' < "$R/a.py")"; cat "$T/out.txt"; }
-mkrepo "$BASIC"; run "echo y >> a.py"; G=$(rid)
+fresh8
 $DP --restore "$G" --repo "$R" > "$T/out.txt" 2>&1; RC1=$?; A1=$(cat "$R/a.py")
 echo "later = 1" >> "$R/a.py"; A2=$(cat "$R/a.py")
 $DP --restore "$G" --repo "$R" > "$T/out.txt" 2>&1
 [ $RC1 -eq 0 ] && [ "$A1" = "x = 1" ] && [ "$(cat "$R/a.py")" = "$A2" ] \
   && ok "8 an untouched run restores a.py; a second --restore after a new edit changes nothing" || { bad "8 second restore: first rc=$RC1 a.py='$A1' then '$(cat "$R/a.py" | tr '\n' '|')'"; cat "$T/out.txt"; }
-mkrepo "$BASIC"; run "echo y >> a.py"; G=$(rid)
+fresh8
 git -C "$R" worktree add -q "$T/wt8" -b wt8 > /dev/null 2>&1; W8A=$(cat "$T/wt8/a.py")
 $DP --restore "$G" --repo "$T/wt8" > "$T/out.txt" 2>&1; RC=$?
 [ $RC -ne 0 ] && [ "$(cat "$T/wt8/a.py")" = "$W8A" ] && ok "8 a run id of another checkout (the main checkout's run, asked in a worktree): refused (nonzero exit), the worktree untouched" \
   || { bad "8 foreign run restored rc=$RC"; cat "$T/out.txt"; }
-mkrepo "$BASIC"; run "echo y >> a.py"; G=$(rid)
+fresh8
 # ../escape.txt gets a.py's recorded end state and start hash, and copies that match them, so only its path stops the restore
 cp "$R/a.py" "$T/escape.txt"; cp "$R/.git/concord/$G/backup/a.py" "$R/.git/concord/$G/escape.txt"; ESC=$(cat "$T/escape.txt")
 python3 -I -c 'import json,sys; p=sys.argv[1]; m=json.load(open(p))
@@ -328,29 +341,25 @@ $DP --restore "$G" --repo "$R" > "$T/out.txt" 2>&1
 [ "$(cat "$T/escape.txt")" = "$ESC" ] && has "../escape.txt: not restored (its path leaves the repository)" && ! has "Traceback" \
   && ok "8 a backup path that resolves outside the repository is not restored, though its end state and start hash match" || { bad "8 backup path outside the repository was written or not named"; cat "$T/out.txt"; }
 rm -f "$T/escape.txt"
-mkrepo "$BASIC"; run "echo y >> a.py"; G=$(rid); AY=$(cat "$R/a.py")
-{ [ -n "$G" ] && grep -q '^y$' "$R/a.py" && [ ! -x "$R/a.py" ]; } || { echo "setup failed: run that appended y to a non-executable a.py"; exit 1; }
-chmod +x "$R/a.py"
-$DP --restore "$G" --repo "$R" > "$T/out.txt" 2>&1; RCX=$?
-[ "$(cat "$R/a.py")" = "$AY" ] && [ -x "$R/a.py" ] && has "a.py: not restored" \
-  && ok "8 a chmod +x after the run (bytes unchanged): --restore leaves a.py as it is, executable, and lists it as not restored" \
-  || { bad "8 later chmod overwritten rc=$RCX: x=$([ -x "$R/a.py" ] && echo yes || echo no) a.py='$(tr '\n' '|' < "$R/a.py")'"; cat "$T/out.txt"; }
+# "a chmod +x after the run" went: a later chmod +x changes the mode, which restore_run's mode check refuses for any
+# change of the permission bits (the executable-bit identity check refuses it first); the keeper is harmony "8 a chmod
+# 600 after the run (bytes unchanged): --restore keeps the bytes and the 0600 mode and lists a.py as not restored".
 fmode(){ python3 -c 'import os, sys; print("%o" % (os.stat(sys.argv[1]).st_mode & 0o7777))' "$1"; }   # BSD and GNU stat disagree on flags
-mkrepo "$BASIC"; run "echo y >> a.py"; G=$(rid); AY=$(cat "$R/a.py")
-{ [ -n "$G" ] && grep -q '^y$' "$R/a.py" && chmod 600 "$R/a.py" && [ "$(fmode "$R/a.py")" = 600 ]; } || { echo "setup failed: run, then chmod 600 a.py"; exit 1; }
+fresh8; AY=$(cat "$R/a.py")
+{ grep -q '^y$' "$R/a.py" && chmod 600 "$R/a.py" && [ "$(fmode "$R/a.py")" = 600 ]; } || { echo "setup failed: run, then chmod 600 a.py"; exit 1; }
 $DP --restore "$G" --repo "$R" > "$T/out.txt" 2>&1; RCM=$?
 MODE=$(fmode "$R/a.py")
 [ "$(cat "$R/a.py")" = "$AY" ] && [ "$MODE" = 600 ] && has "a.py: not restored" \
   && ok "8 a chmod 600 after the run (bytes unchanged): --restore keeps the bytes and the 0600 mode and lists a.py as not restored" \
   || { bad "8 later chmod 600 undone rc=$RCM: mode=$MODE a.py='$(tr '\n' '|' < "$R/a.py")'"; cat "$T/out.txt"; }
-mkrepo "$BASIC"; run "echo y >> a.py"; G=$(rid); AY=$(cat "$R/a.py")
+fresh8; AY=$(cat "$R/a.py")
 printf '%s\n' "$AY" > "$R/same-bytes.py"   # inside the repository: a link out of it is refused by the path rule, not tested here
-{ [ -n "$G" ] && grep -q '^y$' "$R/a.py" && rm "$R/a.py" && ln -s same-bytes.py "$R/a.py" && [ "$(cat "$R/a.py")" = "$AY" ]; } || { echo "setup failed: a.py replaced by a link to the same bytes"; exit 1; }
+{ grep -q '^y$' "$R/a.py" && rm "$R/a.py" && ln -s same-bytes.py "$R/a.py" && [ "$(cat "$R/a.py")" = "$AY" ]; } || { echo "setup failed: a.py replaced by a link to the same bytes"; exit 1; }
 $DP --restore "$G" --repo "$R" > "$T/out.txt" 2>&1; RCL=$?
 [ -L "$R/a.py" ] && [ "$(readlink "$R/a.py")" = same-bytes.py ] && [ "$(cat "$R/same-bytes.py")" = "$AY" ] && has "a.py: not restored" && ! has "resolves outside" \
   && ok "8 a.py replaced by a symlink to a file with the same bytes: --restore leaves the link and its target unchanged and lists a.py" \
   || { bad "8 symlink to identical bytes written through rc=$RCL: link=$([ -L "$R/a.py" ] && echo yes || echo no) target='$(tr '\n' '|' < "$R/same-bytes.py")'"; cat "$T/out.txt"; }
-mkrepo "$BASIC"; run "echo y >> a.py"; G=$(rid); A0=$(cat "$R/a.py")
+fresh8; A0=$(cat "$R/a.py")
 python3 -I -c 'import json,sys; p=sys.argv[1]; m=json.load(open(p)); m.pop("end_hashes", None); json.dump(m,open(p,"w"))' "$R/.git/concord/$G/meta.json"
 $DP --restore "$G" --repo "$R" > "$T/out.txt" 2>&1
 [ "$(cat "$R/a.py")" = "$A0" ] && has "a.py: not restored (the run's end state is not recorded (the run did not finish, or a version before 3.0 ran it))" \
