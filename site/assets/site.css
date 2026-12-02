@@ -808,6 +808,7 @@ h1, h2, h3, h4 { color: var(--ink); margin: 0; }
 
 /* ---------- The governance view's screenshot: one image per theme ---------- */
 
+.shot a { display: block; }
 .shot img { display: block; width: 100%; height: auto; }
 .shot .shot-dark { display: none; }
 :root[data-theme="dark"] .shot .shot-light { display: none; }
