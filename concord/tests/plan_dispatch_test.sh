@@ -53,6 +53,11 @@ newrepo '# Plan\n## Design\nA phase looks like this:\n```markdown\n## Phase 1 - 
 dry qwen
 [ "$(acc)" = "['true']" ] && ok "a phase heading inside a code fence is no phase: the real Phase 1 and its command are read" \
   || bad "fenced example phase heading: acceptance $(acc)"
+newrepo '# Plan\n## Phase 1 - a\nFiles: a.py\n\nThe reviewer checks b.py by hand.\nAcceptance:\n- `true`\n'
+dry qwen
+[ "$(sed -n 's/^files in scope: //p' "$T/out.txt")" = "['a.py']" ] \
+  && ok "a blank line ends a field that has an inline value: the prose after it is no scope entry" \
+  || bad "an inline field read on across a blank line: files in scope $(sed -n 's/^files in scope: //p' "$T/out.txt")"
 newrepo '# Plan\n## Design\nA phase looks like this:\n```markdown\n## Phase 1 - example\n```\nDESIGN-AFTER-FENCE\n## Phase 1 - real\nFiles: a.py\nAcceptance:\n- `grep -q z a.py`\n'
 approve PLAN_T.md "$R" || exit 1
 run 'echo z >> a.py'; $DP --review "$(rid)" --packet --repo "$R" > "$T/out.txt" 2>&1

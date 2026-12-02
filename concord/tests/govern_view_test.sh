@@ -761,6 +761,13 @@ if sel N; then echo "N: deterministic export and its manifest"
   view --repo "$R" --at "$(at "$T0" 15)" --out "$T/n1" > /dev/null 2>&1; t "N a second view into its own export: exit 0" eq $? 0
   t "N ... removes a page the earlier cutoff does not have" eq "$pre$(test -e "$SB" || echo -gone)" had-gone
   t "N ... keeps a file it did not write" eq "$(cat "$T/n1/notes.txt" 2>&1)" mine
+  # a page and the manifest replaced by symlinks to files outside the export: the next view replaces the links and
+  # writes nothing through them
+  echo theirs > "$T/outside1.txt"; echo theirs > "$T/outside2.txt"
+  ln -sf "$T/outside1.txt" "$T/n1/index.html"; ln -sf "$T/outside2.txt" "$T/n1/.govern-view"
+  view --repo "$R" --at "$(at "$T0" 15)" --out "$T/n1" > /dev/null 2>&1
+  t "N ... writes no page or manifest through a symlink planted in its folder" \
+    eq "$(cat "$T/outside1.txt" "$T/outside2.txt" | tr '\n' ' ')$(test -L "$T/n1/index.html" || test -L "$T/n1/.govern-view" || test ! -f "$T/n1/index.html" || test ! -f "$T/n1/.govern-view" || echo replaced)" "theirs theirs replaced"
 fi
 
 echo "passed $pass, failed $fail"

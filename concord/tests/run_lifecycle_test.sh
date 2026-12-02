@@ -1,6 +1,7 @@
 #!/bin/bash
 # concord.py run lifecycle, locks, verdicts, recovery and the report: a PASS with no
-# acceptance command or no change is listed under Overrides (A); a crash other than an abort is no red result (B); --abort and a signal
+# acceptance command or no change is listed under Overrides (A); a crash other than an abort, or a check where nothing
+# ran, is no red result (B); --abort and a signal
 # stop a live executor before its lock goes (C); run ids pass the run-selection rules and --end checks its run first
 # (D); --grade and --restore hold the checkout (E); a timed-out check whose output pipe stays open (F); a damaged lock
 # and parallel run folders (G); meta.json before report.md (H); verdict history and the grade it judged (I); --grade
@@ -88,7 +89,7 @@ begin 1; A2=$(bid); $DP --end "$A2" --repo "$R" > /dev/null 2>&1; verdict "$A2" 
   || { bad "A no change: verdict rc=$RC"; overrides; }
 fi
 
-if sel B; then echo "== B. a timeout, a command that cannot run or a signal other than an abort is no red result"
+if sel B; then echo "== B. a timeout, a command that cannot run, a signal other than an abort or a check where nothing ran is no red result"
 newrepo b1 "$(phase 1 'Acceptance:\n- `kill -TERM $$` (fails until phase 2)')"
 run 1 --no-baseline; B1=$(rid); verdict "$B1" PASS --note "kill fails until phase 2"; RC=$?
 [ "$(meta "$B1" acceptance_after_rc)" = "[-15]" ] && [ $RC -eq 7 ] && [ "$(meta "$B1" verdict)" = "None" ] && has "not red as expected" \
@@ -106,6 +107,34 @@ begin 1; RC=$?; B2=$(bid); cp "$T/out.txt" "$T/b2.txt"; $DP --end "$B2" --repo "
   && has "no-such-command-zq7 (exit 127)" && ! has "all acceptance commands failed before the change, as expected" \
   && ok "B a red run whose command cannot run (exit 127) counts no failing test: --begin and the report warn" \
   || { bad "B exit 127 counted as red: rc=$RC"; cat "$T/b2.txt"; grep -i baseline "$T/out.txt"; }
+# a stand-in pytest: "collect-none" collects no test and prints nothing (exit 5: only the exit code tells); "collect-error"
+# cannot import its test module (exit 2 after "collected 0 items / 1 error": the usual red of a test written first)
+cat > "$T/bin/pytest" <<'P'
+#!/bin/sh
+case "$*" in
+  *collect-none*) exit 5;;
+  *collect-error*) printf 'collected 0 items / 1 error\nERROR collecting tests/test_new.py\nImportError: No module named new\n'
+    printf 'Interrupted: 1 error during collection\n'; exit 2;;
+esac
+exit 1
+P
+chmod +x "$T/bin/pytest"
+newrepo b4 "$(phase 1 'Acceptance:\n- `pytest -q collect-none` (fails until phase 2)')"
+run 1 --no-baseline; B4=$(rid); verdict "$B4" PASS --note "the new tests fail until phase 2"; RC=$?
+[ "$(meta "$B4" acceptance_after_rc)" = "[5]" ] && [ $RC -eq 7 ] && [ "$(meta "$B4" verdict)" = "None" ] && has "not red as expected" \
+  && ok "B an expected-red pytest that collected no test (exit 5): PASS refused (exit 7), nothing recorded" \
+  || { bad "B no test collected accepted as red: rc=$RC after=$(meta "$B4" acceptance_after_rc)"; cat "$T/out.txt"; }
+newrepo b5 "$(phase 1 'Acceptance:\n- `pytest -q collect-error` (fails until phase 2)')"
+run 1 --no-baseline; B5=$(rid); verdict "$B5" PASS --note "test_new.py cannot import its module until phase 2"; RC=$?
+[ "$(meta "$B5" acceptance_after_rc)" = "[2]" ] && [ $RC -eq 0 ] && [ "$(meta "$B5" verdict)" = "PASS" ] \
+  && ok "B an expected-red pytest whose test module fails to import (exit 2, a collection error) is a failing test: PASS recorded" \
+  || { bad "B collection error not red: rc=$RC after=$(meta "$B5" acceptance_after_rc)"; cat "$T/out.txt"; }
+newrepo b6 "$(phase 1 'Acceptance:\n- `python3 tests/nope.py`')"
+begin 1; RC=$?; B6=$(bid); cp "$T/out.txt" "$T/b6.txt"; $DP --end "$B6" --repo "$R" > "$T/out.txt" 2>&1
+[ $RC -eq 0 ] && grep -qF "baseline: 0/1 acceptance commands fail before the change" "$T/b6.txt" \
+  && grep -qF "BASELINE WARNING: no failing test before the change" "$T/b6.txt" && has "python3 tests/nope.py (exit 2" \
+  && ok "B a red run whose test file does not exist (python3: can't open file, exit 2) counts no failing test: --begin and the report warn" \
+  || { bad "B missing test file counted as red: rc=$RC"; cat "$T/b6.txt"; grep -i baseline "$T/out.txt"; }
 fi
 
 if sel C; then echo "== C. --abort and a SIGTERM stop a live executor before its lock is released"
@@ -227,6 +256,9 @@ print([r.get("forced") for r in rows if r.get("run_id") == sys.argv[2] and r.get
   && [ "$FORCED" = "[True, False]" ] \
   && ok "I forced PASS then FAIL: the forced fields go, the report lists no forced PASS, the run index records each verdict's forced flag" \
   || { bad "I forced fields kept: rc=$RC1/$RC2 forced=$(meta "$I1" verdict_forced) index=$FORCED"; overrides; }
+overrides | grep -qxF -- "- replaced verdict: run $I1 (phase 1): PASS (forced) replaced by FAIL [EXECUTOR]" \
+  && ok "I a verdict that replaces another on the same run is listed under Overrides, with the verdict it replaced" \
+  || { bad "I replaced verdict not listed under Overrides"; overrides; }
 newrepo i2 "$(phase 1 'Acceptance:\n- `grep -q y a.py`')"
 FA='echo y >> a.py' run 1 --no-baseline; I2=$(rid); verdict "$I2" PASS; RC1=$?
 printf 'x = 1\n' > "$R/a.py"; $DP --grade "$I2" --repo "$R" > "$T/out.txt" 2>&1; RC2=$?; report

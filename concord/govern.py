@@ -39,6 +39,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -5985,7 +5986,8 @@ def write_export(out: str, files: Dict[str, str]) -> None:
     "# govern.py view: the files this export holds", then each written path, sorted, one per line. Before writing,
     read the manifest an earlier export left (if any): every path it lists that `files` does not hold is removed
     (only paths inside `out`), then each folder that became empty, deepest first, but never `out` itself. A file
-    the manifest does not list is never touched."""
+    the manifest does not list is never touched. Each page, and the manifest last, is written whole through a new
+    file in its own folder, so a symlink planted at a page or the manifest is replaced, never followed."""
     real_out = os.path.realpath(out)
     prefix = real_out.rstrip(os.sep) + os.sep
 
@@ -5996,6 +5998,32 @@ def write_export(out: str, files: Dict[str, str]) -> None:
         full = os.path.join(out, rel)
         real = os.path.join(os.path.realpath(os.path.dirname(full)), os.path.basename(full))
         return full if real.startswith(prefix) else None
+
+    mask = os.umask(0)          # read the umask once (view is single-threaded): pages keep the mode open() gave them
+    os.umask(mask)
+
+    def write_whole(full: str, text: str) -> None:
+        """Write `text` to `full` as UTF-8 with "\n" line ends through a temporary file in its own folder, then
+        replace `full` with it. The file keeps the mode a plain open() left it: an existing regular file's own mode,
+        else 0666 less the umask (not mkstemp's 0600). Remove the temporary file on any error and re-raise."""
+        try:
+            st = os.lstat(full)
+            mode = stat.S_IMODE(st.st_mode) if stat.S_ISREG(st.st_mode) else 0o666 & ~mask
+        except FileNotFoundError:
+            mode = 0o666 & ~mask
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(full), prefix="." + os.path.basename(full) + "-",
+                                   suffix=".tmp")
+        try:
+            os.fchmod(fd, mode)
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(text)
+            os.replace(tmp, full)
+        except BaseException:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            raise
 
     manifest = os.path.join(out, MANIFEST)
     old = _read_text(manifest) if os.path.isfile(manifest) else None
@@ -6028,11 +6056,10 @@ def write_export(out: str, files: Dict[str, str]) -> None:
         if full is None:
             raise ValueError("refusing to write outside --out: %s" % rel)
         os.makedirs(os.path.dirname(full), exist_ok=True)
-        with open(full, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(files[rel])
+        write_whole(full, files[rel])
         written.append(rel)
-    with open(manifest, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write("# govern.py view: the files this export holds\n" + "".join(rel + "\n" for rel in written))
+    write_whole(manifest, "# govern.py view: the files this export holds\n"
+                + "".join(rel + "\n" for rel in written))
 
 
 def _guarded_by(path: str, folders: List[str]) -> Optional[str]:

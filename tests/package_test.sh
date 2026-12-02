@@ -143,7 +143,7 @@ inst_k() { mkdir -p "$H/.claude" && printf 'TOP SENTINEL\n' > "$H/.claude/CLAUDE
   [ "$(grep -cF '<!-- concord:begin -->' "$H/.claude/CLAUDE.md")" -eq 1 ]; }
 inst_l() { mkdir -p "$H/.claude" && printf '%s' '{"myKey":"keep","modelSettings":{"claude-opus-5-5":{"autoCompactWindow":123}}}' > "$H/.claude/settings.json" &&
   inst --no-tests >/dev/null &&
-  python3 -B -I -c "import json; d=json.load(open('$H/.claude/settings.json')); assert d['myKey']=='keep'; assert d['modelSettings']['claude-opus-5-5']['autoCompactWindow']==123; assert d['modelSettings']['claude-fable-5-1']=={'autoCompactWindow':400000}; assert 'git push *' in d['sandbox']['excludedCommands']; assert sum('drift_hook.sh' in h['command'] for e in d['hooks']['PostToolUse'] for h in e['hooks'])==1; assert not any('--lessons-hook' in h['command'] for v in d['hooks'].values() for e in v for h in e['hooks'])" &&
+  python3 -B -I -c "import json; d=json.load(open('$H/.claude/settings.json')); assert d['myKey']=='keep'; assert d['modelSettings']['claude-opus-5-5']['autoCompactWindow']==123; assert d['modelSettings']['claude-fable-5-1']=={'autoCompactWindow':400000}; assert not d.get('sandbox', {}).get('excludedCommands'); assert sum('drift_hook.sh' in h['command'] for e in d['hooks']['PostToolUse'] for h in e['hooks'])==1; assert not any('--lessons-hook' in h['command'] for v in d['hooks'].values() for e in v for h in e['hooks'])" &&
   printf '%s' '{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"other"},{"type":"command","command":"python3 \"$HOME/.claude/concord/concord.py\" --lessons-hook 2>/dev/null || true","timeout":5}]},{"hooks":[{"type":"command","command":"python3 \"$HOME/.claude/concord/concord.py\" --lessons-hook 2>/dev/null || true","timeout":5}]}]}}' > "$H/.claude/settings.json" &&
   inst --no-tests >/dev/null && inst --no-tests >/dev/null &&
   python3 -B -I -c "import json; d=json.load(open('$H/.claude/settings.json'))['hooks']; c=[h['command'] for v in d.values() for e in v for h in e['hooks']]; assert 'other' in c and not any('--lessons-hook' in x for x in c) and sum('drift_hook.sh' in x for x in c)==1 and all(e['hooks'] for v in d.values() for e in v), c"; }
@@ -327,9 +327,14 @@ assert os.path.isabs(w) and os.path.isfile(w), c
 inst_jj() { mkdir -p "$H/.claude" && printf '%s' '{"hooks":{"PostToolUse":[{"hooks":[{"type":"command","command":null}]}]}}' > "$H/.claude/settings.json" &&
   { inst --no-tests > "$H/out" 2>&1; [ $? = 2 ]; } && grep -qF 'PostToolUse' "$H/out" && ! grep -q Traceback "$H/out" &&
   [ ! -e "$H/.claude/concord" ] && [ ! -e "$H/.claude/CLAUDE.md" ]; }
-# an existing sandbox.excludedCommands list keeps its entries and gains each of Concord's that it lacks, once
+# an existing sandbox.excludedCommands list: a default install leaves it as it is (an entry the owner removed stays
+# removed); --allow-git-network keeps its entries and adds each of Concord's that it lacks, once
 inst_qq() { mkdir -p "$H/.claude" && printf '%s' '{"sandbox":{"excludedCommands":["docker *","gh *"]}}' > "$H/.claude/settings.json" &&
-  inst --no-tests >/dev/null && inst --no-tests >/dev/null && python3 -B -I -c "
+  inst --no-tests >/dev/null && python3 -B -I -c "
+import json, sys
+assert json.load(open(sys.argv[1]))['sandbox']['excludedCommands'] == ['docker *', 'gh *']
+" "$H/.claude/settings.json" &&
+  inst --no-tests --allow-git-network >/dev/null && inst --no-tests --allow-git-network >/dev/null && python3 -B -I -c "
 import json, sys
 have = json.load(open(sys.argv[1]))['sandbox']['excludedCommands']
 ours = json.load(open(sys.argv[2]))['sandbox']['excludedCommands']

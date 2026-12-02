@@ -150,7 +150,7 @@ GUARDS_NOTE = ("guards: the contract and bash deny rules are advisory; the write
 # Git metadata an executor must never touch (hooks run as the user on the next commit).
 GIT_INTERNAL_FILES = ("config", "info/exclude", "info/attributes")
 CHECK_TIMEOUT_S = 300          # per baseline / characterization command (executors.conf: check_timeout)
-CHECK_DRAIN_S = 5              # after a check times out and its group is killed: the wait for its output, then for its exit
+CHECK_DRAIN_S = 5              # after a check times out and its group is killed: the wait for its exit
 MEM_CAP_MIB = 8192             # run watchdog: memory of the run's process tree and free disk on its volume
 DISK_FLOOR_GIB = 5             # (executors.conf: mem_cap_mib, disk_floor_gib; 0 turns a check off)
 RESOURCE_RC = 125              # run_process: the watchdog stopped the run, or free disk was too low to start it
@@ -747,9 +747,9 @@ def field_names(phase_text):
 
 def field_block(phase_text, name):
     """Return (inline_value, following_lines) for a `Name:` field: the first line outside a closed code fence that names
-    it, and the lines after it up to the next field, a heading or a blank line after content. A line inside a closed
-    code fence is neither a field, a boundary nor a following line, so an example in a fence is never read as the
-    phase's own field."""
+    it, and the lines after it up to the next field, a heading, or a blank line after content (the inline value counts
+    as content). A line inside a closed code fence is neither a field, a boundary nor a following line, so an example
+    in a fence is never read as the phase's own field."""
     lines = phase_text.splitlines()
     fenced = fenced_lines(lines)
     for i, line in enumerate(lines):
@@ -764,7 +764,7 @@ def field_block(phase_text, name):
                 if FIELD.match(nxt) or nxt.lstrip().startswith("#"):
                     break
                 if not nxt.strip():
-                    if body:
+                    if body or inline:
                         break
                     continue
                 body.append(nxt)
@@ -1673,6 +1673,24 @@ def failing_test(rc):
     return rc > 0 and rc not in (124, 126, 127) and not 128 < rc <= 128 + 64
 
 
+# A result where nothing ran: pytest's and unittest's own words, and Python's message for a script it cannot open.
+NOTHING_RAN_RE = re.compile(
+    r"(?i:no tests ran)|Ran 0 tests|collected 0 items(?! / )|: can't open file '[^\n]*': \[Errno")
+
+
+def nothing_ran(cmd, rc, out):
+    """Whether a non-zero result shows that nothing ran (no test collected or run, or a test file Python cannot
+    open): pytest's exit 3, 4 or 5, unittest's exit 5, or the output `out`. A red result needs a test that ran and
+    failed."""
+    if not rc:
+        return False
+    if rc in (3, 4, 5) and re.search(r"\b(?:pytest|py\.test)\b", cmd):
+        return True
+    if rc == 5 and re.search(r"\bunittest\b", cmd):
+        return True
+    return bool(NOTHING_RAN_RE.search(out or ""))
+
+
 def acceptance_expect(rec):
     """The expected result of each acceptance command of a run (`rec`, its state or meta): green, or red for a command
     marked `(fails until`."""
@@ -1681,10 +1699,13 @@ def acceptance_expect(rec):
     return expect + ["green"] * (len(cmds) - len(expect))
 
 
-def acceptance_problems(rec, after):
+def acceptance_problems(rec, after, nothing=None):
     """The acceptance results (`after`: exit codes in command order) that are not the expected ones for the run
     (`rec`, its state or meta): exit 0 for a green command; for a command marked `(fails until`, a failing test
-    (failing_test)."""
+    (failing_test) that ran (`nothing`). `nothing` defaults to the run's acceptance_after_nothing_ran list, and an
+    index beyond it reads False (a record written before that list existed)."""
+    if nothing is None:
+        nothing = rec.get("acceptance_after_nothing_ran") or []
     cmds, expect = rec.get("acceptance") or [], acceptance_expect(rec)
     out = []
     for k, cmd in enumerate(cmds):
@@ -1692,23 +1713,30 @@ def acceptance_problems(rec, after):
             out.append(f"no result from after the run: {cmd}")
         elif expect[k] == "green" and after[k] != 0:
             out.append(f"exit {after[k]}, expected green: {cmd}")
-        elif expect[k] == "red" and not failing_test(after[k]):
-            out.append(f"exit {after[k]}, not red as expected (a timeout, a command that cannot run or one a signal "
-                       f"other than an abort ended is not a failing test): {cmd}")
+        elif expect[k] == "red" and not (failing_test(after[k]) and not (nothing[k] if k < len(nothing) else False)):
+            out.append(f"exit {after[k]}, not red as expected (a timeout, a command that cannot run, a signal "
+                       f"other than an abort or a check where nothing ran is not a failing test): {cmd}")
     return out
 
 
 def baseline_failing(st):
     """How many red-run commands failed before the change: failing tests under `Baseline: fail` (a timeout, a command
-    that cannot run or a signal other than an abort is no red result), any non-zero exit under `Baseline: pass`."""
-    return sum(failing_test(b["rc"]) if st.get("baseline_mode") == "fail" else b["rc"] != 0 for b in st.get("baseline") or [])
+    that cannot run, a signal other than an abort or a check where nothing ran is no red result), any non-zero exit
+    under `Baseline: pass`."""
+    return sum((failing_test(b["rc"]) and not b.get("nothing_ran")) if st.get("baseline_mode") == "fail"
+               else b["rc"] != 0 for b in st.get("baseline") or [])
 
 
-def acceptance_tally(rec, after):
+def acceptance_tally(rec, after, nothing=None):
     """(n, text): how many acceptance results `after` are the expected ones, `n/m pass`, or `n/m as expected` when the
-    run has an expected-red command (a red result counts, not exit 0)."""
+    run has an expected-red command (a red result that ran counts, not exit 0). `nothing` defaults to the run's
+    acceptance_after_nothing_ran list; an index beyond it reads False."""
+    if nothing is None:
+        nothing = rec.get("acceptance_after_nothing_ran") or []
     expect = acceptance_expect(rec)
-    n = sum(1 for k, rc in enumerate(after) if (failing_test(rc) if k < len(expect) and expect[k] == "red" else rc == 0))
+    n = sum(1 for k, rc in enumerate(after)
+            if ((failing_test(rc) and not (nothing[k] if k < len(nothing) else False))
+                if k < len(expect) and expect[k] == "red" else rc == 0))
     return n, f"{n}/{len(after)} " + ("as expected" if "red" in expect[:len(after)] else "pass")
 
 
@@ -2208,34 +2236,36 @@ def _kill_group(proc):
         pass
 
 
-def run_check(cmd, cwd, timeout_s):
-    """Run one plan command (acceptance or characterization) in the repo; returns (rc, output)."""
-    proc = subprocess.Popen(cmd, shell=True, cwd=str(cwd), env={**clean_env(), "PWD": str(cwd)}, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
-    try:
-        out, _ = proc.communicate(timeout=timeout_s)
-        rc = proc.returncode
-    except subprocess.TimeoutExpired:
-        _kill_group(proc)
+def run_check(cmd, cwd, timeout_s, full=False):
+    """Run one plan command (acceptance or characterization) in the repo; returns (rc, output). The output goes to a
+    temporary file, and only its last TAIL_BYTES bytes are read unless `full` asks for all of it, so a process outside
+    the command's group that keeps an output handle open does not delay the return."""
+    with tempfile.TemporaryFile() as out:
+        proc = subprocess.Popen(cmd, shell=True, cwd=str(cwd), env={**clean_env(), "PWD": str(cwd)}, stdout=out,
+                                stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
         try:
-            out, _ = proc.communicate(timeout=CHECK_DRAIN_S)
-        except subprocess.TimeoutExpired as exc:   # a process outside the group still holds the pipe: keep what came
-            out = exc.output
-            proc.stdout.close()
+            proc.wait(timeout=timeout_s)
+            rc = proc.returncode
+        except subprocess.TimeoutExpired:
+            _kill_group(proc)
             with contextlib.suppress(subprocess.TimeoutExpired):
-                proc.wait(timeout=CHECK_DRAIN_S)
-        rc = 124
-    except BaseException:
-        # An interrupted acceptance command must not keep running after the caller restores the files.
-        _kill_group(proc)
-        try:
-            proc.wait(timeout=5)                   # reap; never let a zombie or a second error mask the interrupt
-        except Exception:
-            pass
-        raise
-    finally:
-        forget_git_layout()                        # the command may have made, moved or removed a worktree
-    return rc, ANSI.sub("", (out or b"").decode("utf-8", "replace"))
+                proc.wait(timeout=CHECK_DRAIN_S)       # the wait for the exit after the group is killed
+            rc = 124
+        except BaseException:
+            # An interrupted acceptance command must not keep running after the caller restores the files.
+            _kill_group(proc)
+            try:
+                proc.wait(timeout=5)                   # reap; never let a zombie or a second error mask the interrupt
+            except Exception:
+                pass
+            raise
+        finally:
+            forget_git_layout()                        # the command may have made, moved or removed a worktree
+        out.seek(0, os.SEEK_END)
+        size = out.tell()
+        out.seek(0 if full else max(0, size - TAIL_BYTES))
+        data = out.read()
+    return rc, ANSI.sub("", data.decode("utf-8", "replace"))
 
 
 def ruff_runner(conf):
@@ -2283,7 +2313,7 @@ def static_findings(repo, files, runner, timeout_s):
 def characterize(cmds, cwd, timeout_s):
     parts = []
     for c in cmds:
-        rc, out = run_check(c, cwd, timeout_s)
+        rc, out = run_check(c, cwd, timeout_s, full=True)
         parts.append(f"$ {c}\n[exit {rc}]\n{out}")
     return "\n".join(parts)
 
@@ -2694,7 +2724,8 @@ def start_state(run_dir, repo, plan, plan_rel, phase, phase_text, who, mode, tra
             with grading_copy(repo, start_tree, run_dir, pins) as work:
                 for c in acceptance if red_run else []:
                     rc, out = run_check(c, work, timeout_s)
-                    baseline.append({"cmd": c, "rc": rc, "tail": "\n".join(out.strip().splitlines()[-12:])})
+                    baseline.append({"cmd": c, "rc": rc, "nothing_ran": nothing_ran(c, rc, out),
+                                     "tail": "\n".join(out.strip().splitlines()[-12:])})
                 if char_cmds:
                     (run_dir / "characterize.before.txt").write_text(characterize(char_cmds, work, timeout_s))
                 if runner:
@@ -2709,8 +2740,9 @@ def start_state(run_dir, repo, plan, plan_rel, phase, phase_text, who, mode, tra
             "\n\n".join(f"$ {b['cmd']}\n[exit {b['rc']}]\n{b['tail']}" for b in baseline) + "\n")
     # Per-command red run (D1): an unmarked acceptance command that already passes before an implementing change
     # makes the dispatcher refuse (done in cmd_run, exit 6); a marked command that fails before the change is only
-    # noted. An unmarked command that times out, cannot run or ends by a signal other than an abort is no red result
-    # (failing_test): the report and the start line say so. `Baseline: pass` and `skip` are unchanged.
+    # noted. An unmarked command that times out, cannot run, ends by a signal other than an abort (failing_test) or
+    # shows that nothing ran (nothing_ran) is no red result: the report and the start line say so. `Baseline: pass` and
+    # `skip` are unchanged.
     marks = [marked for _, marked in parse_acceptance_marked(phase_text)]
     green_unmarked, char_failed, not_red = [], [], []
     if baseline_mode == "fail":
@@ -2720,8 +2752,8 @@ def start_state(run_dir, repo, plan, plan_rel, phase, phase_text, who, mode, tra
                 green_unmarked.append(b["cmd"])
             elif b["rc"] != 0 and marked:
                 char_failed.append(b["cmd"])
-            elif not marked and not failing_test(b["rc"]):
-                not_red.append(f"{b['cmd']} (exit {b['rc']})")
+            elif not marked and (b.get("nothing_ran") or not failing_test(b["rc"])):
+                not_red.append(f"{b['cmd']} (exit {b['rc']}" + (", nothing ran)" if b.get("nothing_ran") else ")"))
     if char_failed:
         notes.append("characterization command failed before the change: " + "; ".join(char_failed))
     expect = ["red" if FAILS_UNTIL.search(tail) else "green" for _cmd, tail in acceptance_tails(phase_text)]
@@ -2956,13 +2988,13 @@ def post_run_checks(run_dir, st, rule, candidate, touched, generated, rc):
     changes the copy's tree is recorded): static checks on the touched files (only findings absent before the run are
     new), the Characterize: commands and the acceptance commands (skipped for a run stopped by the wall limit or the
     watchdog, rc 124 and 125). The copy is made only when one of them runs. Returns (static line, new static findings,
-    characterization line, acceptance exit codes, acceptance line, the changes post-run commands made); a copy that
-    cannot be made is such a change."""
+    characterization line, acceptance exit codes, acceptance line, the changes post-run commands made, which
+    acceptance results show that nothing ran); a copy that cannot be made is such a change."""
     repo, conf, timeout_s = Path(st["repo"]), load_conf(), st.get("check_timeout", CHECK_TIMEOUT_S)
     checked = [p for p in touched if p not in generated and (repo / p).is_file()] if st.get("static_on") else []
     runner = static_runner(repo, checked, conf) if checked else None
     accept = bool(conf_flag(conf, "acceptance_after", True) and st.get("acceptance") and rc not in (124, RESOURCE_RC))
-    static_line, static_new, char_line, after_rc, after_line, changed = "", {}, "", [], "", []
+    static_line, static_new, char_line, after_rc, after_nothing, after_line, changed = "", {}, "", [], [], "", []
     if runner or st.get("characterize") or accept:
         try:
             with graded_copy(repo, run_dir, rule, candidate) as (work, watch):
@@ -2973,13 +3005,15 @@ def post_run_checks(run_dir, st, rule, candidate, touched, generated, rc):
                 if accept:
                     results = run_acceptance(work, st["acceptance"], timeout_s, watch)
                     after_rc = [r for _, r, _ in results]
+                    after_nothing = [nothing_ran(c, r, out) for c, r, out in results]
                     (run_dir / "acceptance.after.txt").write_text(acceptance_text(results))
-                    passed, tally = acceptance_tally(st, after_rc)
+                    passed, tally = acceptance_tally(st, after_rc, after_nothing)
                     after_line = f"acceptance after run: {tally}" if passed else f"ACCEPTANCE AFTER RUN: {tally}"
                 changed = watch.changed
         except TreeError as exc:
             changed = [{"path": f"(the grading copy could not be made: {exc})", "command": "grading copy"}]
-    return checker_hint(static_line, checked), static_new, char_line, after_rc, after_line, changed
+    return (checker_hint(static_line, checked), static_new, char_line, after_rc, after_line, changed,
+            after_nothing)
 
 
 def acceptance_text(results):
@@ -3090,8 +3124,10 @@ def finish_run(run_dir, rc, secs=None, st=None):
     added, removed = sum(a or 0 for a, _r in numbers.values()), sum(r or 0 for _a, r in numbers.values())
     diff_lines = added + removed if end_tree else None
     graded = graded_state(repo, st, post)        # what a verdict holds the checkout to besides the tree and the plan
-    static_line, static_new, char_line, acceptance_after_rc, acceptance_after_line, grading_changed = \
-        post_run_checks(run_dir, st, rule, candidate, touched, generated, rc) if candidate else ("", {}, "", [], "", [])
+    static_line, static_new, char_line, acceptance_after_rc, acceptance_after_line, grading_changed, \
+        acceptance_after_nothing_ran = \
+        post_run_checks(run_dir, st, rule, candidate, touched, generated, rc) if candidate else \
+        ("", {}, "", [], "", [], [])
     # Tokens and cost: exact from OpenCode's store or pi's session files, else a heuristic read of the harness output.
     usage = opencode_usage(st["run_id"]) if st.get("executor") == "opencode" else pi_usage(run_dir)
     # Tool calls and denied webfetch hosts, from the same store (OpenCode runs only).
@@ -3199,8 +3235,9 @@ def finish_run(run_dir, rc, secs=None, st=None):
             if passed:
                 lines.append("BASELINE: these acceptance commands already passed before the change: " + "; ".join(passed))
             if not_red:
-                lines.append("BASELINE WARNING: no failing test before the change (a timeout, a command that cannot run "
-                             f"or one a signal other than an abort ended is no red run): {'; '.join(not_red)}; output: "
+                lines.append("BASELINE WARNING: no failing test before the change (a timeout, a command that cannot run, "
+                             "one a signal other than an abort ended or a check where nothing ran is no red run): "
+                             f"{'; '.join(not_red)}; output: "
                              f"{run_dir / 'baseline.txt'}")
             if not passed and not not_red:
                 lines.append("baseline: all acceptance commands failed before the change, as expected "
@@ -3228,7 +3265,8 @@ def finish_run(run_dir, rc, secs=None, st=None):
             lines.insert(1, tail(log_path, 1))
     # Only a failed run can be a provider refusal, and the refusal ends the log: read its tail, not the source
     # text the executor printed earlier.
-    failed = rc != 0 or bool(acceptance_after_rc and acceptance_problems(st, acceptance_after_rc))
+    failed = rc != 0 or bool(acceptance_after_rc
+                             and acceptance_problems(st, acceptance_after_rc, acceptance_after_nothing_ran))
     refusals = provider_refusals(tail(log_path, 60)) if failed and log_path.exists() else []
     for label, advice in refusals:
         lines.insert(1, f"{label}: {advice} (record a FAIL with --cause PROVIDER; not an executor attempt)")
@@ -3249,6 +3287,7 @@ def finish_run(run_dir, rc, secs=None, st=None):
         "grading_changed": grading_changed, "tree_keep": rule["tree_keep"],
         "generated_globs": list(st.get("generated_globs") or GENERATED_GLOBS), "concurrent_files": concurrent,
         "acceptance_after_rc": acceptance_after_rc,
+        "acceptance_after_nothing_ran": acceptance_after_nothing_ran,
         "tool_calls": tool_calls["tool_calls"] if tool_calls else None,
         "webfetch_attempts": tool_calls["webfetch_attempts"] if tool_calls else [],
         "deleted": deleted, "out_of_scope": source_oos, "generated": generated, "backed_up": st["backed_up"],
@@ -7929,8 +7968,9 @@ def cmd_begin(args, phase, conf):
                    f"change (expected: {'all fail' if st['baseline_mode'] == 'fail' else 'all pass'}); "
                    f"reasons in {run_dir / 'baseline.txt'}")
         if st.get("baseline_not_red"):
-            bl_line += ("\nBASELINE WARNING: no failing test before the change (a timeout, a command that cannot run "
-                        "or one a signal other than an abort ended): " + "; ".join(st["baseline_not_red"]))
+            bl_line += ("\nBASELINE WARNING: no failing test before the change (a timeout, a command that cannot run, "
+                        "one a signal other than an abort ended or a check where nothing ran): "
+                        + "; ".join(st["baseline_not_red"]))
     print(f"BEGIN {run_dir.name}\nexecutor: {who}\nrisk: {st['risk']}\nfiles in scope: {st['files'] or '-'}\n"
           f"acceptance: {st['acceptance'] or '-'}\n{bl_line}\nbacked up: {len(st['backed_up'])} file(s)\n"
           + "".join(f"note: {n}\n" for n in st["notes"])
@@ -8073,12 +8113,18 @@ def record_verdict(repo, run_dir, meta_path, meta, verdict, cause=None, note=Non
                      if meta.get("start_tree") and trees_stored(repo, meta["start_tree"]) else "")
                   + ". --force records the verdict anyway as PASS (forced).")
             return 7
+        if meta.get("verdict"):
+            # The verdict this one replaces is kept in verdict_history, so the report can list it under Overrides.
+            meta.setdefault("verdict_history", []).append({
+                "verdict": meta.get("verdict"), "cause": meta.get("cause"),
+                "forced": bool(meta.get("verdict_forced")), "note": meta.get("verdict_note") or "",
+                "at": meta.get("verdict_at"), "candidate": meta.get("verdict_candidate")})
         meta["verdict"] = verdict
         meta["cause"] = cause
         note = note or ""
         # A verdict replaces every field of the one before it: what a forced PASS failed, the candidate a PASS names and
         # what a PASS stood without. It keeps the acceptance results of the grade it judged (a later --grade replaces
-        # acceptance_after_rc, not these).
+        # acceptance_after_rc, not these), and the replaced verdict itself in verdict_history.
         for key in ("verdict_forced", "verdict_candidate", "verdict_unchecked"):
             meta.pop(key, None)
         if forced:
@@ -8087,6 +8133,7 @@ def record_verdict(repo, run_dir, meta_path, meta, verdict, cause=None, note=Non
         meta["verdict_note"] = note
         meta["verdict_at"] = time.time()
         meta["verdict_after_rc"] = list(meta.get("acceptance_after_rc") or [])
+        meta["verdict_after_nothing_ran"] = list(meta.get("acceptance_after_nothing_ran") or [])
         if verdict == "PASS" and meta.get("start_tree"):
             meta["verdict_candidate"] = meta.get("candidate")
         # A PASS no acceptance command checked, or a session PASS whose candidate is its start tree (nothing changed),
@@ -8222,7 +8269,8 @@ def joined_result(fork, dest, meta, matched):
                 changed = watch.changed
         except TreeError as exc:
             die(f"cannot grade a copy of the joined result: {exc}")
-        problems = (acceptance_problems(meta, [r for _, r, _ in results])
+        problems = (acceptance_problems(meta, [r for _, r, _ in results],
+                                        [nothing_ran(c, r, out) for c, r, out in results])
                     + [f"post-run command changed {t['path']} (`{t['command']}`)" for t in changed])
         where = f"the joined result (the fork's change on {dest} as it is now)"
         if problems:
@@ -8416,6 +8464,7 @@ def grade_checkout(args):
             print(credit_refusal(why))
             return GOVERN_REFUSED
         meta.update(candidate=current, acceptance_after_rc=[r for _, r, _ in results], grading_changed=changed,
+                    acceptance_after_nothing_ran=[nothing_ran(c, r, out) for c, r, out in results],
                     rejected=[], static_new=static_new, plan_hash_after=plan_now,
                     plan_modified=plan_now != st["plan_hash"], **graded,
                     **({"characterization": char_line} if char_line else {}))
@@ -8427,7 +8476,7 @@ def grade_checkout(args):
             after.rename(run_dir / f"acceptance.after-{len(list(run_dir.glob('acceptance.after-*.txt'))) + 1}.txt")
         write_text_atomic(after, acceptance_text(results))
     print(f"GRADED {run_dir.name}: candidate {current[:12]}; acceptance after run: "
-          f"{acceptance_tally(meta, [r for _, r, _ in results])[1]}")
+          f"{acceptance_tally(meta, [r for _, r, _ in results], [nothing_ran(c, r, out) for c, r, out in results])[1]}")
     for c, r, _out in results:
         print(f"  exit {r}: {c}")
     if static_line:
@@ -8639,12 +8688,23 @@ def cmd_phases(args):
 
 def report_overrides(repo, root, runs, plan_rel, changed):
     """The places where the gate was passed on someone's word: each forced PASS with its failed commands beside its
-    reason, each PASS with no acceptance command or (a session run) no change, each --user-approved text and what it
-    was used for, each exclusion waiver, each red run skipped (--no-baseline, `Baseline: skip`, `baseline = no`) or
-    forced over (--force), each unsandboxed executor run, each PASS over out-of-scope changes, each phase whose PASS a
-    later revision changed (`changed`: {phase: detail}), and each phase reviewed below its Risk: or not reviewed."""
+    reason, each PASS with no acceptance command or (a session run) no change, each verdict that replaced an earlier
+    verdict of the same run (verdict_history), each --user-approved text and what it was used for, each exclusion
+    waiver, each red run skipped (--no-baseline, `Baseline: skip`, `baseline = no`) or forced over (--force), each
+    unsandboxed executor run, each PASS over out-of-scope changes, each phase whose PASS a later revision changed
+    (`changed`: {phase: detail}), and each phase reviewed below its Risk: or not reviewed."""
     out = []
     last_by_phase = {}
+
+    def verdict_word(entry):
+        """A verdict as the report writes it: the verdict, then ` (forced)` and ` [<cause>]` when the entry has them."""
+        word = _flat(entry.get("verdict") or "")
+        if entry.get("forced"):
+            word += " (forced)"
+        if entry.get("cause"):
+            word += f" [{_flat(entry.get('cause'))}]"
+        return word
+
     plan_runs = {meta.get("run_id") or state.get("run_id") for state, meta in runs}
     for state, meta in runs:
         run = _flat(meta.get("run_id") or state.get("run_id"))
@@ -8657,6 +8717,12 @@ def report_overrides(repo, root, runs, plan_rel, changed):
                        f"reason: {_flat(meta.get('verdict_note')) if (meta.get('verdict_note') or '').strip() else 'not recorded'}")
         for why in (meta.get("verdict_unchecked") or []) if meta.get("verdict") == "PASS" else []:
             out.append(f"- PASS with {_flat(why)}: run {run} (phase {phase})")
+        history = meta.get("verdict_history") or []
+        for i, old in enumerate(history):
+            nxt = history[i + 1] if i + 1 < len(history) else {
+                "verdict": meta.get("verdict"), "cause": meta.get("cause"),
+                "forced": bool(meta.get("verdict_forced"))}
+            out.append(f"- replaced verdict: run {run} (phase {phase}): {verdict_word(old)} replaced by {verdict_word(nxt)}")
         for note in meta.get("user_approved") or []:
             out.append(f"- {_flat(note)} (run {run}: it lifted a DRIFT BLOCK, if one stood)")
         skipped = meta.get("red_run_skipped")         # absent before it was recorded: only --no-baseline is known
@@ -8751,14 +8817,17 @@ def cmd_report(args):
             current = [meta for state, meta in by_phase[number] if der is None or not superseded(state, der)]
             last = (current or metas)[-1]
             # a verdict's row shows the acceptance results it judged (a later --grade does not replace them)
-            after = (last["verdict_after_rc"] if last.get("verdict") and "verdict_after_rc" in last
+            judged = bool(last.get("verdict") and "verdict_after_rc" in last)
+            after = (last["verdict_after_rc"] if judged
                      else last.get("acceptance_after_rc")) or []
+            after_nothing = (last.get("verdict_after_nothing_ran") if judged
+                             else last.get("acceptance_after_nothing_ran")) or []
             graded = last.get("verdict_candidate") or last.get("candidate")
             seen = [r for r in last.get("reviews") or []
                     if review_counts(r) and graded and r.get("candidate", graded) == graded]
             row = [str(number), _flat(last.get("name") or last.get("executor") or "-"), str(len(metas)),
                    "PASS (phase changed since)" if number in changed else _flat(last.get("verdict") or "-"),
-                   acceptance_tally(last, after)[1] if after else "-",
+                   acceptance_tally(last, after, after_nothing)[1] if after else "-",
                    _flat(last.get("revision") or "-"), (graded or "-")[:12],
                    _flat(f"{seen[-1]['verdict']} ({seen[-1].get('reviewer') or '?'})") if seen else "none"]
         else:
