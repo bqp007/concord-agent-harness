@@ -435,6 +435,13 @@ verdict "$P1" PASS; RC=$?
   || { bad "P no report: --verdict rc=$RC"; cat "$T/out.txt"; }
 $DP --end "$P1" --repo "$R" > "$T/out.txt" 2>&1; RC=$?
 [ $RC -eq 0 ] && [ -f "$RUNS/$P1/report.md" ] && ok "P --end finishes it and writes report.md" || { bad "P no report: --end rc=$RC"; cat "$T/out.txt"; }
+# a run refused before launch writes its report and the aborted marker, and never meta.json: no close was cut
+newrepo p3 "$(phase 1 'Acceptance:\n- `true`')"
+run 1; RC=$?; P3=$(sed -n 's/^NOT RUN \([^:]*\):.*/\1/p' "$T/out.txt" | head -1)
+$DP --show "$P3" --repo "$R" > "$T/show.txt" 2>&1; RS=$?; $DP --abort "$P3" --repo "$R" > "$T/out.txt" 2>&1; RA=$?
+[ $RC -eq 6 ] && [ $RS -eq 0 ] && grep -q "^NOT RUN $P3:" "$T/show.txt" && [ $RA -eq 2 ] \
+  && ok "P a run refused before launch is closed, not cut: --show prints its report and --abort refuses it" \
+  || { bad "P refusal: run rc=$RC, --show rc=$RS, --abort rc=$RA"; cat "$T/show.txt" "$T/out.txt"; }
 fi
 
 echo

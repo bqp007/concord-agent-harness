@@ -105,8 +105,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 if sys.path[:1] != [str(HERE)]:
     sys.path.insert(0, str(HERE))
-# Concord caches no bytecode of its package: a file in concordlib/__pycache__/, which Python would run in place of
-# the module, is never its own, and the tamper watch (outside_files) hashes it.
+# Concord caches no bytecode of its own: a file in __pycache__/ or concordlib/__pycache__/, which Python would run in
+# place of the module (govern.py loads this file as a module), is never its own, and the tamper watch
+# (outside_files) hashes it.
 sys.dont_write_bytecode = True
 import concordlib
 from concordlib.plan import (PHASE_HEAD, PHASE_WORD, FIELD_NAMES, FIELD, MARKED, ACC_ITEM, VERIFY_SKIP, ATX_HEAD,
@@ -1536,7 +1537,7 @@ def outside_files(repo):
 
     home = Path.home()
     for pat in (HERE.glob("*.py"), HERE.glob("*.md"), HERE.glob("*.conf"), HERE.glob("concordlib/*.py"),
-                HERE.glob("concordlib/__pycache__/*"),
+                HERE.glob("__pycache__/*"), HERE.glob("concordlib/__pycache__/*"),
                 [NOTES_DIR / f"{repo_name(repo)}.md", home / ".claude" / "CLAUDE.md", home / ".claude" / "settings.json"],
                 (home / ".claude").glob("agents/*"), (home / ".claude").glob("commands/*"),
                 (home / ".claude").glob("hooks/*"), (home / ".config" / "opencode").glob("*.json"),
@@ -8479,9 +8480,9 @@ def run_registering(p):
 def run_unfit(p, want):
     """Why the run folder `p` does not fit `want`, or "" when it fits: open (rules.run_open: a start state, no aborted
     marker and not both its report and its closing record), endable (open, not aborted and started: what --end may
-    finish; a run with its report and no closing record is refused), reported (has both its report and its meta.json,
-    or is a PR review record, which has none), started (has state), any. An explicit run id and "last" pass the same
-    rules."""
+    finish; a run with its report and no closing record is refused), reported (has its report and its meta.json, or
+    the report and aborted marker of a run refused before launch, or is a PR review record, which has no report),
+    started (has state), any. An explicit run id and "last" pass the same rules."""
     if want == "any":
         return ""
     if want == "reported":
@@ -8490,7 +8491,7 @@ def run_unfit(p, want):
                 return ""
         if not (p / "report.md").exists():
             return f"{p.name} has no report yet (open session run? finish it with --end {p.name})"
-        if not (p / "meta.json").exists():
+        if not (p / "meta.json").exists() and not (p / "aborted").exists():
             return f"{p.name} has its report but no closing record (its close was cut): --abort {p.name} clears it"
         return ""
     if not (p / "state.json").exists():
@@ -8502,7 +8503,8 @@ def run_unfit(p, want):
     if want == "endable" and (p / "report.md").exists() and not (p / "meta.json").exists():
         return (f"{p.name} has its report but no closing record (its close was cut): --abort {p.name} clears it, "
                 "since --end would judge today's checkout, not the run")
-    if want in ("open", "endable") and (p / "report.md").exists() and (p / "meta.json").exists():
+    if want in ("open", "endable") and (p / "report.md").exists() and ((p / "meta.json").exists()
+                                                                        or (p / "aborted").exists()):
         return f"{p.name} already has a report; use --show {p.name}"
     return ""
 
