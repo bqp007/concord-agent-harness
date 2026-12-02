@@ -17,6 +17,8 @@
 #   D  relayed words at a drift block are recorded as a refusal and lift nothing
 #   P  the view reads an approved plan's phases as the dispatcher does: a phase heading inside a fence is no phase, a
 #      multi-line After waits for each phase it names, a multi-line Files shows every item
+#   V  the view's phase states and try numbers are the dispatcher's, on real runs: a refusal before launch (NOT RUN,
+#      no try), a FAIL, a planner session PASS whose retry stays open (OPEN, try 2)
 #   W  the decision control in govern.py's live view: the assignment tree, the control page, the impact preview, the
 #      write route (gate, commit once, restart, two commits at once), the decision page's states, a refused release;
 #      the live flow page (a superseded run, the decision, an executor's BLOCKED question with its answer form, a lens).
@@ -24,11 +26,11 @@
 # The executor is a deterministic test double (a fake qwen, and a fake pi for the adapter that supplies an
 # acknowledgement): it records the input it received and writes "blue" under the amended instruction, "red" otherwise.
 # Each section builds its own ticket, so any set of sections runs alone; run_all.sh starts the suite in parts this way.
-# Zero model tokens, offline, fake HOME. Run: bash concord/tests/govern_steer_test.sh [A|B|C|F|S|J|R|D|P|W]...
+# Zero model tokens, offline, fake HOME. Run: bash concord/tests/govern_steer_test.sh [A|B|C|F|S|J|R|D|P|V|W]...
 # (no letter = every section; letters may be one word or separate words; exit 0 = every selected check passed).
 # --sections prints the section letters and exits; an unknown letter exits 2.
 set -u
-SECTIONS="A B C F S J R D P W"
+SECTIONS="A B C F S J R D P V W"
 [ "${1:-}" = --sections ] && { echo "$SECTIONS"; exit 0; }
 SEL="${*:-$SECTIONS}"
 for s in $(printf '%s' "$SEL" | tr -d ' ' | sed 's/./& /g'); do
@@ -426,6 +428,22 @@ REP="$RUNS/reports/REPORT_G-${TK:0:8}.md"
   && [ $RR -eq 12 ] && has "REFUSED (governance)" && has "$D2" && [ ! -e "$REP" ] \
   && ok "after an old PASS and an amend, --phases shows SUPERSEDED and --report refuses to close over that PASS (exit 12), naming the decision" \
   || { bad "report over an old PASS: $S2 rc=$RR"; cat "$T/ph.txt"; tail -2 "$T/out.txt"; }
+"$PY" -B "$T/concord/govern.py" view --repo "$W" --out "$T/cview" > "$T/cview.txt" 2>&1 || { bad "C view failed"; cat "$T/cview.txt"; }
+# CS: N=data-state of each li.phase on the task's page, against the dispatcher's --phases words of the same moment
+CS=$(python3 -I - "$T/cview/tasks/$TK/index.html" 2>&1 <<'PY'
+import html.parser, sys
+class Page(html.parser.HTMLParser):
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == "li" and "phase" in (a.get("class") or "").split():
+            print("%s=%s" % (a.get("data-phase"), a.get("data-state")), end=" ")
+Page().feed(open(sys.argv[1], encoding="utf-8").read())
+PY
+)
+CW=$(sed -n 's/^phase \([^:]*\): \([A-Z][A-Z ]*[A-Z]\).*/\1=\2/p' "$T/ph.txt" | tr '\n' ' ')
+[ "$CS" = "$CW" ] && case "$CW" in *"3=SUPERSEDED "*) true;; *) false;; esac \
+  && ok "the view's state of each phase is the dispatcher's --phases word, the superseded PASS included" \
+  || { bad "view phase states '$CS', dispatcher '$CW'"; }
 FAKE_FILE=c2.txt FAKE_TAG=r3new $DP 3 --plan PLAN_G.md --via qwen --model fake/m --no-baseline --repo "$W" > "$T/out.txt" 2>&1; R3N=$(rid)
 $DP --verdict "$R3N" PASS --repo "$W" > /dev/null 2>&1; V3=$?
 $DP --report --plan PLAN_G.md --repo "$W" > "$T/out.txt" 2>&1; RR=$?
@@ -635,6 +653,95 @@ VK=$(cut -d'|' -f1 "$T/pphases.txt" | tr '\n' ' ' | sed 's/ $//')
   || { bad "P Phase 3 after"; cat "$T/pphases.txt"; }
 F3=$(sed -n 's/^3|[^|]*|//p' "$T/pphases.txt")
 case "$F3" in *c1.txt*c2.txt*) ok "P Phase 3's Files line shows both items of a multi-line Files";; *) bad "P Phase 3 Files: '$F3'";; esac
+fi
+
+if sel V; then echo "== V. the view's phase states and try numbers are the dispatcher's, on real runs"
+# Phase 1 is only refused before launch (its acceptance passes on the untouched tree, so the red run refuses: exit 6),
+# Phase 2 runs and gets FAIL --cause EXECUTOR, Phase 3 (the planner's) passes in a session and a second --begin stays
+# open. The dispatcher says NOT RUN, FAIL and OPEN (phase_states); the refusal is no try and the open retry is try 2
+# (counted_run).
+VR="$T/vrepo"; mkdir -p "$VR"
+( cd "$VR" && git init -q -b main && git config user.email t@t && git config user.name t && printf 'readme\n' > README.md \
+  && git add -A && git commit -qm init ) || { echo "setup failed: V repository"; exit 1; }
+cat > "$VR/PLAN_V.md" <<'EOF'
+# Plan V
+
+## Phase 1 - refused before launch
+Executor: deepseek-flash
+Risk: low
+Files: a.txt
+Acceptance:
+- `true`
+
+## Phase 2 - fails
+Executor: deepseek-flash
+Risk: low
+Files: b.txt
+Acceptance:
+- `test -s b.txt`
+
+## Phase 3 - the planner's
+Executor: planner
+Risk: low
+Files: c.txt
+Acceptance:
+- `test -s c.txt`
+EOF
+approve PLAN_V.md "$VR" || exit 1
+$DP 1 --plan PLAN_V.md --via qwen --model fake/m --repo "$VR" > "$T/out.txt" 2>&1; RC1=$?; V1=$(nrid)
+FAKE_FILE=b.txt FAKE_TAG=v2 $DP 2 --plan PLAN_V.md --via qwen --model fake/m --repo "$VR" > "$T/out.txt" 2>&1; V2=$(rid)
+$DP --verdict "$V2" FAIL --cause EXECUTOR --note "the fixture's failure" --repo "$VR" > "$T/v2.txt" 2>&1
+$DP --begin 3 --label planner --plan PLAN_V.md --repo "$VR" > "$T/out.txt" 2>&1; V3=$(bid); printf 'c\n' > "$VR/c.txt"
+$DP --end "$V3" --repo "$VR" > "$T/v3.txt" 2>&1; $DP --verdict "$V3" PASS --repo "$VR" >> "$T/v3.txt" 2>&1
+$DP --begin 3 --label planner --plan PLAN_V.md --repo "$VR" > "$T/out.txt" 2>&1; V4=$(bid)
+[ $RC1 -eq 6 ] && [ -n "$V1" ] && [ -n "$V2" ] && [ -n "$V3" ] && [ -n "$V4" ] \
+  || { echo "setup failed: V runs (exit $RC1; $V1 $V2 $V3 $V4)"; cat "$T/v2.txt" "$T/v3.txt" "$T/out.txt"; exit 1; }
+$DP --phases --plan PLAN_V.md --repo "$VR" > "$T/out.txt" 2>&1
+DW=$(sed -n 's/^phase \([^:]*\): \([A-Z][A-Z ]*[A-Z]\).*/\1=\2/p' "$T/out.txt" | tr '\n' ' ' | sed 's/ $//')
+[ "$DW" = "1=NOT RUN 2=FAIL 3=OPEN" ] || { echo "setup failed: --phases says '$DW'"; cat "$T/out.txt"; exit 1; }
+"$PY" -B "$T/concord/govern.py" view --repo "$VR" --out "$T/vview" > "$T/vview.txt" 2>&1 || { bad "V view failed"; cat "$T/vview.txt"; }
+# STATES: N=data-state of each li.phase on the ticket's page; TRY1: the drawer and label of the refusal's flow node, as
+# "drawer-try" or "no-try"; LABEL4: the open retry's flow node label
+python3 -I - "$T/vview" "$V1" "$V4" > "$T/vv.txt" 2>&1 <<'PY'
+import glob, html.parser, sys
+out, v1, v4 = sys.argv[1], sys.argv[2], sys.argv[3]
+class Page(html.parser.HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.phases, self.nodes, self.ids, self.stack = [], {}, {}, []
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == "li" and "phase" in (a.get("class") or "").split():
+            self.phases.append("%s=%s" % (a.get("data-phase"), a.get("data-state") or "-"))
+        if tag == "a" and "node" in (a.get("class") or "").split() and a.get("data-run"):
+            self.nodes[a["data-run"]] = (a.get("aria-label") or "", (a.get("href") or "").lstrip("#"))
+        self.stack.append([a.get("id"), ""])
+    def handle_endtag(self, tag):
+        if self.stack:
+            el = self.stack.pop()
+            if el[0]:
+                self.ids[el[0]] = el[1]
+            if self.stack:
+                self.stack[-1][1] += el[1]
+    def handle_data(self, data):
+        if self.stack:
+            self.stack[-1][1] += data
+task = (glob.glob(out + "/tasks/*/index.html") or [""])[0]
+flow = (glob.glob(out + "/tasks/*/flow.html") or [""])[0]
+p = Page()
+for f in (task, flow):
+    if f:
+        p.feed(open(f, encoding="utf-8").read())
+print("STATES " + " ".join(p.phases))
+label1, drawer1 = p.nodes.get(v1, ("", ""))
+print("TRY1 " + ("missing" if v1 not in p.nodes else "drawer-try" if "TRY" in p.ids.get(drawer1, "") or "try" in label1 else "no-try"))
+print("LABEL4 " + p.nodes.get(v4, ("missing", ""))[0])
+PY
+[ "$(sed -n 's/^STATES //p' "$T/vv.txt")" = "$DW" ] && ok "V each phase's data-state is the dispatcher's word: NOT RUN, FAIL, OPEN" \
+  || { bad "V phase states (dispatcher: $DW)"; cat "$T/vv.txt"; }
+[ "$(sed -n 's/^TRY1 //p' "$T/vv.txt")" = no-try ] && ok "V the run refused before launch is drawn without a try number" \
+  || { bad "V refusal's try number"; cat "$T/vv.txt"; }
+sed -n 's/^LABEL4 //p' "$T/vv.txt" | grep -q "try 2" && ok "V the open retry of phase 3 is try 2" || { bad "V open retry's try number"; cat "$T/vv.txt"; }
 fi
 
 if sel W; then echo "== W. the decision control: the assignment tree, the control page, the impact preview, the write route, the decision page"
