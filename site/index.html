@@ -365,7 +365,7 @@ note: confirm every BLOCKER and HIGH against the diff before failing the phase; 
     </div>
     <div class="codeblock has-copy">
       <span class="code-label">Static pages</span>
-      <pre><code id="cmd-view">python3 ~/.claude/concord/govern.py view --out /tmp/concord-view</code></pre>
+      <pre><code id="cmd-view">python3 ~/.claude/concord/govern.py view --out ~/concord-view</code></pre>
       <button type="button" class="copy-btn" data-copy-from="cmd-view" aria-label="Copy the static view command"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="5" y="5" width="8.5" height="8.5" rx="1.6"/><path d="M10.5 5V3.6A1.6 1.6 0 0 0 8.9 2H3.6A1.6 1.6 0 0 0 2 3.6v5.3a1.6 1.6 0 0 0 1.6 1.6H5"/></svg><span class="label">Copy</span></button>
     </div>
     <p><code>serve</code> prints a pairing link that works once: open it in your browser, and the pages update themselves. <code>view</code> writes the pages into the folder you name: open its <code>index.html</code>.</p>
@@ -586,7 +586,7 @@ note: confirm every BLOCKER and HIGH against the diff before failing the phase; 
       <pre><code id="cmd-install">bash install.sh</code></pre>
       <button type="button" class="copy-btn" data-copy-from="cmd-install" aria-label="Copy the install command"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="5" y="5" width="8.5" height="8.5" rx="1.6"/><path d="M10.5 5V3.6A1.6 1.6 0 0 0 8.9 2H3.6A1.6 1.6 0 0 0 2 3.6v5.3a1.6 1.6 0 0 0 1.6 1.6H5"/></svg><span class="label">Copy</span></button>
     </div>
-    <p>The default install links the commands, agents and skills into <code>~/.claude</code>, installs the dispatcher and runs its suites. It also writes the Concord rules into <code>~/.claude/CLAUDE.md</code> between markers and adds missing keys to <code>~/.claude/settings.json</code>, including entries that let <code>gh</code> and <code>git push</code>, <code>fetch</code>, <code>pull</code> and <code>clone</code> run outside Claude Code&rsquo;s sandbox. It backs up each file it changes. Restart Claude Code afterwards.</p>
+    <p>The default install links the commands, agents and skills into <code>~/.claude</code>, installs the dispatcher and runs its suites. It also writes the Concord rules into <code>~/.claude/CLAUDE.md</code> between markers and adds missing keys to <code>~/.claude/settings.json</code>. A default install runs nothing outside Claude Code&rsquo;s sandbox; <code>--allow-git-network</code> adds entries that let <code>gh</code> and <code>git push</code>, <code>fetch</code>, <code>pull</code> and <code>clone</code> run outside it in every project. It backs up each file it changes. Restart Claude Code afterwards.</p>
 
     <div class="codeblock has-copy">
       <span class="code-label">Try it without credentials</span>
