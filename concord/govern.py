@@ -853,9 +853,10 @@ def run_view(run: RunFolder, f: RunAtCutoff) -> RunView:
     closed = f.report is True or f.meta_file is True
     acceptance = None
     if f.meta_ok and isinstance(run.meta, dict):
-        if f.verdict is True and run.meta.get("verdict_after_rc"):
-            acceptance = (run.meta, list(run.meta.get("verdict_after_rc") or []),
-                          list(run.meta.get("verdict_after_nothing_ran") or []))
+        if f.verdict is True and "verdict_after_rc" in run.meta:     # the results the verdict judged, if any
+            if run.meta.get("verdict_after_rc"):
+                acceptance = (run.meta, list(run.meta.get("verdict_after_rc") or []),
+                              list(run.meta.get("verdict_after_nothing_ran") or []))
         elif f.meta_file is True and run.meta.get("acceptance_after_rc"):
             acceptance = (run.meta, list(run.meta.get("acceptance_after_rc") or []),
                           list(run.meta.get("acceptance_after_nothing_ran") or []))
