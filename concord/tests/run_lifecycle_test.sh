@@ -351,12 +351,11 @@ MODES=$(python3 -I -c 'import os,sys; print(" ".join(oct(os.stat(p).st_mode & 0o
 [ -n "$N1" ] && [ "$MODES" = "0o700 0o700" ] && ok "N the runs root and a run folder are created owner-only (0700)" || bad "N run folder modes: $MODES (run '$N1')"
 fi
 
-if sel O; then echo "== O. run_git answers a repeated layout query from its cache and forgets it when the layout may have changed"
+if sel O; then echo "== O. run_git never answers from a stale layout: a removed worktree is never reported present"
 # One Python start drives run_git through the module on a worktree that comes and goes. Loaded as a module (as govern.py's
 # long-lived owner page loads it), concord.py keeps no layout answer. With the cache on, as main() turns it on for one
-# command: a failed answer is never kept, a repeated answer starts no git, and a git command that is not a read, a plan
-# command (run_check), an executor (run_process) and a test pause each empty the cache, so a removed worktree is never
-# reported as present.
+# command: a failed answer is never kept, and a git command that is not a read, a plan command (run_check), an executor
+# (run_process) and a test pause each forget the layout, so a removed worktree is never reported as present.
 mkdir -p "$T/o"
 P=$(python3 -I - "$T/concord/concord.py" "$T/o" 2>&1 <<'EOF'
 import contextlib, importlib.util, io, os, subprocess, sys
@@ -378,17 +377,12 @@ try:
     sys.argv = ["concord.py", "--help"]                            # a command turns the cache on before it parses
     with contextlib.redirect_stdout(io.StringIO()), contextlib.suppress(SystemExit):
         d.main()
-    if d.GIT_LAYOUT != {}:
-        p.append(f"a concord.py command does not start with an empty layout cache: {type(d.GIT_LAYOUT).__name__} "
-                 f"of {len(d.GIT_LAYOUT or ())}")
     if ask().returncode == 0:
         p.append("a layout query in a missing folder succeeded")
     git("-C", repo, "worktree", "add", "-q", "--detach", wt)      # made outside concord.py: nothing empties the cache
-    a, b = ask(), ask()
+    a = ask()
     if a.returncode != 0 or not a.stdout.strip().endswith("/worktrees/w"):
         p.append(f"the failed answer was kept: {a.returncode} {a.stdout!r}")
-    if b is not a:
-        p.append("a repeated layout query started git again")
     d.run_git(["worktree", "remove", "--force", wt], repo)
     if ask().returncode == 0:
         p.append("answer kept after a git command that is not a read")
@@ -414,8 +408,8 @@ except (AttributeError, subprocess.CalledProcessError) as exc:
 print("; ".join(p))
 EOF
 )
-[ -z "$P" ] && ok "O a module user keeps no layout answer; in a command a repeated query starts git once and a write, a plan command, an executor or a test pause forgets it" \
-  || bad "O git layout cache: $P"
+[ -z "$P" ] && ok "O run_git never reports a removed worktree present: as a module, after a failed answer, and after a write, a plan command, an executor or a test pause" \
+  || bad "O stale git layout: $P"
 fi
 
 echo

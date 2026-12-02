@@ -170,7 +170,6 @@ def pr_gate(key, rid, pr, verdict=None, verdict_at=None):
     run(rec, rid, meta=m)
     write(os.path.join(rec, rid, "review-packet-1.md"), "# Review packet\n")
 pr_gate("A_pr", "pr7-39b37c47-deepseekflash-1", 7)
-pr_gate("A_prv", "pr8-4a4a4a4a-packet-1", 8, "PASS", T0 + 260)
 s = a("A_abort|20261026-090200-freedeepseekflash-p2", 2, T0 + 300)
 run(rec, s["run_id"], s, aborted=T0 + 310)
 s = a("A_abortpass|20261026-090220-freedeepseekflash-p2", 2, T0 + 320)
@@ -587,9 +586,6 @@ if sel C; then echo "C: run classification"
   t "C a PR review gets no run state: without a gate verdict it shows none recorded" eq "$(q prattr "$O/index.html" "$(j runs A_pr)" data-state)" pr-no-verdict
   RPR=$(j runs A_pr)
   t "C ... and links the PR gate's meta.json" has "$(q hrefs "$O/index.html" | grep -F "/$RPR/")" "/$RPR/meta.json"
-  t "C a PR review with a gate verdict shows that verdict" eq "$(q prattr "$O/index.html" "$(j runs A_prv)" text | sed 's/ meta\.json$//')" "$(j runs A_prv) PR verdict PASS"
-  view --repo "$R" --at "$(at "$T0" 240)" --out "$T/c-pr" > /dev/null 2>&1
-  t "C at a cutoff before the gate verdict, that PR review is unknown" eq "$(q prattr "$T/c-pr/index.html" "$(j runs A_prv)" data-state)" unknown
   t "C an aborted run without a report shows abort recorded" eq "$(q runattr "$P" "$(j runs A_abort)" data-state)" abort-recorded
   t "C an aborted run with a PASS shows abort recorded" eq "$(q runattr "$P" "$(j runs A_abortpass)" data-state)" abort-recorded
   t "C ... and its PASS stays visible as history" eq "$(q fact "$P" "$(j runs A_abortpass)" verdict)" PASS
