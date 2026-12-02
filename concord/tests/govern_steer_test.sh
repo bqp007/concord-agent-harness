@@ -138,8 +138,8 @@ idok(){ python3 -I -c 'import json,sys,platform
 m = json.load(open(sys.argv[1])); i = eval(sys.argv[2], {"m": m})
 keys = ["pid", "unique_id", "start_us"] if platform.system() == "Darwin" else ["pid", "boot_id", "pid_ns", "start_ticks"]
 sys.exit(0 if isinstance(i, dict) and all(i.get(k) is not None for k in keys) else 1)' "$1" "$2" 2> /dev/null; }
-# readyfor PID FILE: up to 30 s for FILE to appear while process PID lives
-readyfor(){ local k=0; while [ ! -e "$2" ] && kill -0 "$1" 2> /dev/null && [ $k -lt 150 ]; do sleep 0.2; k=$((k+1)); done; [ -e "$2" ]; }
+# readyfor PID FILE: up to 120 s for FILE to appear while process PID lives (a loaded runner starts a run slowly)
+readyfor(){ local k=0; while [ ! -e "$2" ] && kill -0 "$1" 2> /dev/null && [ $k -lt 600 ]; do sleep 0.2; k=$((k+1)); done; [ -e "$2" ]; }
 plan_g(){ cat > "$1/PLAN_G.md" <<'EOF'
 # Plan G
 Governance: on
@@ -347,7 +347,8 @@ F2="$M/.claude/worktrees/TG-p2"; F3="$M/.claude/worktrees/TG-p3"; F4="$M/.claude
 # Hooks are off (fake HOME). The planner begins both children and runs the grandchild, declared under the first child.
 $DP --begin 2 --label implementer --plan PLAN_G.md --repo "$F2" --parent a1 > "$T/out.txt" 2>&1; R2=$(bid)
 $DP --begin 3 --label planner --plan PLAN_G.md --repo "$F3" --parent a1 > "$T/out.txt" 2>&1; R3=$(bid)
-FAKE_FILE=g1.txt FAKE_TAG=r4old FAKE_SLEEP=60 $DP 4 --plan PLAN_G.md --via qwen --model fake/m --repo "$F4" --parent a2 > "$T/bg4.txt" 2>&1 & BG4=$!
+# The grandchild's executor lives until --abort stops it (a loaded runner takes over a minute to get there).
+FAKE_FILE=g1.txt FAKE_TAG=r4old FAKE_SLEEP=600 $DP 4 --plan PLAN_G.md --via qwen --model fake/m --repo "$F4" --parent a2 > "$T/bg4.txt" 2>&1 & BG4=$!
 readyfor $BG4 "$T/started.r4old"; R4=$(srid "$T/bg4.txt")
 S1=$(decide "$W" "$(rq amend a2 'use blue' 0 g1)"); D1=$(dec "m['decision']['id']")
 [ "$S1" = committed ] && [ "$(dec "sorted(m['decision']['affected'])")" = "['a2', 'a4']" ] \
@@ -369,9 +370,14 @@ $DP --verdict "$R3" PASS --repo "$F3" > "$T/out2.txt" 2>&1; RV3=$?
 [ $RE3 -eq 0 ] && ! has "OUTSIDE CHECKOUT CHANGED" && [ $RV3 -eq 0 ] \
   && ok "6. the sibling's run ends with no outside-file change from the decision store, and passes" \
   || { bad "sibling rc=$RE3/$RV3"; tail -2 "$T/out.txt" "$T/out2.txt"; }
-$DP --abort "$R4" --repo "$F4" > "$T/out.txt" 2>&1; RA=$?; wait $BG4 2> /dev/null
+$DP --abort "$R4" --repo "$F4" > "$T/out.txt" 2>&1; RA=$?
+# The worker must be gone within 10 s of the abort, long before its 600 s sleep ends; a run about to fail stops its
+# dispatcher rather than wait for that sleep.
+WP=$(cat "$T/w.r4old.pid" 2> /dev/null); k=0; while [ -n "$WP" ] && kill -0 "$WP" 2> /dev/null && [ $k -lt 50 ]; do sleep 0.2; k=$((k+1)); done
+WA=gone; [ -n "$WP" ] && ! kill -0 "$WP" 2> /dev/null || WA=alive
+[ $RA -eq 0 ] && [ $WA = gone ] || kill $BG4 2> /dev/null; wait $BG4 2> /dev/null
 [ $RA -eq 0 ] && [ -n "$R4" ] && [ -e "$RUNS/$R4/aborted" ] && [ ! -e "$RUNS/$R4/report.md" ] && [ -s "$RUNS/$R4/prompt.txt" ] \
-  && [ -s "$RUNS/$R4/launch.json" ] && [ "$(cat "$F4/g1.txt" 2> /dev/null)" = red ] && ! kill -0 "$(cat "$T/w.r4old.pid" 2> /dev/null)" 2> /dev/null \
+  && [ -s "$RUNS/$R4/launch.json" ] && [ "$(cat "$F4/g1.txt" 2> /dev/null)" = red ] && [ $WA = gone ] \
   && ok "3. the grandchild's live executor run, superseded, closes with --abort and no report; its prompt, launch record and output stay" \
   || { bad "--abort of the superseded run rc=$RA run=$R4"; tail -2 "$T/out.txt"; }
 $WT join TG 2 --repo "$W" > "$T/j1.txt" 2>&1; J1=$?
