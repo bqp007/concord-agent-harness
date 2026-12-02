@@ -3928,8 +3928,9 @@ def test_pause(point):
     join-ungraded); in --verdict after meta.json is read and before its locks are taken, past a governed PASS's first
     check (point: verdict); in a review's record under the ledger lock, after the ledger is read and extended and
     before it is written (point: record); in commit_decision under the decision lock, after its checks and before its
-    append (point: commit); and in decision_lock right before drift.lock is taken, so before drift_update reads
-    drift.json under it (point: drift)."""
+    append (point: commit); in govern.py's decision route right before it takes its commit lock (point: commit-lock);
+    and in decision_lock right before drift.lock is taken, so before drift_update reads drift.json under it (point:
+    drift)."""
     points, _, folder = (os.environ.get("CONCORD_TEST_PAUSE") or "").partition(":")
     if not folder or point not in points.split(","):
         return
@@ -4965,51 +4966,6 @@ def cmd_run(args, target, phase, conf):
         release_lock(root, run_dir.name)
     print(report)
     return rc
-
-
-def side_bytes(path):
-    """What git compares for a path: a symlink's own target text (never the file it points to, which may be binary or a
-    FIFO that blocks a read), a regular file's bytes, else nothing."""
-    p = Path(path)
-    try:
-        if p.is_symlink():
-            return os.readlink(p).encode("utf-8", "surrogateescape")
-        return p.read_bytes() if p.is_file() else b""
-    except OSError:
-        return b""
-
-
-def change_diff(repo, files, cap=REVIEW_DIFF_CAP, base="HEAD"):
-    """Unified diff of the run's changes against `base` (the run's start commit when usable, else HEAD), so both
-    committed and uncommitted changes of the run's files appear; a file the run removed from the index and the working
-    tree (git rm) is diffed against `base` as a deletion, and other untracked files against /dev/null.
-    `cap=None` returns the raw diff (no truncation marker); otherwise a diff over `cap` is cut with a note."""
-    # --literal-pathspecs: a name such as memo[1].txt is that file, never a pattern that also matches memo1.txt;
-    # -z: names as they are, never quoted (café.txt is not "caf\303\251.txt")
-    tracked = set(git(repo, "--literal-pathspecs", "ls-files", "-z", "--", *files).split("\0")) - {""}
-    tracked |= {f for f in files if f not in tracked and not os.path.lexists(Path(repo) / f)
-                and run_git(["cat-file", "-e", f"{base}:{f}"], repo).returncode == 0}
-    parts = []
-    tracked_files = [f for f in files if f in tracked]
-
-    def opaque(f):          # a NUL byte in the file now or at `base` makes it binary: its name only, never its content
-        return b"\0" in side_bytes(Path(repo) / f) or is_binary_change(repo, base, base, f)
-
-    def text_of(args):      # git's bytes, UTF-8 with backslash escapes for invalid bytes; a diff of text is forced text
-        res = run_git(args, repo, text=False)
-        return res.stdout.decode("utf-8", errors="backslashreplace")
-
-    for f in tracked_files:
-        parts.append(binary_diff_note(f) if opaque(f) else
-                     text_of(["--literal-pathspecs", "diff", str(base), *OPAQUE_DIFF, "--", f]))
-    for f in files:
-        if f not in tracked:
-            parts.append(binary_diff_note(f) if opaque(f) else
-                         text_of(["diff", *OPAQUE_DIFF, "--no-index", "--", "/dev/null", f]))
-    diff = "".join(parts)
-    if cap is not None and len(diff) > cap:
-        diff = diff[:cap] + f"\n[diff truncated at {cap} characters; read the files for the rest]\n"
-    return diff
 
 
 def tree_entry_mode(ls_tree_z, f):

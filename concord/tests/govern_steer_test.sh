@@ -370,12 +370,16 @@ $DP --verdict "$R3" PASS --repo "$F3" > "$T/out2.txt" 2>&1; RV3=$?
 [ $RE3 -eq 0 ] && ! has "OUTSIDE CHECKOUT CHANGED" && [ $RV3 -eq 0 ] \
   && ok "6. the sibling's run ends with no outside-file change from the decision store, and passes" \
   || { bad "sibling rc=$RE3/$RV3"; tail -2 "$T/out.txt" "$T/out2.txt"; }
+# The worker's process group, read before the abort (os.getpgid: a sandbox may refuse ps); never this shell's own group,
+# since an executor runs in a group of its own.
+WG=$(python3 -I -c 'import os, sys; g = os.getpgid(int(sys.argv[1])); print(g if g != os.getpgid(0) else "")' \
+  "$(cat "$T/w.r4old.pid" 2> /dev/null)" 2> /dev/null)
 $DP --abort "$R4" --repo "$F4" > "$T/out.txt" 2>&1; RA=$?
-# The worker must be gone within 10 s of the abort, long before its 600 s sleep ends; a run about to fail stops its
-# dispatcher rather than wait for that sleep.
-WP=$(cat "$T/w.r4old.pid" 2> /dev/null); k=0; while [ -n "$WP" ] && kill -0 "$WP" 2> /dev/null && [ $k -lt 50 ]; do sleep 0.2; k=$((k+1)); done
-WA=gone; [ -n "$WP" ] && ! kill -0 "$WP" 2> /dev/null || WA=alive
-[ $RA -eq 0 ] && [ $WA = gone ] || kill $BG4 2> /dev/null; wait $BG4 2> /dev/null
+# That group (the worker and its sleep child) must be gone within 10 s of the abort, long before that 600 s sleep ends;
+# a run about to fail stops its dispatcher rather than wait for that sleep.
+k=0; while [ -n "$WG" ] && kill -0 -- "-$WG" 2> /dev/null && [ $k -lt 50 ]; do sleep 0.2; k=$((k+1)); done
+WA=gone; [ -n "$WG" ] && ! kill -0 -- "-$WG" 2> /dev/null || WA=alive
+[ $RA -eq 0 ] && [ $WA = gone ] || { kill $BG4 2> /dev/null; [ -z "$WG" ] || kill -9 -- "-$WG" 2> /dev/null; }; wait $BG4 2> /dev/null
 [ $RA -eq 0 ] && [ -n "$R4" ] && [ -e "$RUNS/$R4/aborted" ] && [ ! -e "$RUNS/$R4/report.md" ] && [ -s "$RUNS/$R4/prompt.txt" ] \
   && [ -s "$RUNS/$R4/launch.json" ] && [ "$(cat "$F4/g1.txt" 2> /dev/null)" = red ] && [ $WA = gone ] \
   && ok "3. the grandchild's live executor run, superseded, closes with --abort and no report; its prompt, launch record and output stay" \
@@ -711,7 +715,8 @@ elif cmd in ("q", "qm"):
             value = "" if got is None else "".join(g + end for g in got or [""]) if end else "\n".join(got).rstrip("\n")
             print("%s=%s" % (var.rstrip("+|"), shlex.quote(value)))
 elif cmd == "race":      # PORT PATH BODY1 BODY2 DIR: BODY1 is posted and pauses at the commit point (DIR/commit.ready),
-    port, res = int(a[0]), {}    # then BODY2 is posted, then DIR/commit.go; prints both statuses, in that order
+    port, res = int(a[0]), {}    # then BODY2 is posted and reaches the commit lock (DIR/commit-lock.ready), then
+                                 # DIR/commit.go; prints both statuses, in that order
     def post(n, body):
         try:
             res[n] = request(port, "POST", a[1], ["body=" + body])[0]
@@ -725,9 +730,14 @@ elif cmd == "race":      # PORT PATH BODY1 BODY2 DIR: BODY1 is posted and pauses
         k += 1
     if os.path.exists(ready):
         os.remove(ready)
+    lock, k = os.path.join(a[4], "commit-lock.ready"), 0     # DIR/commit-lock.go exists: that point only signals
+    if os.path.exists(lock):
+        os.remove(lock)            # the first post's (or an earlier request's) mark
     second = threading.Thread(target=post, args=(2, a[3]))
     second.start()
-    time.sleep(1.0)
+    while not os.path.exists(lock) and k < 300:   # the second post is about to take the commit lock the first holds
+        time.sleep(0.02)
+        k += 1
     open(os.path.join(a[4], "commit.go"), "w").close()
     first.join(90)
     second.join(90)
@@ -857,8 +867,8 @@ TXT=$(if [ -f "$DECF" ]; then jl "$DECF" "[r['text'] for r in m if r.get('task')
   && ok "W5. a commit through the route: 201 with the decision's Location, the affected assignments derived by the server (a2 and the grandchild a4), source owner-page, the preview's key, the owner's exact words; a body that sends affected or source, is not a JSON object, names a release phase too long to read, or holds a lone surrogate in its text, gets 400 and records nothing" \
   || bad "W5 commit: bad bodies $X1 $X2 $X3 $X4 $X5 (records $N0), commit $C1 location '$LOC' result $CJ texts $TXT"
 
-mkdir -p "$T/pw"
-srv w2 "CONCORD_TEST_PAUSE=commit:$T/pw" || { echo "setup failed: govern.py serve after the restart"; cat "$T/srv.w2.err"; exit 1; }
+mkdir -p "$T/pw" && : > "$T/pw/commit-lock.go"      # commit-lock only marks a request about to take the commit lock
+srv w2 "CONCORD_TEST_PAUSE=commit,commit-lock:$T/pw" || { echo "setup failed: govern.py serve after the restart"; cat "$T/srv.w2.err"; exit 1; }
 R1S=$(wr POST "/tasks/$TK/decisions" "body=$(cbod 0 "$KEY")"); DUP=$(js "$T/r.body" "(m['status'], m['decision']['id'], m['decision']['seq'])")
 ST1=$(wr POST "/tasks/$TK/decisions" "body=$(cbod 0 k-late)"); STL=$(js "$T/r.body" "(m['status'], m['latest_seq'], [d['id'] for d in m['decisions']])")
 SEQS=$(if [ -f "$DECF" ]; then jl "$DECF" "[r.get('seq') for r in m if r.get('task') == '$TK']"; fi)
