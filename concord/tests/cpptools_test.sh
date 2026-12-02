@@ -92,15 +92,18 @@ print("  ok   parse_acceptance_marked: (characterization...) after the command o
 sys.exit(1 if p else 0)
 EOF
 counted $?
-newrepo 'Files: a.py\nAcceptance:\n- `grep -q y a.py`\n- `python3 tests/test_a.py` (characterization: kept as is)\n'
-run 'echo y >> a.py'; RC=$?
-[ $RC -eq 0 ] && has "changed in scope: a.py" && ! has "NOT RUN" && ok "a green command marked (characterization: why) -> the run proceeds" \
-  || { bad "qualified marker rc=$RC"; tail -3 "$T/out.txt"; }
-newrepo 'Files: a.py\nAcceptance:\n- `grep -q y a.py`\n- `python3 tests/test_a.py`\n  (characterization)\n'
-run 'echo y >> a.py'; RC=$?
-[ $RC -eq 0 ] && has "changed in scope: a.py" && ! has "NOT RUN" && ok "the marker on the wrapped next line of the bullet -> the run proceeds" \
-  || { bad "wrapped marker rc=$RC"; tail -3 "$T/out.txt"; }
-newrepo ''; lintplan
+# One run holds both marker forms, each on its own command that passes before the change. A refused run prints one NOT
+# RUN line listing every unmarked command that passes before the change, so each check reads its own command there:
+# it passes when the run went on, or when only the other form's command was refused.
+newrepo 'Files: a.py\nAcceptance:\n- `grep -q y a.py`\n- `python3 tests/test_a.py` (characterization: kept as is)\n- `test -f tests/test_a.py`\n  (characterization)\n'
+run 'echo y >> a.py'; RC=$?; NR=$(grep -F "NOT RUN" "$T/out.txt")
+went(){ { [ $RC -eq 0 ] && has "changed in scope: a.py" && [ -z "$NR" ]; } || case "$NR" in *"$1"*) true;; *) false;; esac; }
+went "test -f tests/test_a.py" && case "$NR" in *"python3 tests/test_a.py"*) false;; esac \
+  && ok "a green command marked (characterization: why) -> the run proceeds" || { bad "qualified marker rc=$RC: ${NR:-no NOT RUN line}"; tail -3 "$T/out.txt"; }
+went "python3 tests/test_a.py" && case "$NR" in *"test -f tests/test_a.py"*) false;; esac \
+  && ok "the marker on the wrapped next line of the bullet -> the run proceeds" || { bad "wrapped marker rc=$RC: ${NR:-no NOT RUN line}"; tail -3 "$T/out.txt"; }
+# --lint reads PLAN_L.md and which named files exist (tests/test_a.py), so the run's checkout serves it unchanged
+lintplan
 $DP --lint 2 --plan PLAN_L.md --dry-run --via qwen --model fake/m --repo "$R" > "$T/out.txt" 2>&1; RC=$?
 N=$(lint | grep -ci characterization); L=$(lint | grep -i characterization)
 [ $RC -eq 0 ] && [ "$N" = 1 ] && case "$L" in *"python3 tests/test_a.py"*"(characterization)"*|*"(characterization)"*"python3 tests/test_a.py"*) true;; *) false;; esac \
@@ -274,13 +277,17 @@ open(sys.argv[3], "w").close()            # tell the check the file is empty now
 time.sleep(float(sys.argv[2]))
 with open(p, "w") as fh:
     fh.write(json.dumps(m))
+open(sys.argv[4], "w").close()            # tell the test the writer is done
 P
 cat > "$T/m_torn.json" <<J
-[{"id": "T1", "file": "f.c", "old": "f(", "new": "g(", "check": "if grep -q 'g(' f.c; then python3 -I '$T/tornmeta.py' '$MRUN/meta.json' 1.5 '$T/torn.ready' > /dev/null 2>&1 & i=0; while [ ! -f '$T/torn.ready' ] && [ \$i -lt 200 ]; do sleep 0.05; i=\$((i+1)); done; fi"}]
+[{"id": "T1", "file": "f.c", "old": "f(", "new": "g(", "check": "if grep -q 'g(' f.c; then python3 -I '$T/tornmeta.py' '$MRUN/meta.json' 1.5 '$T/torn.ready' '$T/torn.done' > /dev/null 2>&1 & i=0; while [ ! -f '$T/torn.ready' ] && [ \$i -lt 200 ]; do sleep 0.05; i=\$((i+1)); done; fi"}]
 J
 # drop the mutation key the checks above recorded, so only this --mutate can supply it
 python3 -I -c 'import json, sys; m = json.load(open(sys.argv[1])); m.pop("mutation", None); open(sys.argv[1], "w").write(json.dumps(m))' "$MRUN/meta.json"
-rm -f "$T/torn.ready"; mut "$T/m_torn.json"; RC=$?; sleep 2
+rm -f "$T/torn.ready" "$T/torn.done"; mut "$T/m_torn.json"; RC=$?
+# read meta.json once the writer has written it back (a --mutate that does not wait for it returns before that)
+i=0; while [ ! -f "$T/torn.done" ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done
+[ -f "$T/torn.done" ] || echo "    the meta.json writer did not finish within 10 s"
 [ $RC -eq 0 ] && [ "$(mj "$MRUN/meta.json" '(m.get("probe_torn"), "acceptance" in m, (m.get("mutation") or {}).get("mode"))')" = "('kept', True, 'isolated')" ] \
   && ok "3 meta.json read while another command rewrites it (empty for a moment): --mutate waits for it and keeps what that command wrote" \
   || { bad "3 torn meta rc=$RC: $(mj "$MRUN/meta.json" 'sorted(m)')"; head -4 "$T/out.txt"; }
@@ -334,11 +341,14 @@ fi
 
 if sel 3b; then
 echo "== 3b --mutate: a NUL in any --mutants string, a path part too long to look up, a C/C++ file inside a build tree the copy leaves out, nothing to mutate"
-newrepo 'Files: a.py\nAcceptance:\n- `grep -q y a.py`\n'
-( cd "$R" && printf 'f(1, 1, 1, 1);\n' > f.c && git add f.c && git commit -qm src )
-run 'echo y >> a.py'; MR=$(rid)
-[ -n "$MR" ] && [ -f "$R/.git/concord/$MR/meta.json" ] || { echo "setup failed: no run for the 3b checks"; tail -5 "$T/out.txt"; exit 1; }
-
+# generated mode: the run adds a line to f.c (2 candidates: drop-arg, delete; the hunks' context lines are comments,
+# so a.py and f.c add none) and creates a C file in a build tree
+newrepo 'Files: a.py, f.c, bld/\nAcceptance:\n- `grep -q y a.py`\n'
+( cd "$R" && printf '// f\n' > f.c && printf '# a\n' > a.py && git add -A && git commit -qm src )
+run 'echo y >> a.py; printf "int t = f(1, 2);\n" >> f.c; mkdir -p bld && : > bld/CMakeCache.txt && printf "int v = 1;\n" > bld/gen.c'; MR=$(rid)
+[ -n "$MR" ] || { echo "setup failed: no run for the generated-mode check"; tail -5 "$T/out.txt"; exit 1; }
+# The NUL and over-long path checks exit 2 before any copy and read only the run id and the listed paths, so they
+# use this run (before its own --mutate, which must find no copy left by them).
 printf '[{"id": "Q1", "file": "f.c", "old": "f(", "new": "g(", "check": "true\\u0000x"}]' > "$T/m_nulcheck.json"
 printf '[{"id": "Q2", "file": "f.c", "old": "f(\\u0000", "new": "g("}]' > "$T/m_nulold.json"
 mut "$T/m_nulcheck.json"; R1=$?; T1=$(grep -c -e Traceback -e "unrecognized arguments" -e "isolated copy" "$T/out.txt")
@@ -356,12 +366,6 @@ mut "$T/m_longfile.json"; R2=$?; T2=$(grep -c -e Traceback -e "unrecognized argu
   && ok "3b a listed path with a part longer than the filesystem allows (a directory part, the file name): a missing file, exit 2, no traceback" \
   || { bad "3b over-long path part rc=$R1/$R2 tracebacks=$T1$T2 not-found=$H1$H2"; tail -2 "$T/out.txt"; }
 
-# generated mode: the run adds a line to f.c (2 candidates: drop-arg, delete; the hunks' context lines are comments,
-# so a.py and f.c add none) and creates a C file in a build tree
-newrepo 'Files: a.py, f.c, bld/\nAcceptance:\n- `grep -q y a.py`\n'
-( cd "$R" && printf '// f\n' > f.c && printf '# a\n' > a.py && git add -A && git commit -qm src )
-run 'echo y >> a.py; printf "int t = f(1, 2);\n" >> f.c; mkdir -p bld && : > bld/CMakeCache.txt && printf "int v = 1;\n" > bld/gen.c'; MR=$(rid)
-[ -n "$MR" ] || { echo "setup failed: no run for the generated-mode check"; tail -5 "$T/out.txt"; exit 1; }
 TMPDIR="$T/tmp" $DP --mutate "$MR" --repo "$R" > "$T/out.txt" 2>&1; RC=$?
 [ $RC -eq 0 ] && ! has Traceback && has "MUTATION $MR: 2 mutants (sampled from 2, seed 0)" && ! has "bld/gen.c" \
   && grep -qx 'int v = 1;' "$R/bld/gen.c" && [ -z "$(leftover)" ] \
@@ -379,15 +383,11 @@ GOT=$(mj "$R/.git/concord/$MR/meta.json" '(m["mutation"]["mode"], m["mutation"][
   && ok "3b generated mode whose C/C++ change has nothing to mutate (a comment line): exit 0, meta records an isolated run with 0 candidates" \
   || { bad "3b isolated run without candidates rc=$RC meta=$GOT"; tail -3 "$T/out.txt"; }
 
-newrepo 'Files: a.py, bld/\nAcceptance:\n- `grep -q y a.py`\n'
-run 'echo y >> a.py; mkdir -p bld && : > bld/CMakeCache.txt && printf "int v = 1;\n" > bld/gen.c'; MR=$(rid)
-[ -n "$MR" ] || { echo "setup failed: no run for the live-mode check"; tail -5 "$T/out.txt"; exit 1; }
-TMPDIR="$T/tmp" $DP --mutate "$MR" --repo "$R" > "$T/out.txt" 2>&1; RC=$?
-GOT=$(mj "$R/.git/concord/$MR/meta.json" '(m["mutation"]["mode"], m["mutation"]["candidates"])')
-[ $RC -eq 0 ] && ! has Traceback && has "MUTATION $MR: no mutable" && [ "$GOT" = "('isolated', 0)" ] \
-  && grep -qx 'int v = 1;' "$R/bld/gen.c" && [ -z "$(leftover)" ] \
-  && ok "3b a run whose only C/C++ file lies inside a build tree: nothing to mutate, the file untouched, no copy left" \
-  || { bad "3b build-tree C file rc=$RC meta=$GOT"; tail -3 "$T/out.txt"; }
+# "a run whose only C/C++ file lies inside a build tree" went: --mutate has one path (mutate_isolated), so that run is
+# the two checks above together; the keepers are cpptools "3b generated mode takes no candidate from a created C/C++
+# file inside a directory holding CMakeCache.txt (the copy leaves it out)" (the left-out file) and "3b generated mode
+# whose C/C++ change has nothing to mutate (a comment line): exit 0, meta records an isolated run with 0 candidates"
+# (nothing to mutate: exit 0, no copy).
 fi
 
 if sel 1c || sel 2 || sel 3; then
@@ -473,17 +473,18 @@ TMPDIR="$T/tmp" $DP --mutate "$CR" --max 20 --build "cmake -S . -B build -DBUILD
 [ $RC -eq 0 ] && [ "$(sha "$C/src/calc.cpp")" = "$H0" ] && [ "$(mtime "$C/src/calc.cpp")" = "$M0" ] && [ "$(sha "$C/build/calc_print")" = "$B0" ] \
   && [ -z "$(leftover)" ] && ok "3 the live checkout and its build are untouched while another run holds the lock; the copy is removed" \
   || { bad "3 live checkout touched or copy left"; leftover | head -3; }
+# Each listed mutant here costs a C++ build. An "occ" mutant and one killed by its own check went (they built and ran
+# like M1): the keeper for both is cpptools "3 a listed mutant changes only its old text (a non-UTF-8 byte elsewhere is
+# kept) and occ counts non-overlapping occurrences; meta records each as killed" (each of its mutants has a check, one an occ).
 cat > "$T/mutants.json" <<'J'
 [{"id": "M1", "file": "src/calc.cpp", "old": "return 10;", "new": "return 11;", "what": "clamp value off by one"},
  {"id": "M2", "file": "src/calc.cpp", "old": "a + b", "new": "a - b", "what": "ambiguous: the text occurs twice"},
- {"id": "M3", "file": "src/calc.cpp", "old": "a + b", "new": "a - b", "occ": 2, "what": "returned sum subtracts"},
- {"id": "M4", "file": "src/calc.cpp", "old": "return 10;", "new": "return 10", "what": "does not compile"},
- {"id": "M5", "file": "src/calc.cpp", "old": "> 10", "new": "> 11", "check": "grep -q '> 10' src/calc.cpp", "what": "structural check"}]
+ {"id": "M4", "file": "src/calc.cpp", "old": "return 10;", "new": "return 10", "what": "does not compile"}]
 J
 TMPDIR="$T/tmp" $DP --mutate "$CR" --mutants "$T/mutants.json" --build "cmake -S . -B build -DBUILD_TESTING=ON > /dev/null && cmake --build build -j4" --repo "$C" > "$T/out.txt" 2>&1; RC=$?
-[ $RC -eq 0 ] && has "killed 3, survived 0, stillborn 1" && grep "^SKIP M2: " "$T/out.txt" | grep -q "occurs 2 times" \
+[ $RC -eq 0 ] && has "killed 1, survived 0, stillborn 1" && grep "^SKIP M2: " "$T/out.txt" | grep -q "occurs 2 times" \
   && [ "$(sha "$C/src/calc.cpp")" = "$H0" ] && [ -z "$(leftover)" ] \
-  && ok "3 listed mutants: killed by the acceptance or by their own structural check, one stillborn, the ambiguous one skipped" \
+  && ok "3 listed mutants: one killed by the acceptance after its build, one stillborn, the ambiguous one skipped" \
   || { bad "3 listed mutants rc=$RC"; head -12 "$T/out.txt"; }
 printf '[{"id": "X", "file": "../outside.cpp", "old": "a", "new": "b"}]' > "$T/bad1.json"
 printf '{"id": "X"}' > "$T/bad2.json"
