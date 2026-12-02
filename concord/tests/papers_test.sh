@@ -324,13 +324,18 @@ run 'echo y >> a.py; echo s > locked.txt; chmod 000 locked.txt'; RID=$(rid)
 head -3 "$T/out.txt" | grep -F "REJECTED (not graded)" | grep -qF "the tree could not be captured" && [ "$(meta "$RID" candidate)" = "None" ] \
   && ok "a file the executor left unreadable rejects the run, and the run is reported" || { bad "capture failure: rc lost or not rejected"; head -8 "$T/out.txt"; }
 chmod 644 "$R/locked.txt"
-# a background child the executor leaves behind is killed when the executor ends, before grading
-newrepo 'true'; rm -f "$T/child.pid"; run "echo y >> a.py; (sleep 30; echo x > late.txt) & echo \$! > '$T/child.pid'"
-CP=$(cat "$T/child.pid" 2>/dev/null); END=$((SECONDS + 10))
-# a killed child answers kill -0 until it is reaped: wait for it to go, well within the 30 s a surviving child lives
-while [ -n "$CP" ] && kill -0 "$CP" 2>/dev/null && [ $SECONDS -lt $END ]; do sleep 0.1; done
-[ -n "$CP" ] && ! kill -0 "$CP" 2>/dev/null && [ ! -e "$R/late.txt" ] && ok "a background child the executor leaves behind is killed before grading" \
-  || { bad "the executor's background child (pid '$CP') outlived the run"; [ -n "$CP" ] && kill "$CP" 2>/dev/null; }
+# a background child the executor leaves behind is killed when the executor ends, before grading. Alive, the child
+# adds a beat every 0.2 s, and the acceptance command, which runs at grading, records how many beats came by then.
+# Killed, the child stops at once but answers kill -0 until it is reaped, which a loaded machine can put off for
+# seconds. So the check fails on any beat after grading, and passes once the child is gone or 10 s bring no beat.
+newrepo "wc -l < '$T/beat' > '$T/graded'"; rm -f "$T/child.pid" "$T/graded"; : > "$T/beat"
+run "echo y >> a.py; (while :; do echo b >> '$T/beat'; sleep 0.2; done) & echo \$! > '$T/child.pid'"
+CP=$(cat "$T/child.pid" 2>/dev/null); G=$(( $(cat "$T/graded" 2>/dev/null) )); B=$(( $(wc -l < "$T/beat") )); END=$((SECONDS + 10))
+while [ -n "$CP" ] && kill -0 "$CP" 2>/dev/null && [ $B = $G ] && [ $SECONDS -lt $END ]; do sleep 0.2; B=$(( $(wc -l < "$T/beat") )); done
+[ -n "$CP" ] && [ -s "$T/graded" ] && [ $B = $G ] && ok "a background child the executor leaves behind is killed before grading" \
+  || { P=$(ps -o stat=,pgid= -p "$CP" 2>/dev/null) || [ $? = 1 ] || P="unavailable here"     # 1: no such process
+       bad "the executor's background child (pid '$CP') outlived grading: $((B - G)) beat(s) after it, ps: ${P:-no such process}"
+       [ -n "$CP" ] && kill "$CP" 2>/dev/null; }
 fi
 
 if sel A; then echo "== A. acceptance after run"
