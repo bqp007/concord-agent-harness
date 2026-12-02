@@ -7,10 +7,11 @@
 # and parallel run folders (G); meta.json before report.md (H); verdict history and the grade it judged (I); --grade
 # runs the static checks (J); --restore backs up links as links and reports a partial restore (K); skipped or forced
 # red runs and expected-result counts (L); --check exits non-zero for a missing required tool (M); private run
-# folders (N); run_git's cache of git layout queries (O). Zero model tokens, offline, fake HOME, fake qwen executor.
-# Run: bash ~/.claude/concord/tests/run_lifecycle_test.sh [A-O]...   (no letter = every letter; exit 0 = every selected check passed).
+# folders (N); run_git's cache of git layout queries (O); a run whose close was cut is open (P). Zero model tokens,
+# offline, fake HOME, fake qwen executor.
+# Run: bash ~/.claude/concord/tests/run_lifecycle_test.sh [A-P]...   (no letter = every letter; exit 0 = every selected check passed).
 set -u
-SEL="${*:-ABCDEFGHIJKLMNO}"
+SEL="${*:-ABCDEFGHIJKLMNOP}"
 SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
 T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/run-lifecycle-test.XXXXXX")" && pwd -P)"; export T
 cleanup(){ for f in "$T"/*.pid; do [ -f "$f" ] && kill -9 "$(cat "$f")" 2> /dev/null; done; chmod -R u+rwx "$T" 2> /dev/null; rm -rf "$T"; }
@@ -410,6 +411,30 @@ EOF
 )
 [ -z "$P" ] && ok "O run_git never reports a removed worktree present: as a module, after a failed answer, and after a write, a plan command, an executor or a test pause" \
   || bad "O stale git layout: $P"
+fi
+
+if sel P; then echo "== P. a run whose close was cut is open: --phases says OPEN, and --end or --abort closes it (D9)"
+# finish_run writes meta.json, then report.md, then releases the session lock. Each fixture saves concord.lock while the
+# run holds it and puts it back after removing one of the two files: the state a close cut at that point leaves.
+cut(){ newrepo "$1" "$(phase 1 'Acceptance:\n- `true`')"; begin 1; P1=$(bid); printf 'x = 2\n' > "$R/a.py"
+  cp -p "$R/.git/concord.lock" "$T/lock.save"; $DP --end "$P1" --repo "$R" > /dev/null 2>&1
+  rm -f "$RUNS/$P1/$2"; cp -p "$T/lock.save" "$R/.git/concord.lock"; }
+phases(){ $DP --phases --plan PLAN_B.md --repo "$R" > "$T/out.txt" 2>&1; }
+cut p1 meta.json
+phases; has "phase 1: OPEN" && ok "P a run with its report and no meta.json is OPEN in --phases" || { bad "P no meta: --phases"; cat "$T/out.txt"; }
+$DP --end "$P1" --repo "$R" > "$T/out.txt" 2>&1; RC=$?
+[ $RC -ne 0 ] && has "--abort" && ok "P --end refuses a run with its report and no meta.json, naming --abort" \
+  || { bad "P no meta: --end rc=$RC"; cat "$T/out.txt"; }
+$DP --abort "$P1" --repo "$R" > "$T/out.txt" 2>&1; RC=$?; cp -p "$T/out.txt" "$T/abort.txt"; phases
+[ $RC -eq 0 ] && has "phase 1: NOT RUN" && ok "P --abort closes it, and the phase no longer counts the run" \
+  || { bad "P no meta: --abort rc=$RC"; cat "$T/abort.txt" "$T/out.txt"; }
+cut p2 report.md
+phases; has "phase 1: OPEN" && ok "P a run with meta.json and no report is OPEN in --phases" || { bad "P no report: --phases"; cat "$T/out.txt"; }
+verdict "$P1" PASS; RC=$?
+[ $RC -ne 0 ] && [ "$(meta "$P1" verdict)" = None ] && ok "P --verdict refuses a run with meta.json and no report" \
+  || { bad "P no report: --verdict rc=$RC"; cat "$T/out.txt"; }
+$DP --end "$P1" --repo "$R" > "$T/out.txt" 2>&1; RC=$?
+[ $RC -eq 0 ] && [ -f "$RUNS/$P1/report.md" ] && ok "P --end finishes it and writes report.md" || { bad "P no report: --end rc=$RC"; cat "$T/out.txt"; }
 fi
 
 echo
