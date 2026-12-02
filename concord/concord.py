@@ -103,6 +103,9 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+if sys.path[:1] != [str(HERE)]:
+    sys.path.insert(0, str(HERE))
+import concordlib
 CONTRACT = HERE / "CONTRACT.md"
 CONF = HERE / "executors.conf"
 MODELS = HERE / "models.conf"
@@ -1838,7 +1841,7 @@ def outside_files(repo):
             return
 
     home = Path.home()
-    for pat in (HERE.glob("*.py"), HERE.glob("*.md"), HERE.glob("*.conf"),
+    for pat in (HERE.glob("*.py"), HERE.glob("*.md"), HERE.glob("*.conf"), HERE.glob("concordlib/*.py"),
                 [NOTES_DIR / f"{repo_name(repo)}.md", home / ".claude" / "CLAUDE.md", home / ".claude" / "settings.json"],
                 (home / ".claude").glob("agents/*"), (home / ".claude").glob("commands/*"),
                 (home / ".claude").glob("hooks/*"), (home / ".config" / "opencode").glob("*.json"),
@@ -9747,11 +9750,16 @@ def release_lines():
     D = M / "concord" / "concord.py"
     if not os.path.isfile(D):
         out.append(prefix + f"not checked: no dispatcher source at {D}")
-    elif _same_bytes(D, Path(__file__)):
-        out.append(prefix + f"dispatcher: same as {D}")
     else:
-        out.append(prefix + f"dispatcher: differs from {D}; install both from one checkout "
-                   f"(bash {M}/install.sh, then update the plugin)")
+        mine = {p.name: p for p in (HERE / "concordlib").glob("*.py")}
+        theirs = {p.name: p for p in (M / "concord" / "concordlib").glob("*.py")}
+        same = _same_bytes(D, Path(__file__)) and set(mine) == set(theirs) \
+            and all(_same_bytes(mine[name], theirs[name]) for name in mine)
+        if same:
+            out.append(prefix + f"dispatcher: same as {D}")
+        else:
+            out.append(prefix + f"dispatcher: differs from {D}; install both from one checkout "
+                       f"(bash {M}/install.sh, then update the plugin)")
     return out
 
 

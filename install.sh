@@ -196,8 +196,10 @@ if [ -d "$DEST/concord" ]; then
   for f in "$DEST"/concord/*.py "$DEST"/concord/*.md "$DEST"/concord/*.conf "$DEST"/concord/*.sb "$DEST"/concord/*.sh "$DEST"/concord/LICENSE; do backup_into "$f" "$(basename "$f")"; done
   [ -d "$DEST/concord/tests" ] && backup_into "$DEST/concord/tests" tests
   [ -d "$DEST/concord/repo-notes" ] && backup_into "$DEST/concord/repo-notes" repo-notes
+  [ -d "$DEST/concord/concordlib" ] && backup_into "$DEST/concord/concordlib" concordlib
 fi
 for f in "$SRC"/concord/*.py "$SRC"/concord/*.md "$SRC"/concord/*.sb "$SRC"/concord/*.sh; do [ -e "$f" ] && put "$f" "$DEST/concord/$(basename "$f")"; done
+for f in "$SRC"/concord/concordlib/*.py; do [ -e "$f" ] && put "$f" "$DEST/concord/concordlib/$(basename "$f")"; done
 put "$SRC/LICENSE" "$DEST/concord/LICENSE"   # the MIT notice travels with the installed copy
 for f in "$SRC"/concord/tests/*.sh; do put "$f" "$DEST/concord/tests/$(basename "$f")"; done
 RETIRED_SUITES="card lessons map reuse slim"   # suites Concord shipped and retired; any other suite in tests/ is the user's
