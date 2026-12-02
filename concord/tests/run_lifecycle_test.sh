@@ -16,7 +16,7 @@ T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/run-lifecycle-test.XXXXXX")" && pwd -P)"; 
 cleanup(){ for f in "$T"/*.pid; do [ -f "$f" ] && kill -9 "$(cat "$f")" 2> /dev/null; done; chmod -R u+rwx "$T" 2> /dev/null; rm -rf "$T"; }
 trap cleanup EXIT
 mkdir -p "$T/bin" "$T/concord" "$T/home/.claude"
-cp -p "$SRC"/concord.py "$SRC"/wt.py "$SRC"/*.md "$SRC"/*.conf "$T/concord/" && cp -Rp "$SRC/repo-notes" "$T/concord/"
+bash "$SRC/tests/copy_concord.sh" "$T/concord"
 rm -f "$T/concord/runs.jsonl"   # an installed copy holds an index
 cat > "$T/bin/qwen" <<'Q'
 #!/bin/sh

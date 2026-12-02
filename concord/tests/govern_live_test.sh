@@ -34,7 +34,7 @@ cleanup(){
   chmod -R u+rwx "$T" 2> /dev/null; rm -rf "$T"; }
 trap cleanup EXIT
 mkdir -p "$T/concord" "$T/home" "$T/bin"
-cp -p "$SRC"/govern.py "$SRC"/concord.py "$SRC"/wt.py "$SRC"/*.md "$SRC"/*.conf "$T/concord/" && cp -Rp "$SRC/repo-notes" "$T/concord/"
+bash "$SRC/tests/copy_concord.sh" "$T/concord" govern.py
 rm -f "$T/concord/runs.jsonl"   # an installed copy holds an index
 XDEV="$(xcode-select -p 2>/dev/null)"; [ -n "$XDEV" ] && [ -x "$XDEV/usr/bin/git" ] && [ -x "$XDEV/usr/bin/python3" ] && export PATH="$XDEV/usr/bin:$PATH"
 export PATH="$T/bin:$PATH" HOME="$T/home"

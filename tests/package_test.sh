@@ -363,8 +363,7 @@ s_install() { local c; for c in a b c d e f g h i j k l m n o p q r s u v w x y 
 style_prompts() {  # $1 = prose value ("" = no style.conf, default); writes $SD/exec.txt and $SD/review.txt
   local pr=$1 D H R DP RUNS p rid
   D="$SD/concord"; mkdir -p "$D"
-  cp -p $K/concord.py $K/wt.py $K/*.md $K/*.conf "$D/" 2>/dev/null
-  cp -Rp $K/repo-notes "$D/"
+  bash $K/tests/copy_concord.sh "$D"
   if [ -n "$pr" ]; then printf 'prose = %s\n' "$pr" > "$D/style.conf"; else rm -f "$D/style.conf"; fi
   printf 'qwen.env = FAKE_*\n' >> "$D/executors.conf"
   H="$SD/home"; mkdir -p "$H/bin"

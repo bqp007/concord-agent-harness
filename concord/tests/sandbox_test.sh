@@ -12,8 +12,7 @@ SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
 T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/sandbox-test.XXXXXX")" && pwd -P)"; export T
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin" "$T/concord" "$T/home/.claude" "$T/octmp"
-cp -p "$SRC"/concord.py "$SRC"/wt.py "$SRC"/*.md "$SRC"/*.conf "$T/concord/" && cp -Rp "$SRC/repo-notes" "$T/concord/"
-cp -p "$SRC"/*.sb "$T/concord/" 2>/dev/null || true   # profile template; absent until Phase 2 (red run)
+bash "$SRC/tests/copy_concord.sh" "$T/concord" '*.sb'
 # A fake opencode binary so build_command resolves a path in --dry-run (never executed here).
 printf '#!/bin/sh\necho fake-opencode\n' > "$T/bin/opencode"; chmod +x "$T/bin/opencode"
 XDEV="$(xcode-select -p 2>/dev/null)"; [ -n "$XDEV" ] && [ -x "$XDEV/usr/bin/git" ] && [ -x "$XDEV/usr/bin/python3" ] && export PATH="$XDEV/usr/bin:$PATH"

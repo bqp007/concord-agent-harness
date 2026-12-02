@@ -10,7 +10,7 @@ SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
 T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/gaps-test.XXXXXX")" && pwd -P)"; export T
 trap 'chmod -R u+rwx "$T" 2> /dev/null; rm -rf "$T"' EXIT
 mkdir -p "$T/bin" "$T/concord" "$T/home/.claude" "$T/logs"
-cp -p "$SRC"/concord.py "$SRC"/wt.py "$SRC"/*.md "$SRC"/*.conf "$T/concord/" && cp -Rp "$SRC/repo-notes" "$T/concord/"
+bash "$SRC/tests/copy_concord.sh" "$T/concord"
 rm -f "$T/concord/runs.jsonl"   # an installed copy holds an index
 cat > "$T/bin/qwen" <<'Q'
 #!/bin/sh

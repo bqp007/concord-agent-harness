@@ -15,7 +15,7 @@ SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
 T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/govern-view-test.XXXXXX")" && pwd -P)"; export T
 trap 'chmod -R u+rwx "$T" 2> /dev/null; rm -rf "$T"' EXIT
 mkdir -p "$T/concord" "$T/home"
-[ -f "$SRC/govern.py" ] && cp -p "$SRC/govern.py" "$T/concord/"
+[ -f "$SRC/govern.py" ] && bash "$SRC/tests/copy_concord.sh" "$T/concord" --only govern.py
 # The /usr/bin git and python3 are xcrun shims that print cache warnings inside the macOS sandbox: prefer the real ones.
 XDEV="$(xcode-select -p 2>/dev/null)"; [ -n "$XDEV" ] && [ -x "$XDEV/usr/bin/git" ] && [ -x "$XDEV/usr/bin/python3" ] && export PATH="$XDEV/usr/bin:$PATH"
 export HOME="$T/home"

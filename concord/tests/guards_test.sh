@@ -29,8 +29,7 @@ SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
 T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/guards-test.XXXXXX")" && pwd -P)"; export T
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin" "$T/concord" "$T/home/.claude"
-cp -p "$SRC"/concord.py "$SRC"/wt.py "$SRC"/*.md "$SRC"/*.conf "$T/concord/" && cp -Rp "$SRC/repo-notes" "$T/concord/"
-cp -p "$SRC"/drift_hook.sh "$T/concord/" 2>/dev/null || true       # a missing hook script fails its own check
+bash "$SRC/tests/copy_concord.sh" "$T/concord" drift_hook.sh
 cat > "$T/bin/qwen" <<'Q'
 #!/bin/sh
 echo ran >> "$T/qwen_calls"

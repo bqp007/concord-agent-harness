@@ -38,7 +38,7 @@ cleanup(){ for f in "$T"/w.*.pid; do [ -f "$f" ] && kill -9 "$(cat "$f")" 2> /de
   for p in $(jobs -p); do kill -9 "$p" 2> /dev/null; done; chmod -R u+rwx "$T" 2> /dev/null; rm -rf "$T"; }
 trap cleanup EXIT
 mkdir -p "$T/bin" "$T/concord" "$T/home/.claude" "$T/pz"
-cp -p "$SRC"/concord.py "$SRC"/wt.py "$SRC"/govern.py "$SRC"/*.md "$SRC"/*.conf "$T/concord/" && cp -Rp "$SRC/repo-notes" "$T/concord/"
+bash "$SRC/tests/copy_concord.sh" "$T/concord" govern.py
 rm -f "$T/concord/runs.jsonl"   # an installed copy holds an index
 # The test double. With FAKE_FILE set it is the executor: it records its input in $T/received.<FAKE_TAG>, writes "blue"
 # to FAKE_FILE when that input carries the amended instruction ("use blue") and "red" otherwise, marks

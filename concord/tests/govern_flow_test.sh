@@ -14,7 +14,7 @@ set -u
 SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
 T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/govern-flow-test.XXXXXX")" && pwd -P)"
 trap 'rm -rf "$T"' EXIT
-mkdir -p "$T/concord" "$T/home" && cp -p "$SRC/govern.py" "$T/concord/"
+mkdir -p "$T/home" && bash "$SRC/tests/copy_concord.sh" "$T/concord" --only govern.py
 XDEV="$(xcode-select -p 2>/dev/null)"; [ -n "$XDEV" ] && [ -x "$XDEV/usr/bin/git" ] && [ -x "$XDEV/usr/bin/python3" ] && export PATH="$XDEV/usr/bin:$PATH"
 export HOME="$T/home"
 PY="$(command -v python3)"
