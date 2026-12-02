@@ -115,6 +115,13 @@ from concordlib.plan import (PHASE_HEAD, PHASE_WORD, FIELD_NAMES, FIELD, MARKED,
                              plan_number, plan_section, test_plan_files, phase_requirements, approval_text,
                              verified_hash, text_hash, governed, current_revision,
                              extract_phase as _plan_extract_phase)
+from concordlib import records
+from concordlib.records import (RecordError, read_json, read_meta, read_state, read_jsonl, read_checkout_id,
+                                read_fork_record)
+from concordlib.rules import (NOTHING_RAN_RE, failing_test, nothing_ran, red_result, nothing_flags, acceptance_expect,
+                              acceptance_problems, baseline_failing, acceptance_tally, counted_run, run_open, committed,
+                              superseded, stale_reason, scope_line, verdict_word, phase_states, _coerce_str, _FLAT_MAP,
+                              _flat, derive as _derive)
 CONTRACT = HERE / "CONTRACT.md"
 CONF = HERE / "executors.conf"
 MODELS = HERE / "models.conf"
@@ -577,14 +584,7 @@ def git_dir(repo):
 
 def fork_record(repo):
     """{"snapshot", "origin", "branch", "head"} from the .wt-fork file of a fork made by wt.py; {} elsewhere."""
-    rec = {}
-    try:
-        for line in (git_dir(repo) / ".wt-fork").read_text(errors="replace").splitlines():
-            key, _, value = line.partition(" ")
-            rec[key] = value.strip()
-    except OSError:
-        pass
-    return rec
+    return read_fork_record(git_dir(repo))
 
 
 def checkout_id(repo):
@@ -594,8 +594,9 @@ def checkout_id(repo):
     creator's file wins."""
     gitdir = git_dir(repo)
     path = gitdir / "concord-id"
-    with contextlib.suppress(OSError):
-        return path.read_text().strip()
+    existing = read_checkout_id(gitdir)
+    if existing is not None:
+        return existing
     origin = fork_record(repo).get("origin")
     if origin and Path(origin).is_dir():
         return checkout_id(origin)
@@ -1433,83 +1434,6 @@ def graded_copy(repo, run_dir, rec, tree):
         yield work, TreeWatch(work, graded_tree(work, rec), lambda: graded_tree(work, rec), beside(rec), pins)
 
 
-def failing_test(rc):
-    """Whether a non-zero exit code is a failing test (a red result): not a timeout (124), a command that cannot run
-    (126, 127) or one a signal other than an abort ended (a negative code, or 128 + N, the status a shell gives a child
-    signal N ended). An abort (SIGABRT) is how a failed C or C++ assertion ends, so it is a failing test. Commands run
-    under /bin/sh -c without pipefail: a pipeline's status is its last command's."""
-    if rc in (-signal.SIGABRT, 128 + signal.SIGABRT):
-        return True
-    return rc > 0 and rc not in (124, 126, 127) and not 128 < rc <= 128 + 64
-
-
-# A result where nothing ran: pytest's and unittest's own words, and Python's message for a script it cannot open.
-NOTHING_RAN_RE = re.compile(
-    r"(?i:no tests ran)|Ran 0 tests|collected 0 items(?! / )|: can't open file '[^\n]*': \[Errno")
-
-
-def nothing_ran(cmd, rc, out):
-    """Whether a non-zero result shows that nothing ran (no test collected or run, or a test file Python cannot
-    open): pytest's exit 3, 4 or 5, unittest's exit 5, or the output `out`. A red result needs a test that ran and
-    failed."""
-    if not rc:
-        return False
-    if rc in (3, 4, 5) and re.search(r"\b(?:pytest|py\.test)\b", cmd):
-        return True
-    if rc == 5 and re.search(r"\bunittest\b", cmd):
-        return True
-    return bool(NOTHING_RAN_RE.search(out or ""))
-
-
-def acceptance_expect(rec):
-    """The expected result of each acceptance command of a run (`rec`, its state or meta): green, or red for a command
-    marked `(fails until`."""
-    cmds = rec.get("acceptance") or []
-    expect = list(rec.get("acceptance_expect") or [])
-    return expect + ["green"] * (len(cmds) - len(expect))
-
-
-def acceptance_problems(rec, after, nothing=None):
-    """The acceptance results (`after`: exit codes in command order) that are not the expected ones for the run
-    (`rec`, its state or meta): exit 0 for a green command; for a command marked `(fails until`, a failing test
-    (failing_test) that ran (`nothing`). `nothing` defaults to the run's acceptance_after_nothing_ran list, and an
-    index beyond it reads False (a record written before that list existed)."""
-    if nothing is None:
-        nothing = rec.get("acceptance_after_nothing_ran") or []
-    cmds, expect = rec.get("acceptance") or [], acceptance_expect(rec)
-    out = []
-    for k, cmd in enumerate(cmds):
-        if k >= len(after):
-            out.append(f"no result from after the run: {cmd}")
-        elif expect[k] == "green" and after[k] != 0:
-            out.append(f"exit {after[k]}, expected green: {cmd}")
-        elif expect[k] == "red" and not (failing_test(after[k]) and not (nothing[k] if k < len(nothing) else False)):
-            out.append(f"exit {after[k]}, not red as expected (a timeout, a command that cannot run, a signal "
-                       f"other than an abort or a check where nothing ran is not a failing test): {cmd}")
-    return out
-
-
-def baseline_failing(st):
-    """How many red-run commands failed before the change: failing tests under `Baseline: fail` (a timeout, a command
-    that cannot run, a signal other than an abort or a check where nothing ran is no red result), any non-zero exit
-    under `Baseline: pass`."""
-    return sum((failing_test(b["rc"]) and not b.get("nothing_ran")) if st.get("baseline_mode") == "fail"
-               else b["rc"] != 0 for b in st.get("baseline") or [])
-
-
-def acceptance_tally(rec, after, nothing=None):
-    """(n, text): how many acceptance results `after` are the expected ones, `n/m pass`, or `n/m as expected` when the
-    run has an expected-red command (a red result that ran counts, not exit 0). `nothing` defaults to the run's
-    acceptance_after_nothing_ran list; an index beyond it reads False."""
-    if nothing is None:
-        nothing = rec.get("acceptance_after_nothing_ran") or []
-    expect = acceptance_expect(rec)
-    n = sum(1 for k, rc in enumerate(after)
-            if ((failing_test(rc) and not (nothing[k] if k < len(nothing) else False))
-                if k < len(expect) and expect[k] == "red" else rc == 0))
-    return n, f"{n}/{len(after)} " + ("as expected" if "red" in expect[:len(after)] else "pass")
-
-
 def changed_keys(before, after):
     """`key (new|removed|modified)` for each key whose value differs between two {key: hash} maps, sorted."""
     return sorted(f"{k} ({'new' if k not in before else 'removed' if k not in after else 'modified'})"
@@ -2101,24 +2025,12 @@ def pid_alive(pid, group=False):
 
 
 def lock_holders(lock):
-    """The holders of <git-dir>/concord.lock. A file written before 2026-11-15 holds one holder and reads as one
-    holder with no files (so that run can still be finished or aborted); acquire_lock refuses to start beside it. No
-    file is no holder; a file that cannot be read as a lock exits 2, so a damaged lock never reads as free."""
+    """The holders of <git-dir>/concord.lock (records.lock_holders); a damaged lock exits 2, so it never reads as
+    free."""
     try:
-        data = json.loads(lock.read_text())
-    except FileNotFoundError:
-        return []
-    except (OSError, ValueError) as exc:
-        die(f"{lock} cannot be read as a lock ({exc.__class__.__name__}): it may hold live runs, so nothing starts or "
-            "ends beside it; delete it once no run of this checkout is active")
-    if not isinstance(data, dict):
-        die(f"{lock} cannot be read as a lock (not a JSON object): delete it once no run of this checkout is active")
-    if isinstance(data.get("holders"), list):
-        return [h for h in data["holders"] if isinstance(h, dict)]
-    if not data.get("run"):
-        return []
-    return [{"pid": data.get("pid"), "child": data.get("child"), "run": data.get("run"),
-             "manual": bool(data.get("manual")), "repo": data.get("repo"), "files": [], "shared": []}]
+        return records.lock_holders(lock)
+    except RecordError as exc:
+        die(str(exc))
 
 
 @contextlib.contextmanager
@@ -2493,7 +2405,7 @@ def start_state(run_dir, repo, plan, plan_rel, phase, phase_text, who, mode, tra
                 green_unmarked.append(b["cmd"])
             elif b["rc"] != 0 and marked:
                 char_failed.append(b["cmd"])
-            elif not marked and (b.get("nothing_ran") or not failing_test(b["rc"])):
+            elif not marked and not red_result(b["rc"], b.get("nothing_ran")):
                 not_red.append(f"{b['cmd']} (exit {b['rc']}" + (", nothing ran)" if b.get("nothing_ran") else ")"))
     if char_failed:
         notes.append("characterization command failed before the change: " + "; ".join(char_failed))
@@ -2746,7 +2658,7 @@ def post_run_checks(run_dir, st, rule, candidate, touched, generated, rc):
                 if accept:
                     results = run_acceptance(work, st["acceptance"], timeout_s, watch)
                     after_rc = [r for _, r, _ in results]
-                    after_nothing = [nothing_ran(c, r, out) for c, r, out in results]
+                    after_nothing = nothing_flags(results)
                     (run_dir / "acceptance.after.txt").write_text(acceptance_text(results))
                     passed, tally = acceptance_tally(st, after_rc, after_nothing)
                     after_line = f"acceptance after run: {tally}" if passed else f"ACCEPTANCE AFTER RUN: {tally}"
@@ -3437,18 +3349,6 @@ def governance_file(root, name):
     return Path(root) / "governance" / name
 
 
-def read_records(path):
-    """The JSON objects of a JSON-lines file, in order; an unreadable line (an append torn by a crash) is skipped."""
-    out = []
-    with contextlib.suppress(OSError), open(path, "rb") as fh:
-        for raw in fh:
-            with contextlib.suppress(ValueError, UnicodeDecodeError):
-                rec = json.loads(raw)
-                if isinstance(rec, dict):
-                    out.append(rec)
-    return out
-
-
 def append_record(path, rec):
     """Append one JSON line, written whole and fsynced (and the directory, when the file is new); the caller holds the
     decision lock. A last line torn by a crash is ended first, so the new record never joins it and readers skip the
@@ -3479,24 +3379,19 @@ def append_record(path, rec):
 
 def task_assignments(root, task):
     """{assignment id: record} of the task, in record order (a parent is always recorded before its children)."""
-    return {r["id"]: r for r in read_records(governance_file(root, "assignments.jsonl"))
+    return {r["id"]: r for r in read_jsonl(governance_file(root, "assignments.jsonl"))
             if r.get("task") == task and isinstance(r.get("id"), str)}
 
 
 def task_decisions(root, task):
     """The task's decision records, refusals included, in record order."""
-    return [r for r in read_records(governance_file(root, "decisions.jsonl"))
+    return [r for r in read_jsonl(governance_file(root, "decisions.jsonl"))
             if r.get("task") == task and isinstance(r.get("id"), str)]
 
 
 def next_id(prefix, ids):
     """`<prefix><N>`, N one above the highest number among `ids` with that prefix."""
     return f"{prefix}{max((int(i[1:]) for i in ids if i[:1] == prefix and i[1:].isdigit()), default=0) + 1}"
-
-
-def committed(decisions):
-    """The committed decisions (those with a seq), in sequence order; refusals have no seq."""
-    return sorted((r for r in decisions if type(r.get("seq")) is int), key=lambda r: r["seq"])
 
 
 def latest_seq(decisions):
@@ -3517,30 +3412,11 @@ def phase_assignment(assignments, phase):
     return next((r for r in assignments.values() if phase in ((r.get("scope") or {}).get("phases") or [])), None)
 
 
-def scope_line(rec):
-    scope = rec.get("scope") or {}
-    return (f"Delegated scope: phase {', '.join(str(p) for p in scope.get('phases') or []) or '-'}; files "
-            f"{', '.join(scope.get('files') or []) or 'none listed'}.")
-
-
 def derive(root, task, assignments=None, decisions=None):
-    """{assignment id: {"rev", "instruction", "decisions", "holds", "parent", "phases", "label"}}, derived from the
-    records: rev counts the committed amends whose `affected` holds the assignment, the instruction is its scope line
-    followed by those amends' texts in sequence order, decisions are their ids, and holds are the committed holds that
-    affect it and that no committed release names."""
+    """{assignment id: ...}, derived by rules.derive from the task's assignment and decision records (a caller may pass
+    either in)."""
     assignments = task_assignments(root, task) if assignments is None else assignments
-    done = committed(task_decisions(root, task) if decisions is None else decisions)
-    released = {r.get("hold") for r in done if r.get("kind") == "release"}
-    out = {}
-    for aid, rec in assignments.items():
-        amends = [r for r in done if r.get("kind") == "amend" and aid in (r.get("affected") or [])]
-        out[aid] = {"rev": len(amends), "decisions": [r["id"] for r in amends],
-                    "instruction": "\n".join([scope_line(rec)] + [str(r.get("text") or "") for r in amends]),
-                    "holds": [r["id"] for r in done if r.get("kind") == "hold" and aid in (r.get("affected") or [])
-                              and r["id"] not in released],
-                    "parent": rec.get("parent"), "phases": (rec.get("scope") or {}).get("phases") or [],
-                    "label": rec.get("label")}
-    return out
+    return _derive(assignments, task_decisions(root, task) if decisions is None else decisions)
 
 
 def channel():
@@ -3551,28 +3427,6 @@ def channel():
     if os.environ.get("CMUX_WORKSPACE_ID"):
         ch["cmux_workspace"] = os.environ["CMUX_WORKSPACE_ID"]
     return ch
-
-
-def superseded(state, der):
-    """Whether a run's start state names an assignment whose instruction revision is now above the run's."""
-    info = der.get(state.get("assignment")) if state.get("assignment") else None
-    return bool(info) and (state.get("instruction_rev") or 0) < info["rev"]
-
-
-def stale_reason(state, der):
-    """Why a governed run earns no credit and joins nothing, naming the decisions: a later amend superseded it, or its
-    assignment is held. None for a current run and for an ungoverned one."""
-    aid = state.get("assignment")
-    info = der.get(aid) if aid else None
-    if not info:
-        return None
-    rev, out = state.get("instruction_rev") or 0, []
-    if rev < info["rev"]:
-        out.append(f"run {state.get('run_id') or '?'} is superseded: {', '.join(info['decisions'][rev:])} amended "
-                   f"assignment {aid} after the run started at instruction revision {rev} (now {info['rev']})")
-    if info["holds"]:
-        out.append(f"assignment {aid} is held by {', '.join(info['holds'])}")
-    return "; ".join(out) or None
 
 
 def run_stale_reason(root, run_dir):
@@ -4956,10 +4810,6 @@ GATE_SEVERITIES = ("BLOCKER", "HIGH", "CLAUSE")
 _NO_REPRO_LABEL = "no reproduction, was "
 
 
-def _coerce_str(value):
-    return value if isinstance(value, str) else ("" if value is None else str(value))
-
-
 def parse_review_json(text):
     """One REVIEW-JSON ... END-REVIEW-JSON block (the LAST one), or without markers the first JSON object scanned
     from the end that has a "findings" key. Fence lines inside the block are dropped. Returns (validated dict, [])
@@ -5193,15 +5043,6 @@ def review_verdict(findings, clauses=None):
     if sevs & {"HIGH", "MEDIUM"} or any(c.get("status") == "FAIL" for c in clauses or []):
         return "FIX"
     return "CLEAN"
-
-
-_FLAT_MAP = {ord(c): " " for c in "\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029\t"}
-
-
-def _flat(text):
-    """Neutralise an untrusted free-text field for the rendered report or the ledger section: brackets to
-    parentheses, and every character str.splitlines treats as a line break (plus tabs) to one space (R2)."""
-    return _coerce_str(text).replace("[", "(").replace("]", ")").translate(_FLAT_MAP)
 
 
 def _trim(text):
@@ -7629,7 +7470,8 @@ def cmd_end(args, conf):
 
 
 def cmd_abort(args):
-    """Close an open run without a report: a session run's lock is released; a live executor run is stopped first
+    """Close an open run (run_open), one whose close was cut between its meta.json and its report.md included: a
+    session run's lock is released; a live executor run is stopped first
     (stop_executor), so its writer never outlives its lock. A run begun in another checkout that still exists is
     aborted there."""
     repo = repo_root(args.repo or os.getcwd())
@@ -7832,12 +7674,12 @@ def cmd_verdict(args):
 
 
 def fork_open_runs(repo, since):
-    """The runs of the checkout `repo` started since `since` that are not finished (a start state with neither a report
-    nor the aborted mark), and the run of each live holder of the checkout's lock. The caller holds the lock's mutex
-    (wt.py join does), so no run starts or ends while this reads."""
+    """The runs of the checkout `repo` started since `since` that run_open calls open, and the run of each live holder
+    of the checkout's lock. The caller holds the lock's mutex (wt.py join does), so no run starts or ends while this
+    reads."""
     out = []
     for path in sorted(runs_root(repo).glob("*/state.json")):
-        if (path.parent / "report.md").exists() or (path.parent / "aborted").exists():
+        if not run_open(path.parent):
             continue
         with contextlib.suppress(OSError, ValueError):
             st = json.loads(path.read_text())
@@ -7893,8 +7735,7 @@ def joined_result(fork, dest, meta, matched):
                 changed = watch.changed
         except TreeError as exc:
             die(f"cannot grade a copy of the joined result: {exc}")
-        problems = (acceptance_problems(meta, [r for _, r, _ in results],
-                                        [nothing_ran(c, r, out) for c, r, out in results])
+        problems = (acceptance_problems(meta, [r for _, r, _ in results], nothing_flags(results))
                     + [f"post-run command changed {t['path']} (`{t['command']}`)" for t in changed])
         where = f"the joined result (the fork's change on {dest} as it is now)"
         if problems:
@@ -8088,7 +7929,7 @@ def grade_checkout(args):
             print(credit_refusal(why))
             return GOVERN_REFUSED
         meta.update(candidate=current, acceptance_after_rc=[r for _, r, _ in results], grading_changed=changed,
-                    acceptance_after_nothing_ran=[nothing_ran(c, r, out) for c, r, out in results],
+                    acceptance_after_nothing_ran=nothing_flags(results),
                     rejected=[], static_new=static_new, plan_hash_after=plan_now,
                     plan_modified=plan_now != st["plan_hash"], **graded,
                     **({"characterization": char_line} if char_line else {}))
@@ -8100,7 +7941,7 @@ def grade_checkout(args):
             after.rename(run_dir / f"acceptance.after-{len(list(run_dir.glob('acceptance.after-*.txt'))) + 1}.txt")
         write_text_atomic(after, acceptance_text(results))
     print(f"GRADED {run_dir.name}: candidate {current[:12]}; acceptance after run: "
-          f"{acceptance_tally(meta, [r for _, r, _ in results], [nothing_ran(c, r, out) for c, r, out in results])[1]}")
+          f"{acceptance_tally(meta, [r for _, r, _ in results], nothing_flags(results))[1]}")
     for c, r, _out in results:
         print(f"  exit {r}: {c}")
     if static_line:
@@ -8137,20 +7978,9 @@ def unreadable_runs(root):
 
 
 def plan_run_records(root, tid, plan_rel):
-    """[(state, meta)] of the ticket's runs in this runs root, oldest first: each run whose state names the ticket
-    (a 3.0.x run, which names none, counts when its repo and plan make this ticket's id)."""
-    out, ids = [], {}
-    for path in root.glob("*/state.json"):
-        try:
-            state = json.loads(path.read_text())
-            meta = path.with_name("meta.json")
-            meta = json.loads(meta.read_text()) if meta.exists() else {}
-        except (OSError, ValueError):
-            continue
-        if (isinstance(state, dict) and state.get("plan") == plan_rel and isinstance(meta, dict)
-                and run_ticket(state, ids) == tid):
-            out.append((state, meta))
-    return sorted(out, key=lambda sm: sm[0].get("started") or 0)
+    """[(state, meta)] of the ticket's runs in this runs root, oldest first (records.plan_run_records, with the
+    dispatcher's run_ticket so a 3.0.x run, which names no ticket, still counts)."""
+    return records.plan_run_records(root, tid, plan_rel, run_ticket)
 
 
 def test_line_deltas(repo, base, plan_rel):
@@ -8196,46 +8026,6 @@ def report_prs(repo, root, base):
     return sorted(prs)
 
 
-def counted_run(root, state, meta):
-    """Whether a run of the plan is one of its phase runs: not aborted, and no dry run, lint or review."""
-    rid = meta.get("run_id") or state.get("run_id") or "?"
-    return not ((root / rid / "aborted").exists() or rid.split("-", 2)[-1].startswith(("dry-", "lint-", "review-")))
-
-
-def phase_states(root, approved, rev_n, runs, gov=None):
-    """{phase: (state, detail)} for each phase of the approved text `approved` (revision `rev_n`), from the last of its
-    counted runs among `runs` [(state, meta)], oldest first. PASS: that run passed the requirements this text holds
-    for the phase (phase_requirements of the phase.md it ran). CHANGED: it passed requirements that a later revision
-    changed. Else FAIL, OPEN, NO VERDICT or NOT RUN. A CHANGED, SUPERSEDED, FAIL or NOT RUN phase needs a run; an
-    OPEN run needs --end and a verdict, a NO VERDICT run a verdict. On a governed ticket (`gov`, derive's
-    assignments) a superseded run that ended without a verdict is history and skipped, and a phase whose last run is
-    superseded and has its verdict is SUPERSEDED: it needs a run under the current instruction."""
-    last, out = {}, {}
-    for state, meta in runs:
-        if counted_run(root, state, meta):
-            if gov is not None and meta and not meta.get("verdict") and superseded(state, gov):
-                continue
-            last[state.get("phase")] = (state, meta)
-    for number in dict.fromkeys(key for key, _, _ in phase_spans(approved)):
-        if number not in last:
-            out[number] = ("NOT RUN", "")
-            continue
-        state, meta = last[number]
-        rid = meta.get("run_id") or state.get("run_id")
-        if gov is not None and meta and meta.get("verdict") and superseded(state, gov):
-            out[number] = ("SUPERSEDED", stale_reason({**state, "run_id": rid}, gov))
-        elif not meta or not meta.get("verdict"):
-            out[number] = ("OPEN" if not meta else "NO VERDICT", f"run {rid}")
-        elif meta["verdict"] != "PASS":
-            out[number] = ("FAIL", f"run {rid}, cause {meta.get('cause') or '-'}")
-        elif phase_requirements((root / rid / "phase.md").read_text()) != phase_requirements(extract_phase(approved, number)):
-            out[number] = ("CHANGED", f"run {rid} passed revision {state.get('revision') or '?'}; revision {rev_n or '?'} "
-                                      "changed the phase")
-        else:
-            out[number] = ("PASS", f"run {rid}, revision {state.get('revision') or '?'}")
-    return out
-
-
 def ticket_approved(root, tid, text):
     """(approved text, revision) of the ticket's current approved revision (current_revision): the one the plan text on
     disk (`text`) holds, else the newest; the text on disk and None when the ticket has no revision."""
@@ -8272,15 +8062,6 @@ def report_overrides(repo, root, runs, plan_rel, changed):
     (`changed`: {phase: detail}), and each phase reviewed below its Risk: or not reviewed."""
     out = []
     last_by_phase = {}
-
-    def verdict_word(entry):
-        """A verdict as the report writes it: the verdict, then ` (forced)` and ` [<cause>]` when the entry has them."""
-        word = _flat(entry.get("verdict") or "")
-        if entry.get("forced"):
-            word += " (forced)"
-        if entry.get("cause"):
-            word += f" [{_flat(entry.get('cause'))}]"
-        return word
 
     plan_runs = {meta.get("run_id") or state.get("run_id") for state, meta in runs}
     for state, meta in runs:
@@ -8360,7 +8141,7 @@ def cmd_report(args):
                 continue
             if der is not None and meta and not meta.get("verdict") and superseded(state, der):
                 continue
-            if not meta:
+            if run_open(root / rid):
                 out.append(f"{rid} is open (no --end yet)")
             elif not meta.get("verdict"):
                 out.append(f"{rid} has no verdict")
@@ -8642,25 +8423,32 @@ def run_registering(p):
 
 
 def run_unfit(p, want):
-    """Why the run folder `p` does not fit `want`, or "" when it fits: open (state, no report), endable (open, not
-    aborted and started: what --end may finish), reported (has report, or is a PR review record, which has none),
-    started (has state), any. An explicit run id and "last" pass the same rules."""
+    """Why the run folder `p` does not fit `want`, or "" when it fits: open (rules.run_open: a start state, no aborted
+    marker and not both its report and its closing record), endable (open, not aborted and started: what --end may
+    finish; a run with its report and no closing record is refused), reported (has both its report and its meta.json,
+    or is a PR review record, which has none), started (has state), any. An explicit run id and "last" pass the same
+    rules."""
     if want == "any":
         return ""
     if want == "reported":
-        if (p / "report.md").exists():
-            return ""
         with contextlib.suppress(OSError, ValueError, AttributeError):
             if json.loads((p / "meta.json").read_text()).get("kind") == "pr-review":
                 return ""
-        return f"{p.name} has no report yet (open session run? finish it with --end {p.name})"
+        if not (p / "report.md").exists():
+            return f"{p.name} has no report yet (open session run? finish it with --end {p.name})"
+        if not (p / "meta.json").exists():
+            return f"{p.name} has its report but no closing record (its close was cut): --abort {p.name} clears it"
+        return ""
     if not (p / "state.json").exists():
         return f"{p.name} has no state.json; was it started with --begin?"
     if want == "endable" and (p / "aborted").exists():
         return f"{p.name} was aborted; an aborted run cannot be ended"
     if want == "endable" and run_registering(p):
         return f"{p.name} is still starting (its start state is not written yet); end it once it has started"
-    if want in ("open", "endable") and (p / "report.md").exists():
+    if want == "endable" and (p / "report.md").exists() and not (p / "meta.json").exists():
+        return (f"{p.name} has its report but no closing record (its close was cut): --abort {p.name} clears it, "
+                "since --end would judge today's checkout, not the run")
+    if want in ("open", "endable") and (p / "report.md").exists() and (p / "meta.json").exists():
         return f"{p.name} already has a report; use --show {p.name}"
     return ""
 
