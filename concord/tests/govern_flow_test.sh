@@ -82,7 +82,7 @@ run("S1d", "S", 1, T0 + 1300, 30, "FAIL", "EXECUTOR", T0 + 1350,
     "report\n" + "a long diff summary line\n" * 400 + "ACCEPTANCE AFTER RUN: 1/2 pass\n",
     meta_extra={"acceptance": ["true", "test -s a.py"], "acceptance_after_rc": [0, 1]})
 run("S1e", "S", 1, T0 + 1400, 30, "PASS", None, T0 + 1450, "report\n" + OK, meta_extra={"reviews": 1})
-run("S2a", "S", 2, T0 + 1500, 30, report="report\n" + OK)
+run("S2a", "S", 2, T0 + 1500, 30, report="report\n", meta_extra={"acceptance": ["true"], "acceptance_after_rc": []})
 run("G1a", "G", 1, T0 + 3000, 30, "FAIL", "BLOCKED", T0 + 3060, "report\nEXECUTOR BLOCKED: Which port? %s\n" % SUFFIX,
     extra={"assignment": "a1", "instruction_rev": 0})
 # Decision ids are global to the file (concord.py's next_id), seq is per task: another task's amend of its a1 is d1.
@@ -154,11 +154,11 @@ w5 = p.why("future-5")
 check("V2 a phase with no run waits for the phases not done: 3 and 4 (2 passed)", p.st("future-5") == "future"
       and re.search(r"\b3\b", w5) and re.search(r"\b4\b", w5) and not re.search(r"\b2\b", w5), w5)
 
-exp = {"P1a": "ok ok ok", "P4a": "run none none", "S1c": "ok fail fail", "S1d": "ok fail fail", "S2a": "ok ok wait"}
+exp = {"P1a": "ok ok ok", "P4a": "run none none", "S1c": "ok fail fail", "S1d": "ok fail fail", "S2a": "ok none wait"}
 got = {k: (p if k[0] == "P" else s).at(rn(k), "data-loop") for k in exp}
 check("V3 loop dots ran, graded, verdict: a passed and a FAILED grading line in records without acceptance results, "
       "a record whose acceptance results passed 1 of 2 (graded fail by acceptance_tally, its grading line past the "
-      "report excerpt), an open run, a verdict awaited", got == exp, {k: v for k, v in got.items() if v != exp[k]})
+      "report excerpt), an open run, a verdict awaited on a run whose acceptance did not run (no results: none)", got == exp, {k: v for k, v in got.items() if v != exp[k]})
 
 check("V4 an ask is done once its phase ran again, and stays open after a retry refused before launch",
       p.st(a2) == "done" and RUN["P2b"] in p.why(a2) and p.st(a3) == "needs", (p.st(a2), p.why(a2), p.st(a3)))

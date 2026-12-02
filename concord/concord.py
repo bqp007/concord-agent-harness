@@ -5546,19 +5546,15 @@ def phase_review_gaps(repo, meta):
     return []
 
 
-def review_gaps_record(repo, meta, entry=None):
-    """The meta.json `review_gaps` record for a phase run: the graded candidate, the number of counted reviews of it,
-    the needed tier's name and phase_review_gaps' lines. `entry` is a review about to be added, so the record covers
-    it too. None for a PR-review record, which has no phase coverage."""
-    if meta.get("kind") == "pr-review":
-        return None
+def review_gaps_record(repo, meta):
+    """The meta.json `review_gaps` record of a phase run's meta: the graded candidate, the number of counted reviews
+    of it, the needed tier's name and phase_review_gaps' lines."""
     graded = meta.get("verdict_candidate") or meta.get("candidate")
-    reviews = list(meta.get("reviews") or []) + ([entry] if entry is not None else [])
-    counted = [r for r in reviews if isinstance(r, dict) and review_counts(r)]
+    counted = [r for r in meta.get("reviews") or [] if isinstance(r, dict) and review_counts(r)]
     current = [r for r in counted if r.get("candidate", graded) == graded]
     return {"at": datetime.now(timezone.utc).isoformat(timespec="microseconds"), "candidate": graded,
             "reviews": len(current), "need": TIER_NAME[required_tier_rank(repo, meta)],
-            "gaps": phase_review_gaps(repo, {**meta, "reviews": reviews})}
+            "gaps": phase_review_gaps(repo, meta)}
 
 
 def review_input(repo, meta, files, cap=REVIEW_DIFF_CAP):
@@ -5693,13 +5689,17 @@ def review_context(args, repo, root, with_diff=True, packet=False):
     return run_dir, meta_path, meta, files, task, {"binary": binary, "truncated": truncated}
 
 
-def record_review(meta_path, meta, entry, fields=None):
+def record_review(meta_path, meta, entry, fields=None, repo=None):
     """Add `entry` to the run's reviews (and set `fields` on meta.json) under the run's meta lock, on the file as it
-    is now: a verdict, an entry or a mutation written since the caller read meta is kept. `meta` is refreshed."""
+    is now: a verdict, an entry or a mutation written since the caller read meta is kept. With `repo`, a phase run's
+    review_gaps is computed there from that file, so a review recorded while this one ran still counts. `meta` is
+    refreshed."""
     entry.setdefault("at", datetime.now(timezone.utc).isoformat(timespec="microseconds"))
     with meta_lock(meta_path, meta) as current:
         current.setdefault("reviews", []).append(entry)
         current.update(fields or {})
+        if repo is not None and current.get("kind") != "pr-review":
+            current["review_gaps"] = review_gaps_record(repo, current)
         write_meta(meta_path, current)
 
 
@@ -5899,10 +5899,7 @@ def cmd_review_record(args):
             pr_apply_answer(repo, root, meta, run_dir.name, args.reviewer, result, entry)
         elif packet.name in (meta.get("packets") or {}):    # the files the quoted packet showed (an older packet: none)
             entry.update({k: list(v) for k, v in meta["packets"][packet.name].items()})
-        fields = None
-        if meta.get("kind") != "pr-review":
-            fields = {"review_gaps": review_gaps_record(repo, meta, entry)}
-        record_review(meta_path, meta, entry, fields)
+        record_review(meta_path, meta, entry, repo=repo)
     dg = sum(result["downgraded"].values())
     print(f"{run_dir.name}: review by {args.reviewer} recorded: verdict {result['verdict']}, "
           f"blockers {counts['blockers']}, high {counts['highs']}"
@@ -6029,7 +6026,7 @@ def run_model_review(args, repo, conf, res, executor, model, binary, task, run_d
         (run_dir / "review.json").write_text(json.dumps({"ok": False, "errors": result["errors"]}, indent=1))
     counts = result["counts"]
     fields = ({"review": {"run": run_dir.name, "model": model, "verdict": verdict, "blockers": counts["blockers"]}}
-              if set_meta_review else {})
+              if set_meta_review else None)
     # D2: a model review is recorded under the model that ran (its models.conf name when neither --model nor --via
     # changed the model, else the model id).
     usage = opencode_usage(run_dir.name) if executor == "opencode" else pi_usage(run_dir)
@@ -6047,9 +6044,7 @@ def run_model_review(args, repo, conf, res, executor, model, binary, task, run_d
         entry.update(entry_extra)
     if result["ok"] and meta.get("kind") == "pr-review":
         pr_apply_answer(repo, run_dir.parent, meta, run_dir.name, reviewer, result, entry)
-    if meta.get("kind") != "pr-review":
-        fields["review_gaps"] = review_gaps_record(repo, meta, entry)
-    record_review(meta_path, meta, entry, fields or None)
+    record_review(meta_path, meta, entry, fields, repo=repo)
     held.close()
     print(result_line({"run": run_dir.name, "name": res["name"], "executor": executor, "model": model,
                        "rc": rc, "secs": int(secs), "verdict": verdict, "blockers": counts["blockers"],
@@ -8481,11 +8476,12 @@ def run_unfit(p, want):
     """Why the run folder `p` does not fit `want`, or "" when it fits: open (rules.run_open: a start state, no aborted
     marker and not both its report and its closing record), endable (open, not aborted and started: what --end may
     finish; a run with its report and no closing record is refused), reported (has its report and its meta.json, or
-    the report and aborted marker of a run refused before launch, or is a PR review record, which has no report),
-    started (has state), any. An explicit run id and "last" pass the same rules."""
+    is a PR review record, which has no report), shown (reported, or the report and aborted marker of a run refused
+    before launch, which has no meta.json: what --show prints), started (has state), any. An explicit run id and
+    "last" pass the same rules."""
     if want == "any":
         return ""
-    if want == "reported":
+    if want in ("reported", "shown"):
         with contextlib.suppress(OSError, ValueError, AttributeError):
             if json.loads((p / "meta.json").read_text()).get("kind") == "pr-review":
                 return ""
@@ -8493,6 +8489,8 @@ def run_unfit(p, want):
             return f"{p.name} has no report yet (open session run? finish it with --end {p.name})"
         if not (p / "meta.json").exists() and not (p / "aborted").exists():
             return f"{p.name} has its report but no closing record (its close was cut): --abort {p.name} clears it"
+        if not (p / "meta.json").exists() and want == "reported":
+            return f"{p.name} was refused before launch and has no closing record; --show {p.name} prints its report"
         return ""
     if not (p / "state.json").exists():
         return f"{p.name} has no state.json; was it started with --begin?"
@@ -8571,7 +8569,7 @@ def plan_change_check(root, plan, plan_rel):
 
 def cmd_show(args):
     repo = repo_root(args.repo or os.getcwd())
-    run_dir = find_run(runs_root(repo), args.show, want="reported")
+    run_dir = find_run(runs_root(repo), args.show, want="shown")
     report = run_dir / "report.md"
     if not report.exists():
         die(f"{run_dir.name} has no report yet (open session run? finish it with --end {run_dir.name})")
