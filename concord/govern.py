@@ -49,6 +49,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+HERE = Path(__file__).resolve().parent
+if sys.path[:1] != [str(HERE)]:
+    sys.path.insert(0, str(HERE))
+from concordlib import plan
+
 REPORT_HEAD = 4000     # characters of report.md the view keeps (the excerpt and the NOT RUN reason)
 OUTPUT_TAIL = 4000     # characters of the end of output.log the view keeps
 OUTPUT_READ = 65536    # bytes read from the end of output.log (the tail and the RESOURCE LIMIT line)
@@ -58,11 +63,6 @@ NOT_A_RUN = ("ledger", "plan-reads", "reports", "notes", "plans")  # record fold
 MANIFEST = ".govern-view"
 TICKET_ID = re.compile(r"[0-9a-f]{16}")
 PR_FOLDER = re.compile(r"pr\d+-")
-PHASE_HEAD = re.compile(r"^(#{1,6})\s*Phase\s+(\d+(?:\.\d+)*)\b.*$", re.I | re.M)   # as concord.py
-AFTER_LEAD = re.compile(r"\s*(?:and\s+)?(?:(?:phases?\s*|p\s*)?\d+(?:\.\d+)*"
-                        r"(?:\s*(?:&|\band\b)\s*|\s+)?)*", re.I)                      # as concord.py
-FIELD_LINE = re.compile(r"^\s*(?:[-*]\s+)?\**\s*(Executor|Risk|Size|Files|Follow-through|After)\s*\**\s*:\s*\**\s*"
-                        r"(.*?)\s*$", re.I | re.M)
 HEADING = re.compile(r"^#{1,6}\s", re.M)
 SPLIT_HEAD = re.compile(r"^#{1,6}\s*Split\b.*$", re.I | re.M)
 GIT_TIMEOUT = 30
@@ -863,23 +863,6 @@ def _file(*paths: str) -> str:
     return next((p for p in paths if p and os.path.isfile(p)), "")
 
 
-def _top_split(value: str) -> List[str]:
-    """`value` split at "," and ";" that stand outside parentheses."""
-    parts, cur, depth = [], [], 0
-    for ch in value:
-        if ch == "(":
-            depth += 1
-        elif ch == ")":
-            depth = max(0, depth - 1)
-        if ch in ",;" and depth == 0:
-            parts.append("".join(cur))
-            cur = []
-        else:
-            cur.append(ch)
-    parts.append("".join(cur))
-    return parts
-
-
 def _whole(value: float) -> str:
     """A JSON number as whole-number text; as it is when it has none (inf, nan)."""
     try:
@@ -904,36 +887,43 @@ def plan_title(text: str) -> str:
 
 
 def parse_phases(text: str) -> List[PhaseView]:
-    """The phases of a plan text, in order: one PhaseView per PHASE_HEAD match. key is the number as written; title
-    the rest of the heading line after the number with leading spaces, "-", "–", "—" and ":" stripped. The phase body
-    runs from the line after the heading to the next HEADING line or the end. planned: for each FIELD_LINE match in
-    the body whose name is Executor, Risk, Size, Files or Follow-through, the first value per name, keyed by the
-    name as spelled in this docstring; a missing field is left out. after: the first After value in the body, split
-    into items at "," and ";" outside parentheses; for each item, the numbers (`\\d+(?:\\.\\d+)*`) inside the
-    AFTER_LEAD match at the start of the part before any "(" (concord.py's est_after rule), in order, no repeats."""
+    """The phases of a plan text, in order, read through concordlib.plan: one PhaseView per phase span, with a heading
+    inside a closed code fence skipped, the first of duplicate keys taken and the span ending where the dispatcher ends
+    it. key is the phase number as a string; title the rest of the heading line after the number with leading spaces,
+    "-", "–", "—" and ":" stripped. planned holds Executor, Risk, Size, Files and Follow-through when the phase names
+    them: Executor from plan.parse_executor, Files and Follow-through from plan.parse_scope joined with ", ", Risk from
+    plan.parse_word and Size from the inline value of plan.field_block. after: the phase numbers plan.est_after reads
+    from the first After value, deduplicated in order and written as strings."""
     text = text or ""
-    names = {"executor": "Executor", "risk": "Risk", "size": "Size", "files": "Files",
-             "follow-through": "Follow-through"}
-    phases = []
-    for head in PHASE_HEAD.finditer(text):
-        title = head.group(0)[head.end(2) - head.start():].lstrip(" \t-–—:").strip()
-        start = head.end() + 1
-        nxt = HEADING.search(text, start)
-        body = text[start:nxt.start() if nxt else len(text)]
-        planned, after_value = {}, None
-        for fm in FIELD_LINE.finditer(body):
-            name = fm.group(1).lower()
-            if name in names:
-                planned.setdefault(names[name], fm.group(2))
-            elif name == "after" and after_value is None:
-                after_value = fm.group(2)
+    phases, seen = [], set()
+    for key, start, end in plan.phase_spans(text):
+        if key in seen:
+            continue
+        seen.add(key)
+        phase_text = text[start:end]
+        heading = phase_text.split("\n", 1)[0]
+        title = heading[plan.PHASE_HEAD.match(heading).end(2):].lstrip(" \t-–—:").strip()
+        planned = {}
+        executor = plan.parse_executor(phase_text)
+        if executor:
+            planned["Executor"] = executor
+        own, follow = plan.parse_scope(phase_text)
+        if own:
+            planned["Files"] = ", ".join(own)
+        if follow:
+            planned["Follow-through"] = ", ".join(follow)
+        risk_inline, risk_body = plan.field_block(phase_text, "Risk")
+        if risk_inline or risk_body:
+            planned["Risk"] = plan.parse_word(phase_text, "Risk", ("low", "medium", "high"), "medium")
+        size_inline, _body = plan.field_block(phase_text, "Size")
+        if size_inline:
+            planned["Size"] = size_inline
         after = []
-        for item in _top_split(after_value or ""):
-            lead = AFTER_LEAD.match(item.split("(", 1)[0])
-            for number in re.findall(r"\d+(?:\.\d+)*", lead.group(0) if lead else ""):
-                if number not in after:
-                    after.append(number)
-        phases.append(PhaseView(key=head.group(2), title=title, after=after, planned=planned))
+        for number, _reason in plan.est_after(phase_text)[0]:
+            number = str(number)
+            if number not in after:
+                after.append(number)
+        phases.append(PhaseView(key=str(key), title=title, after=after, planned=planned))
     return phases
 
 
