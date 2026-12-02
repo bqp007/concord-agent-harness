@@ -596,13 +596,12 @@ if sel D; then echo "D: run states, rules 1 to 3 with A1's differences"
   st(){ q runattr "$P" "$(j runs "$1")" data-state; }
   t "D a NOT RUN report with an aborted marker: not launched" eq "$(st C_notrun)" not-launched
   t "D ... with its reason" has "$(q fact "$P" "$(j runs C_notrun)" state)" "already pass BEFORE the change"
-  t "D a NOT RUN report without a marker (before 3.3.0): close incomplete, since rule 1 needs the marker" eq "$(st C_oldnotrun)" close-incomplete
-  t "D ... and its state names the markerless refusal" has "$(q fact "$P" "$(j runs C_oldnotrun)" state)" "NOT RUN refusal without an aborted marker"
+  t "D a NOT RUN report without a marker or meta.json (before 3.3.0): open, as the dispatcher reads it (rules.run_open, D9)" eq "$(st C_oldnotrun)" open
   t "D a closed run whose output.log says it did not start: not launched" eq "$(st C_lowdisk)" not-launched
   t "D ... with the RESOURCE LIMIT line as its reason" has "$(q fact "$P" "$(j runs C_lowdisk)" state)" "the run did not start"
   t "D a watchdog stop (also exit 125) is a closed run, not a refusal" eq "$(st C_watchdog)" closed-awaiting-verdict
-  t "D a report without meta.json (3.3.0 order): close incomplete" eq "$(st C_reportonly)" close-incomplete
-  t "D meta.json without a report (v3.4.0 order): close incomplete" eq "$(st C_metaonly)" close-incomplete
+  t "D a report without meta.json (a close cut in the 3.3.0 order): open, as the dispatcher reads it (rules.run_open, D9)" eq "$(st C_reportonly)" open
+  t "D meta.json without a report (a close cut in the v3.4.0 order): open (rules.run_open, D9)" eq "$(st C_metaonly)" open
   t "D an unreadable meta.json beside the report: close incomplete" eq "$(st C_badmeta)" close-incomplete
   t "D a meta.json whose run_id differs from the start state: close incomplete" eq "$(st C_mismatch)" close-incomplete
   t "D neither file and no marker: open" eq "$(st C_open)" open
