@@ -124,7 +124,7 @@ Every FAIL verdict takes a cause with `--cause`. A FAIL recorded without one is 
 |---|---|---|
 | `concord/concord.py` | `~/.claude/concord/` | The dispatcher: runs one plan phase on one executor, reports the evidence, reviews it, records the verdict |
 | `concord/wt.py` | `~/.claude/concord/` | One git worktree per ticket; links large untracked folders from the main checkout |
-| `concord/govern.py` | `~/.claude/concord/` | The governance view: the records as static pages (an inbox of open items, a page per task, a page per session) at a cutoff time, or served live on loopback with process checks and the owner's decision control |
+| `concord/govern.py` | `~/.claude/concord/` | The governance view: the records as static pages (an inbox of open items, a Flow tab and a Records page per task, a page per session) at a cutoff time, or served live on loopback with process checks and the owner's decision control |
 | `concord/CONTRACT.md` | `~/.claude/concord/` | The contract every executor reads first: twelve rules and the report format |
 | `concord/PLAN_TEMPLATE.md` | `~/.claude/concord/` | The plan format |
 | `concord/REVIEW.md` | `~/.claude/concord/` | The review task: three closed questions, severities, the REVIEW-JSON format |
