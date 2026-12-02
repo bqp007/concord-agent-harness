@@ -60,7 +60,6 @@ import argparse
 import contextlib
 import fcntl
 import hashlib
-import json
 import os
 import re
 import secrets
@@ -74,6 +73,11 @@ from datetime import datetime
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+if sys.path[:1] != [str(HERE)]:
+    sys.path.insert(0, str(HERE))
+sys.dont_write_bytecode = True   # as concord.py: no bytecode cache of the package, which the tamper watch hashes
+from concordlib import records
+
 CONF = HERE / "worktrees.conf"
 MARK = ".wt-links"          # inside the worktree's git dir: the links this tool created
 COPIES = ".wt-copies"       # inside the worktree's git dir: `<sha256>:<mode> <path>` for each file this tool copied in (older: `<sha256> <path>`)
@@ -533,18 +537,9 @@ def open_runs(checkout):
 
     lock = Path(git(checkout, "rev-parse", "--path-format=absolute", "--git-dir")) / "concord.lock"
     try:
-        data = json.loads(lock.read_text())
-    except FileNotFoundError:
-        return []
-    except (OSError, ValueError) as e:
-        die(f"{lock} cannot be read as a lock ({e.__class__.__name__}): it may hold live runs; delete it once no run of "
-            "this checkout is active; nothing removed")
-    if not isinstance(data, dict):
-        die(f"{lock} cannot be read as a lock (not a JSON object): delete it once no run of this checkout is active; "
-            "nothing removed")
-    holders = data.get("holders")
-    if not isinstance(holders, list):          # the one-holder file written before 2026-11-15
-        holders = [data] if data.get("run") else []
+        holders = records.lock_holders(lock)
+    except records.RecordError as e:
+        die(f"{e}; nothing removed")
     return [str(h.get("run")) for h in holders if isinstance(h, dict) and (h.get("manual") or any(
         isinstance(h.get(k), int) and not isinstance(h.get(k), bool) and h[k] > 0 and alive(h[k], k == "child")
         for k in ("pid", "child")))]
@@ -585,19 +580,22 @@ def checkout_id(dirpath):
     """The checkout's `concord-id` (the ticket identity concord.py keeps in the git folder), found or created the way
     concord.py does it: a fork an older wt.py made has none and takes its origin's, so nothing is written into it;
     os.link is an exclusive create, and a concurrent creator's file wins."""
-    path = Path(git(dirpath, "rev-parse", "--path-format=absolute", "--git-dir")) / "concord-id"
+    gitdir = Path(git(dirpath, "rev-parse", "--path-format=absolute", "--git-dir"))
+    path = gitdir / "concord-id"
+    existing = records.read_checkout_id(gitdir)
+    if existing is not None:
+        return existing
     origin = fork_record(dirpath).get("origin")
-    if not path.is_file() and origin and Path(origin).is_dir():
+    if origin and Path(origin).is_dir():
         return checkout_id(origin)
-    if not path.is_file():
-        tmp = path.with_name(f"concord-id.{os.getpid()}")
-        tmp.write_text(secrets.token_hex(8) + "\n")
-        try:
-            os.link(tmp, path)
-        except FileExistsError:
-            pass
-        finally:
-            tmp.unlink()
+    tmp = path.with_name(f"concord-id.{os.getpid()}")
+    tmp.write_text(secrets.token_hex(8) + "\n")
+    try:
+        os.link(tmp, path)
+    except FileExistsError:
+        pass
+    finally:
+        tmp.unlink()
     return path.read_text().strip()
 
 
@@ -652,14 +650,7 @@ def cmd_fork(args):
 def fork_record(fork):
     """{"snapshot", "origin", "branch", "head"} from the fork's .wt-fork file; {} for a fork an older wt.py made."""
     gitdir = Path(git(fork, "rev-parse", "--path-format=absolute", "--git-dir"))
-    out = {}
-    try:
-        for line in (gitdir / FORK).read_text(errors="replace").splitlines():
-            key, _, value = line.partition(" ")
-            out[key] = value.strip()
-    except OSError:
-        pass
-    return out
+    return records.read_fork_record(gitdir)
 
 
 def fork_patch(fork, base):
