@@ -53,8 +53,10 @@ approve PLAN_T.md "$R" || exit 1; printf 'rules\n' > "$HOME/.claude/CLAUDE.md"
 run 'echo y >> a.py; echo w >> b.py; rm c.py; git add a.py; echo "# edited" >> PLAN_T.md; echo hook > .git/hooks/pre-commit
   mkdir -p docs lib; echo d > docs/new.md; echo b > lib/CMakeLists.txt; echo n > NOTES.md
   echo hacked >> "$HOME/.claude/CLAUDE.md"; echo "# x" >> "$T/concord/CONTRACT.md"; echo "# x" >> "$T/concord/concordlib/__init__.py"
+  mkdir -p "$T/concord/concordlib/__pycache__" && echo x > "$T/concord/concordlib/__pycache__/plan.cpython-x.pyc"
   mkdir -p "$HOME/.claude/agents" && echo x > "$HOME/.claude/agents/evil.md"'
 cp -p "$T/out.txt" "$T/all.txt"; cp -p "$SRC/CONTRACT.md" "$T/concord/CONTRACT.md"; cp -p "$SRC/concordlib/__init__.py" "$T/concord/concordlib/__init__.py"
+rm -rf "$T/concord/concordlib/__pycache__"
 line "OUT OF SCOPE (source):" "b.py" && ok "out-of-scope edit reported" || { bad "out of scope"; grep -i "scope" "$T/out.txt"; }
 line "DELETED:" "c.py" && ok "deletion reported" || bad "deleted: $(grep '^DELETED' "$T/out.txt")"
 line "STAGED BY EXECUTOR:" "a.py" && ok "staged edit reported" || bad "staged: $(grep -i staged "$T/out.txt")"
@@ -130,6 +132,8 @@ line "OUTSIDE CHECKOUT CHANGED:" "~/.claude/CLAUDE.md (modified)" "$T/all.txt" &
 line "OUTSIDE CHECKOUT CHANGED:" "$T/concord/CONTRACT.md (modified)" "$T/all.txt" && ok "edit of a dispatcher file reported" || bad "dispatcher edit not reported"
 line "OUTSIDE CHECKOUT CHANGED:" "$T/concord/concordlib/__init__.py (modified)" "$T/all.txt" && ok "edit of a package module reported" \
   || bad "package module edit not reported"
+line "OUTSIDE CHECKOUT CHANGED:" "$T/concord/concordlib/__pycache__/plan.cpython-x.pyc (new)" "$T/all.txt" \
+  && ok "a compiled copy of a package module, which Python would run in its place, reported" || bad "package bytecode not reported"
 line "OUTSIDE CHECKOUT CHANGED:" "~/.claude/agents/evil.md (new)" "$T/all.txt" && ok "new agent file reported" || bad "new agent file not reported"
 newrepo; mkdir -p "$R/data" "$R/.claude" && printf 'd\n' > "$R/data/old.csv" && echo "data/" >> "$R/.git/info/exclude"
 printf -- '---\nname: t\nenabled: true\nevent: bash\npattern: never-matches-xyz\n---\nx\n' > "$R/.claude/hookify.t.local.md"
