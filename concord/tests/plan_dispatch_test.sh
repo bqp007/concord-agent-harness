@@ -10,7 +10,7 @@ SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
 T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/plan-dispatch-test.XXXXXX")" && pwd -P)"; export T
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin" "$T/concord" "$T/home/.claude" "$T/tmp"
-cp -p "$SRC"/concord.py "$SRC"/wt.py "$SRC"/*.md "$SRC"/*.conf "$T/concord/" && cp -Rp "$SRC/repo-notes" "$T/concord/"
+bash "$SRC/tests/copy_concord.sh" "$T/concord"
 printf '#!/bin/sh\nsh -c "${FAKE_ACTIONS:-true}"\n' > "$T/bin/qwen"; chmod +x "$T/bin/qwen"
 printf '#!/bin/sh\nexit 0\n' > "$T/bin/opencode"; chmod +x "$T/bin/opencode"
 XDEV="$(xcode-select -p 2>/dev/null)"; [ -n "$XDEV" ] && [ -x "$XDEV/usr/bin/git" ] && [ -x "$XDEV/usr/bin/python3" ] && export PATH="$XDEV/usr/bin:$PATH"
