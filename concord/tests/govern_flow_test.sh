@@ -91,11 +91,12 @@ write(os.path.join(rec, "governance", "decisions.jsonl"),
       + json.dumps(dict(amend("d3", ids["G"], T0 + 3300, "Hand-edited."), seq=2, assignment="a9", affected=5)) + "\n")
 write(os.path.join(root, "ids.json"), json.dumps({"ids": ids, "runs": runs}))
 PY
-at(){ "$PY" -I -B -c 'import sys; print(1793000000.0 + float(sys.argv[1]))' "$1"; }
-for x in "o:" "oc:--at $(at 380)" "og:--at $(at 3150)"; do
+# three exports at once: now, and the cutoffs T0 + 380 s and T0 + 3150 s (T0 = 1793000000, the fixture's)
+for x in "o:" "oc:--at $((1793000000 + 380))" "og:--at $((1793000000 + 3150))"; do
   # $opt is split into its two words on purpose
-  opt=${x#*:}; "$PY" -B "$T/concord/govern.py" view --repo "$T/fx/repo" $opt --out "$T/${x%%:*}" > "$T/${x%%:*}.log" 2>&1
+  opt=${x#*:}; "$PY" -B "$T/concord/govern.py" view --repo "$T/fx/repo" $opt --out "$T/${x%%:*}" > "$T/${x%%:*}.log" 2>&1 &
 done
+wait
 
 "$PY" -I -B - "$T" <<'PY'
 import html, json, os, re, sys
