@@ -170,7 +170,7 @@ echo "== 5 --check: the installed plugin and dispatcher against their marketplac
 P="$T/home/.claude/plugins"; M="$T/market"; S="$M/adapters/claude-code"; C="$P/cache/concord/concord/1.0.0"
 setup5(){ rm -rf "$P" "$M"; mkdir -p "$S/commands" "$S/agents" "$C" "$M/.claude-plugin" "$M/concord"
   printf 'a\n' > "$S/commands/delegate.md"; printf 'b\n' > "$S/agents/x.md"; cp -Rp "$S/." "$C/"
-  cp -p "$T/concord/concord.py" "$M/concord/concord.py"
+  cp -p "$T/concord/concord.py" "$M/concord/concord.py"; cp -Rp "$T/concord/concordlib" "$M/concord/"
   printf '{"plugins": [{"name": "concord", "source": "./adapters/claude-code", "version": "1.0.0"}]}\n' > "$M/.claude-plugin/marketplace.json"
   printf '{"version": 2, "plugins": {"concord@concord": [{"scope": "user", "installPath": "%s", "version": "1.0.0"}]}}\n' "$C" > "$P/installed_plugins.json"
   printf '{"concord": {"source": {"source": "directory", "path": "%s"}, "installLocation": "%s"}}\n' "$M" "$M" > "$P/known_marketplaces.json"; }
@@ -184,6 +184,9 @@ setup5; printf 'changed\n' > "$C/commands/delegate.md"; printf 'n\n' > "$S/agent
 setup5; printf '# other\n' >> "$M/concord/concord.py"; chk
 [ $RC -eq 0 ] && has "release   dispatcher: differs from $M/concord/concord.py; install both from one checkout (bash $M/install.sh, then update the plugin)" \
   && ok "5 the dispatcher differs from the plugin's source checkout" || { bad "5 dispatcher drift rc=$RC"; grep release "$T/out.txt"; }
+setup5; printf '# other\n' >> "$M/concord/concordlib/__init__.py"; chk
+[ $RC -eq 0 ] && has "release   dispatcher: differs from $M/concord/concord.py; install both from one checkout (bash $M/install.sh, then update the plugin)" \
+  && ok "5 a package module differs from the plugin's source checkout: the dispatcher line says so" || { bad "5 package drift rc=$RC"; grep release "$T/out.txt"; }
 setup5; rm "$P/installed_plugins.json"; chk
 [ $RC -eq 0 ] && has "release   not checked: no concord@concord in $P/installed_plugins.json" && [ "$(grep -c '^release' "$T/out.txt")" = 1 ] \
   && ok "5 no plugin installed: one 'not checked' line, exit 0" || { bad "5 no install rc=$RC"; grep release "$T/out.txt"; }

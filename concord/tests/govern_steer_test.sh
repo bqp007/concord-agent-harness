@@ -15,6 +15,8 @@
 #   J  a stale fork stays refused: a later run refused before launch, or one that changed nothing, unlocks no join
 #   R  once on, a ticket stays governed: the plan put back to an earlier approved text turns no fence off
 #   D  relayed words at a drift block are recorded as a refusal and lift nothing
+#   P  the view reads an approved plan's phases as the dispatcher does: a phase heading inside a fence is no phase, a
+#      multi-line After waits for each phase it names, a multi-line Files shows every item
 #   W  the decision control in govern.py's live view: the assignment tree, the control page, the impact preview, the
 #      write route (gate, commit once, restart, two commits at once), the decision page's states, a refused release;
 #      the live flow page (a superseded run, the decision, an executor's BLOCKED question with its answer form, a lens).
@@ -22,11 +24,11 @@
 # The executor is a deterministic test double (a fake qwen, and a fake pi for the adapter that supplies an
 # acknowledgement): it records the input it received and writes "blue" under the amended instruction, "red" otherwise.
 # Each section builds its own ticket, so any set of sections runs alone; run_all.sh starts the suite in parts this way.
-# Zero model tokens, offline, fake HOME. Run: bash concord/tests/govern_steer_test.sh [A|B|C|F|S|J|R|D|W]...
+# Zero model tokens, offline, fake HOME. Run: bash concord/tests/govern_steer_test.sh [A|B|C|F|S|J|R|D|P|W]...
 # (no letter = every section; letters may be one word or separate words; exit 0 = every selected check passed).
 # --sections prints the section letters and exits; an unknown letter exits 2.
 set -u
-SECTIONS="A B C F S J R D W"
+SECTIONS="A B C F S J R D P W"
 [ "${1:-}" = --sections ] && { echo "$SECTIONS"; exit 0; }
 SEL="${*:-$SECTIONS}"
 for s in $(printf '%s' "$SEL" | tr -d ' ' | sed 's/./& /g'); do
@@ -542,6 +544,97 @@ REL=$(jl "$DECF" "[(r['kind'], r.get('seq'), r.get('assignment'), r.get('text'),
 [ $RC -eq 10 ] && has "DRIFT BLOCK" && [ "$REL" = "[('refusal', None, 'a1', 'owner says go', 'relayed')]" ] \
   && ok "relayed words at a drift block: the block stands (exit 10) and the words are recorded as a relayed refusal" \
   || { bad "relayed words at a drift block rc=$RC records $REL"; tail -2 "$T/out.txt"; }
+fi
+
+if sel P; then echo "== P. the view reads an approved plan's phases as the dispatcher does"
+# Phase 2 quotes an example plan in a fence, and Phase 3 writes After and Files as lists. The dispatcher's reading:
+# phases 1 to 3 (a heading inside a fence is no phase), Phase 3 waits for 1 and 2 (est_after: a bullet line ends an
+# item, and "Phase 2" names phase 2), and Phase 3's Files are both items (parse_scope).
+PR="$T/prepo"; mkdir -p "$PR"
+( cd "$PR" && git init -q -b main && git config user.email t@t && git config user.name t && printf 'readme\n' > README.md \
+  && git add -A && git commit -qm init ) || { echo "setup failed: P repository"; exit 1; }
+cat > "$PR/PLAN_P.md" <<'EOF'
+# Plan P
+
+## Phase 1 - tests
+Executor: deepseek-flash
+Risk: low
+Files: t1.txt
+Acceptance:
+- `test -s t1.txt`
+
+## Phase 2 - quotes an example plan
+Executor: deepseek-flash
+Risk: low
+Files: e.txt
+Acceptance:
+- `test -s e.txt`
+
+The example, not a phase of this plan:
+
+```
+## Phase 9 - quoted
+Files: fenced.txt
+After: 1
+```
+
+## Phase 3 - waits for both
+Executor: deepseek-flash
+Risk: low
+After:
+- 1 (tests)
+- Phase 2
+Files:
+- c1.txt
+- c2.txt
+Acceptance:
+- `test -s c1.txt`
+EOF
+approve PLAN_P.md "$PR" || exit 1
+$DP --phases --plan PLAN_P.md --repo "$PR" > "$T/out.txt" 2>&1
+DPH=$(sed -n 's/^phase \([^:]*\):.*/\1/p' "$T/out.txt" | tr '\n' ' ' | sed 's/ $//')
+[ "$DPH" = "1 2 3" ] && ok "P the dispatcher lists phases 1 to 3" || { bad "P dispatcher phases: '$DPH'"; cat "$T/out.txt"; }
+"$PY" -B "$T/concord/govern.py" view --repo "$PR" --out "$T/pview" > "$T/pview.txt" 2>&1 || { bad "P view failed"; cat "$T/pview.txt"; }
+# KEY|AFTER|FILES LINE of each li.phase on the ticket's page
+python3 -I - "$T/pview" > "$T/pphases.txt" 2>&1 <<'PY'
+import glob, html.parser, sys
+VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
+class Phases(html.parser.HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.out, self.stack = [], []
+    def handle_starttag(self, tag, attrs):
+        if tag in VOID:
+            return
+        a = dict(attrs)
+        el = {"tag": tag, "text": ""}
+        if tag == "li" and "phase" in (a.get("class") or "").split():
+            el["phase"] = [a.get("data-phase"), a.get("data-after"), ""]
+            self.out.append(el["phase"])
+        self.stack.append(el)
+    def handle_endtag(self, tag):
+        while self.stack:
+            el = self.stack.pop()
+            owner = next((e["phase"] for e in reversed(self.stack) if "phase" in e), None)
+            if owner is not None and el["tag"] == "li" and el["text"].startswith("Files:") and not owner[2]:
+                owner[2] = el["text"]
+            if el["tag"] == tag:
+                break
+    def handle_data(self, data):
+        if self.stack:
+            self.stack[-1]["text"] += data
+pages = glob.glob(sys.argv[1] + "/tasks/*/index.html")
+p = Phases()
+p.feed(open(pages[0], encoding="utf-8").read() if len(pages) == 1 else "")
+for key, after, files in p.out:
+    print("%s|%s|%s" % (key, after, files))
+PY
+VK=$(cut -d'|' -f1 "$T/pphases.txt" | tr '\n' ' ' | sed 's/ $//')
+[ "$VK" = "$DPH" ] && ok "P the view's phases are the dispatcher's: a heading inside a fence is no phase" || { bad "P view phases: '$VK'"; cat "$T/pphases.txt"; }
+[ "$(sed -n 's/^3|\([^|]*\)|.*/\1/p' "$T/pphases.txt")" = "1 2" ] && ok "P Phase 3 waits for 1 and 2: a multi-line After" \
+  || { bad "P Phase 3 after"; cat "$T/pphases.txt"; }
+F3=$(sed -n 's/^3|[^|]*|//p' "$T/pphases.txt")
+case "$F3" in *c1.txt*c2.txt*) ok "P Phase 3's Files line shows both items of a multi-line Files";; *) bad "P Phase 3 Files: '$F3'";; esac
 fi
 
 if sel W; then echo "== W. the decision control: the assignment tree, the control page, the impact preview, the write route, the decision page"
