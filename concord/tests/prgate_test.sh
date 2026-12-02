@@ -18,12 +18,13 @@
 # (14) A finding path names a PR file (an a/ or b/ before one is dropped); any other path is resolved only by a review of
 # every file of the diff at each later head; an older ledger's finding is mapped against the files of the review that
 # raised it before the current diff. (15) A PR packet names a read-only copy of the committed tree of the reviewed head
-# (no export attributes) as the repository to read, and a direct review runs inside that copy.
+# (no export attributes) as the repository to read, and a direct review runs inside that copy. (21) --pr-status records
+# each evaluation of a head in the PR's status log, and the view shows the newest, current until a newer head is reviewed.
 # No network: fake gh, fake qwen reviewer and executor, a local bare repository as the remote.
 # Run: bash ~/.claude/concord/tests/prgate_test.sh [SECTION...]   (exit 0 = every check passed; SECTION numbers run
 # those sections only, --sections prints them all; run_all.sh starts the suite in parts this way)
 set -u
-ALL="1 2 3 4 5 7 8 9 11 12 13 14 15 16 17 18 19 20"
+ALL="1 2 3 4 5 7 8 9 11 12 13 14 15 16 17 18 19 20 21"
 [ "${1:-}" = --sections ] && { echo "$ALL"; exit 0; }
 SEL=" ${*:-$ALL} "
 for k in $SEL; do case " $ALL " in *" $k "*) ;; *) echo "unknown section: $k (sections: $ALL)"; exit 2;; esac; done
@@ -33,7 +34,7 @@ SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
 T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/prgate-test.XXXXXX")" && pwd -P)"; export T
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin" "$T/concord" "$T/home/.claude"
-bash "$SRC/tests/copy_concord.sh" "$T/concord"
+bash "$SRC/tests/copy_concord.sh" "$T/concord" govern.py
 REFUSAL='Error: Free usage limit reached. Subscribe to OpenCode Go to keep going: https://opencode.ai/go'; export REFUSAL
 cat > "$T/bin/qwen" <<'Q'
 #!/bin/sh
@@ -792,6 +793,69 @@ $DP --review-pr 210 --packet --repo "$C" > "$T/out.txt" 2>&1; PK=$(sed -n 's/^PA
 [ -f "$PK" ] && grep -qF "PLAN-MARK-210" "$PK" && ok "20 the packet of the regraded content holds the run's plan snapshot" \
   || { bad "20 the regraded run's plan is missing from the packet '$PK'"; tail -2 "$T/out.txt"; }
 
+fi
+
+if sel 21; then
+echo "== 21 --pr-status records each evaluation of a head; the view shows the newest, current until a newer head is reviewed"
+newpr 221 s.py 's = 221'
+opus 221 medium concord:reviewer-opus55 "$T/clean.txt"; st 221; H1=$(hd 221)
+LOG="$RUNS/ledger/pr221.status.jsonl"
+EV=$(python3 -I - "${LOG:-$T/none}" "$H1" "$(git -C "$O" merge-base main "$H1")" <<'PY'
+import json, sys
+try:
+    lines = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+except (OSError, ValueError) as e:
+    print("unreadable: %s" % e); sys.exit(0)
+if len(lines) != 1:
+    print("%d lines" % len(lines)); sys.exit(0)
+e = lines[0]
+want = {"head": sys.argv[2], "base": "main", "merge_base": sys.argv[3], "tier": "medium", "exit": 0, "word": "REVIEWED"}
+bad = ["%s=%r" % (k, e.get(k)) for k, v in want.items() if e.get(k) != v]
+if not isinstance(e.get("files"), dict) or "s.py" not in e["files"]:
+    bad.append("files=%r" % e.get("files"))
+print("ok" if not bad else " ".join(bad))
+PY
+)
+[ $RC -eq 0 ] && [ "$EV" = ok ] && ok "21 a REVIEWED --pr-status (exit 0) appends one line: its head, base, merge base, tier, exit, word and file coverage" \
+  || bad "21 status log: rc=$RC $EV (${LOG:-no log})"
+# prview: the text and data-state of each li.pr-review entry of PR 221 on the inbox page, one line each
+prview(){ rm -rf "$T/v21"; python3 -B "$T/concord/govern.py" view --repo "$C" --out "$T/v21" > /dev/null 2>&1
+  python3 -I - "$T/v21/index.html" <<'PY'
+import html.parser, sys
+class Entries(html.parser.HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.out, self.cur, self.depth = [], None, 0
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if self.cur is None and tag == "li" and "pr-review" in (a.get("class") or "").split() and "pr221" in (a.get("data-run") or ""):
+            self.cur, self.depth = [a.get("data-state") or "", ""], 0
+            self.out.append(self.cur)
+        if self.cur is not None and tag == "li":
+            self.depth += 1
+    def handle_endtag(self, tag):
+        if self.cur is not None and tag == "li":
+            self.depth -= 1
+            if self.depth == 0:
+                self.cur = None
+    def handle_data(self, data):
+        if self.cur is not None:
+            self.cur[1] += data
+p = Entries()
+try:
+    p.feed(open(sys.argv[1], encoding="utf-8").read())
+except OSError:
+    pass
+for state, text in p.out:
+    print("%s | %s" % (state, " ".join(text.split())))
+PY
+}
+V1=$(prview)
+printf '%s\n' "$V1" | grep -F "REVIEWED at medium for head ${H1:0:8}" | grep -q current \
+  && ok "21 the view shows that evaluation for the PR: REVIEWED at medium for its head, current" || bad "21 view after the status: '$V1'"
+pushpr 221 s.py 's = 2210'; opus 221 medium concord:reviewer-opus55 "$T/clean.txt"; V2=$(prview)
+printf '%s\n' "$V2" | grep -F "REVIEWED at medium for head ${H1:0:8}" | grep -q stale \
+  && ok "21 after a review of a newer head, the view marks that evaluation stale" || bad "21 view after a newer head's review: '$V2'"
 fi
 
 [ $((pass + fail)) -gt 0 ] || { echo "no check ran (sections:$SEL)"; exit 1; }
