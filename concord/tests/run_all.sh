@@ -4,7 +4,8 @@
 # whole run takes about as long as the longest job instead of the longest suite. Before anything runs, each split
 # suite's parts are checked against the sections it lists with --sections: every section in exactly one part.
 # Prints one summary line per job with its seconds and its SKIP lines (a check that cannot run here, such as one that
-# needs local port binding in a sandbox), then each failing job's FAIL lines. A job fails when its suite fails, prints
+# needs local port binding in a sandbox), then each failing job's FAIL lines, or the last lines of its log when it has
+# no FAIL line (a suite that stopped before its checks, or crashed). A job fails when its suite fails, prints
 # no summary line, or runs no check without saying why in a SKIP line. Exit 0 only when every job passed; exit 2 when
 # the parts do not cover a suite.
 # Run: bash ~/.claude/concord/tests/run_all.sh
@@ -57,7 +58,10 @@ done
 i=0
 for j in "${JOBS[@]}"; do
   i=$((i + 1)); read -r rc took < "$OUT/$i.rc"; name=${j%%:*}; [ "$name" = "$j" ] || name="$name [${j#*:}]"
-  [ "$rc" = 0 ] || { echo "== $name failures"; grep -E '^  FAIL' "$OUT/$i.log" | head -20; }
+  [ "$rc" = 0 ] && continue
+  echo "== $name failures"
+  if grep -qE '^  FAIL' "$OUT/$i.log"; then grep -E '^  FAIL' "$OUT/$i.log" | head -20
+  else echo "  (no FAIL line; the log ends:)"; tail -15 "$OUT/$i.log" | sed 's/^/  | /'; fi
 done
 echo "all suites: $([ $rc_all = 0 ] && echo PASS || echo FAIL) in $(( $(date +%s) - start ))s"
 exit $rc_all
