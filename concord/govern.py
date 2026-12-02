@@ -52,6 +52,7 @@ from typing import Dict, List, Optional, Tuple
 HERE = Path(__file__).resolve().parent
 if sys.path[:1] != [str(HERE)]:
     sys.path.insert(0, str(HERE))
+sys.dont_write_bytecode = True   # as concord.py: no bytecode cache of the package, which the tamper watch hashes
 from concordlib import plan
 
 REPORT_HEAD = 4000     # characters of report.md the view keeps (the excerpt and the NOT RUN reason)
@@ -820,7 +821,7 @@ class PhaseView:
     key: str                  # the phase number as written: "1", "2.1"
     title: str                # the heading text after the number, separators stripped
     after: List[str]          # the phase numbers its After: line waits for
-    planned: Dict[str, str]   # {"Executor", "Risk", "Size", "Files", "Follow-through"}: the plan's values as written
+    planned: Dict[str, str]   # {"Executor", "Risk", "Size", "Files", "Follow-through"}: as the dispatcher reads them
     runs: List[str] = field(default_factory=list)   # anchors of its phase runs at the cutoff, oldest first
     status: str = "no phase run"                    # the label of its newest phase run, or "no phase run"
     facts: List[Fact] = field(default_factory=list)  # live view: elapsed time and usage; empty in the static view

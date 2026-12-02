@@ -105,6 +105,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 if sys.path[:1] != [str(HERE)]:
     sys.path.insert(0, str(HERE))
+# Concord caches no bytecode of its package: a file in concordlib/__pycache__/, which Python would run in place of
+# the module, is never its own, and the tamper watch (outside_files) hashes it.
+sys.dont_write_bytecode = True
 import concordlib
 from concordlib.plan import (PHASE_HEAD, PHASE_WORD, FIELD_NAMES, FIELD, MARKED, ACC_ITEM, VERIFY_SKIP, ATX_HEAD,
                              FENCE, AFTER_LEAD, SCHEDULE_FIELDS, LIST_ITEM, GOVERN_LINE, PlanError, fenced_lines,
@@ -1533,6 +1536,7 @@ def outside_files(repo):
 
     home = Path.home()
     for pat in (HERE.glob("*.py"), HERE.glob("*.md"), HERE.glob("*.conf"), HERE.glob("concordlib/*.py"),
+                HERE.glob("concordlib/__pycache__/*"),
                 [NOTES_DIR / f"{repo_name(repo)}.md", home / ".claude" / "CLAUDE.md", home / ".claude" / "settings.json"],
                 (home / ".claude").glob("agents/*"), (home / ".claude").glob("commands/*"),
                 (home / ".claude").glob("hooks/*"), (home / ".config" / "opencode").glob("*.json"),
