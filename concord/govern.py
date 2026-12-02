@@ -676,6 +676,47 @@ def pr_review_state(folder: RunFolder, cutoff: float, horizon: float) -> Tuple[s
     return "pr-no-verdict", "no PR verdict recorded", ""
 
 
+def pr_evaluation_state(rec: Records, folder: RunFolder, cutoff: float, horizon: float) -> Tuple[str, str, str]:
+    """(slug, label, word) of a PR-gate folder from its PR's recorded evaluations. The newest evaluation placed at the
+    cutoff is shown as "REVIEWED at <tier> for head <8 hex>" (or its printed headline), and is current unless a later
+    review record of the PR names another head (then stale). A PR with no evaluation on record at the cutoff keeps
+    pr_review_state's reading; an evaluation whose time cannot be placed reads unknown."""
+    meta = folder.meta if isinstance(folder.meta, dict) and folder.meta.get("run_id") == folder.run_id else None
+    pr = meta.get("pr") if meta is not None else None
+    if not isinstance(pr, int) or isinstance(pr, bool):
+        return pr_review_state(folder, cutoff, horizon)
+    slug_meta = meta.get("slug") if isinstance(meta.get("slug"), str) else ""
+    evaluations = records.pr_evaluations(rec.root, pr, slug_meta)
+    if not evaluations:
+        return pr_review_state(folder, cutoff, horizon)
+    places = [placed_at(_epoch(ev.get("at")), cutoff, horizon) for ev in evaluations]
+    placed = [ev for ev, p in zip(evaluations, places) if p is True]
+    if not placed:
+        if None in places:
+            return "unknown", "unknown at the cutoff: the PR evaluation on record is not placed before it", ""
+        return pr_review_state(folder, cutoff, horizon)
+    ev = placed[-1]
+    word = ev.get("word") if isinstance(ev.get("word"), str) else ""
+    head = ev.get("head") if isinstance(ev.get("head"), str) else ""
+    tier = ev.get("tier") if isinstance(ev.get("tier"), str) and ev.get("tier") else "?"
+    line = ev.get("line") if isinstance(ev.get("line"), str) and ev.get("line") else (word or "unknown")
+    label = "REVIEWED at %s for head %s" % (tier, head[:8]) if word == "REVIEWED" else line
+    at = _epoch(ev.get("at"))
+    stale = False
+    for other in rec.pr_folders:
+        m = other.meta if isinstance(other.meta, dict) and other.meta.get("run_id") == other.run_id else None
+        if m is None or m.get("pr") != pr or str(m.get("slug") or "").lower() != slug_meta.lower():
+            continue
+        if m.get("head") == head:
+            continue
+        for review in m.get("reviews") or []:
+            review_at = _epoch(review.get("at")) if isinstance(review, dict) else None
+            if review_at is not None and at is not None and review_at > at \
+                    and placed_at(review_at, cutoff, horizon) is True:
+                stale = True
+    return ("stale" if stale else "current"), label, word
+
+
 STATE_TONE = {"not-launched": "red", "closed-fail": "red", "close-incomplete": "red", "closed-pass": "green",
               "closed-awaiting-verdict": "amber"}      # every other state: "neutral"
 
@@ -714,6 +755,7 @@ class RunView:
     prompt_excerpt: str = ""
     output_excerpt: str = ""
     provisional: Optional[bool] = None   # live view: rule 5 within its grace period; None in the static view
+    acceptance: Optional[Tuple[dict, list, list]] = None  # (record, results, nothing-ran flags) for loop_of
 
 
 def run_view(run: RunFolder, f: RunAtCutoff) -> RunView:
@@ -806,12 +848,20 @@ def run_view(run: RunFolder, f: RunAtCutoff) -> RunView:
 
     exists = f.exists is True or slug not in ("unknown", "absent")
     closed = f.report is True or f.meta_file is True
+    acceptance = None
+    if f.meta_ok and isinstance(run.meta, dict):
+        if f.verdict is True and "verdict_after_rc" in run.meta:
+            acceptance = (run.meta, list(run.meta.get("verdict_after_rc") or []),
+                          list(run.meta.get("verdict_after_nothing_ran") or []))
+        elif f.meta_file is True and "acceptance_after_rc" in run.meta:
+            acceptance = (run.meta, list(run.meta.get("acceptance_after_rc") or []),
+                          list(run.meta.get("acceptance_after_nothing_ran") or []))
     return RunView(run_id=run.run_id, anchor=anchor_id("run-", run.run_id), kind=kind, phase_run=counted_at(kind, f),
                    phase=phase, slug=slug, label=label, detail=detail, tone=STATE_TONE.get(slug, "neutral"),
                    started=f.started, verdict=f.verdict_value if f.verdict is True else "", facts=facts,
                    report_excerpt=run.report_text if f.report is True else "",
                    prompt_excerpt=run.prompt_head if exists else "",
-                   output_excerpt=run.output_tail if closed or f.at_horizon else "")
+                   output_excerpt=run.output_tail if closed or f.at_horizon else "", acceptance=acceptance)
 
 
 def _at_rev(state: dict) -> dict:
@@ -1361,7 +1411,7 @@ def project(records: Records, asked: float, now: float, cids: Optional[Dict[str,
     # 10. PR reviews
     reviews = []
     for folder in records.pr_folders:
-        slug, label, value = pr_review_state(folder, cutoff, horizon)
+        slug, label, value = pr_evaluation_state(records, folder, cutoff, horizon)
         reviews.append(RunView(run_id=folder.run_id, anchor=anchor_id("run-", folder.run_id), kind="pr-review",
                                phase_run=False, phase=None, slug=slug, label=label, detail="", tone="neutral",
                                started=None, verdict=value))
@@ -1909,18 +1959,38 @@ def blocked_question(report: str) -> Optional[str]:
 
 def loop_of(rv: RunView) -> Tuple[str, str, str]:
     """(ran, graded, verdict), each ok, fail, run, wait, none or unknown. ran: run for a running or open run, ok once
-    closed, fail when refused, aborted or ended unrecorded. graded: concord.py's line "acceptance after run:" (ok) or
-    "ACCEPTANCE AFTER RUN:" (fail) in the report excerpt; unknown when the excerpt is cut at REPORT_HEAD without one.
-    verdict: ok (PASS), fail (FAIL), wait (closed, awaiting the verdict)."""
+    closed, fail when refused, aborted or ended unrecorded. graded: rules.acceptance_tally over the run's acceptance
+    fields (the verdict's own results once judged), ok when every command's result is the expected one; a run without
+    those fields keeps the report excerpt's "acceptance after run:" (ok) or "ACCEPTANCE AFTER RUN:" (fail) line,
+    unknown when the excerpt is cut at REPORT_HEAD without one. verdict: ok (PASS), fail (FAIL), wait (closed, awaiting
+    the verdict)."""
     s = rv.slug
     ran = ("run" if s in RUNNING or s in ("closing", "open") else "ok" if s.startswith("closed-")
            else "fail" if s in FAIL_SLUGS or s.startswith("abort-recorded") else "none")
-    lines = rv.report_excerpt.splitlines()
-    graded = ("ok" if any(x.startswith("acceptance after run:") for x in lines)
-              else "fail" if any(x.startswith("ACCEPTANCE AFTER RUN:") for x in lines)
-              else "unknown" if len(rv.report_excerpt) >= REPORT_HEAD else "none")
+    if rv.acceptance is not None:
+        record, after, nothing = rv.acceptance
+        passed, _text = rules.acceptance_tally(record, after, nothing)
+        graded = "ok" if passed == len(record.get("acceptance") or []) else "fail"
+    else:
+        lines = rv.report_excerpt.splitlines()
+        graded = ("ok" if any(x.startswith("acceptance after run:") for x in lines)
+                  else "fail" if any(x.startswith("ACCEPTANCE AFTER RUN:") for x in lines)
+                  else "unknown" if len(rv.report_excerpt) >= REPORT_HEAD else "none")
     verdict = {"PASS": "ok", "FAIL": "fail"}.get(rv.verdict, "wait" if s == "closed-awaiting-verdict" else "none")
     return ran, graded, verdict
+
+
+def review_gaps_current(meta: dict, rec: dict, cutoff: float, horizon: float) -> bool:
+    """Whether a run's stored review_gaps still describes its coverage at the cutoff: the graded candidate matches and
+    the number of counted reviews of it matches the record's."""
+    graded = meta.get("verdict_candidate") or meta.get("candidate")
+    if rec.get("candidate") != graded:
+        return False
+    reviews = [r for r in meta.get("reviews") or []
+               if isinstance(r, dict) and r.get("verdict") in ("CLEAN", "FIX", "BLOCK")
+               and placed_at(_epoch(r.get("at")), cutoff, horizon) is True
+               and r.get("candidate", graded) == graded]
+    return type(rec.get("reviews")) is int and rec["reviews"] == len(reviews)
 
 
 def flow_model(proj: Projection, t: TaskView, decisions: Optional[List[dict]] = None,
@@ -2106,10 +2176,27 @@ def flow_model(proj: Projection, t: TaskView, decisions: Optional[List[dict]] = 
                     asks.append((a, sup))
                 f = folders.get(rv.run_id)
                 meta = f.meta if f is not None and isinstance(f.meta, dict) and f.meta.get("run_id") in (None, rv.run_id) else {}
+                gaps_record = meta.get("review_gaps") if isinstance(meta.get("review_gaps"), dict) else None
+                gaps_placed = (gaps_record is not None
+                               and placed_at(_epoch(gaps_record.get("at")), proj.cutoff, proj.horizon) is True)
                 reviews = meta.get("reviews") if isinstance(meta.get("reviews"), list) else []
                 placed = [e for e in reviews if isinstance(e, dict) and isinstance(e.get("verdict"), str)
                           and placed_at(_epoch(e.get("at")), proj.cutoff, proj.horizon) is True]
-                if placed and f is not None and "meta.json" in f.files:
+                if gaps_placed:
+                    gaps = gaps_record.get("gaps") if isinstance(gaps_record.get("gaps"), list) else []
+                    current = review_gaps_current(meta, gaps_record, proj.cutoff, proj.horizon)
+                    state = "pass" if current and not gaps else ("fail" if gaps else "unknown")
+                    why = ("Review coverage: every file is reviewed at the needed tier." if state == "pass"
+                           else "; ".join(str(g) for g in gaps) if gaps
+                           else "unknown at the cutoff: the stored review coverage is behind the run's reviews")
+                    r = add(FlowNode("review-" + anchor_id("", rv.run_id), "review", "reviewers", first + j, i, "Review",
+                                     state, why, phase=k, run=rv,
+                                     facts=[Fact("review", "Review", "%s by %s" % (e["verdict"], e.get("reviewer")
+                                                 or e.get("model") or "unknown reviewer"), f.files["meta.json"], "reviews")
+                                            for e in placed] if f is not None and "meta.json" in f.files else [],
+                                     sub="review coverage", chip="COVERED" if state == "pass" else "GAPS"))
+                    edge(n.nid, r.nid)
+                elif placed and f is not None and "meta.json" in f.files:
                     last = placed[-1]["verdict"]
                     r = add(FlowNode("review-" + anchor_id("", rv.run_id), "review", "reviewers", first + j, i, "Review",
                                      {"CLEAN": "pass", "FIX": "fail", "BLOCK": "fail"}.get(last, "unknown"),
@@ -2171,8 +2258,11 @@ def flow_model(proj: Projection, t: TaskView, decisions: Optional[List[dict]] = 
         f = next((x for x in proj.records.pr_folders if x.run_id == rv.run_id), None)
         named = f.meta.get("runs") if f is not None and isinstance(f.meta, dict) else None
         if rv.slug != "unknown" and isinstance(named, list) and any(isinstance(r, str) and r in mine for r in named):
+            state = ("pass" if rv.slug == "current" and rv.verdict == "REVIEWED"
+                     else "fail" if rv.slug == "current" and rv.verdict == "FINDINGS OPEN"
+                     else {"PASS": "pass", "FAIL": "fail"}.get(rv.verdict, "awaiting"))
             prs.append(add(FlowNode("pr-" + anchor_id("", rv.run_id), "pr", "reviewers", len(cols) - 1, len(prs),
-                                    "PR gate", {"PASS": "pass", "FAIL": "fail"}.get(rv.verdict, "awaiting"),
+                                    "PR gate", state,
                                     rv.label + ".", facts=[Fact("pr_gate", "PR gate", "%s: %s" % (rv.run_id, rv.label),
                                                                 _folder_source(proj, rv.run_id), "runs")],
                                     sub=rv.label)))

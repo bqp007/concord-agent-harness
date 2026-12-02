@@ -4,7 +4,8 @@
 # review; a delta hunk counts only inside the scope of the finding it closes; a tier drops below medium only through PR
 # commits that PASS runs made; a deletion-only phase takes a direct review; a binary-only PR can be waived, an empty or
 # closed PR is not REVIEWED, a missing gh head is an unverified head; a retarget starts the coverage over; pi's
-# malformed-answer retry runs; a forced PASS lowers no tier; reviews recorded by 3.3.0 keep that version's rules.
+# malformed-answer retry runs; a forced PASS lowers no tier; reviews recorded by 3.3.0 keep that version's rules; a
+# phase run stores its review coverage, and the view's review node follows it.
 # No network: fake gh, fake qwen and pi, a local bare repository as the remote.
 # Run: bash concord/tests/review_coverage_test.sh   (exit 0 = every check passed)
 set -u
@@ -12,7 +13,7 @@ SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
 T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/review-coverage-test.XXXXXX")" && pwd -P)"; export T
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin" "$T/concord" "$T/home/.claude"
-bash "$SRC/tests/copy_concord.sh" "$T/concord"
+bash "$SRC/tests/copy_concord.sh" "$T/concord" govern.py
 cat > "$T/bin/qwen" <<'Q'
 #!/bin/sh
 echo ran >> "$T/qwen_calls"
@@ -253,6 +254,40 @@ CONCORD_NO_SANDBOX=1 $DP --review "$X36" --repo "$P" > "$T/out.txt" 2>&1; RC=$?
 [ $RC -eq 0 ] && has ", retried" && ! has Traceback && [ "$(mj "$P/.git/concord/$X36/meta.json" '(m["reviews"][-1]["verdict"], m["reviews"][-1].get("tokens"))')" = "('CLEAN', 250)" ] \
   && ok "the default (pi) reviewer answers prose, then JSON: the retry runs, its answer is recorded, and both attempts' tokens count" \
   || { bad "pi retry rc=$RC"; tail -4 "$T/out.txt"; }
+
+echo "== the run stores its review coverage, and the view's review node follows it"
+CV="$T/cov"; phrepo "$CV" '# Plan\n## Phase 1 - x\nExecutor: deepseek-flash\nRisk: medium\nFiles: a.py\nAcceptance:\n- `grep -q y a.py`\n' a.py 'x = 1\n'
+phrun "$CV" "printf 'y = 1\n' > a.py"; X15=$RUN
+$DP --verdict "$X15" PASS --repo "$CV" > "$T/v.txt" 2>&1 || { echo "setup failed: PASS"; cat "$T/v.txt"; exit 1; }
+$DP --review "$X15" --via qwen --model fake/m --repo "$CV" > "$T/out.txt" 2>&1 || { echo "setup failed: flash review"; cat "$T/out.txt"; exit 1; }
+# node15: the state class (pass or not-pass) of each review node on the ticket's flow page
+node15(){ rm -rf "$T/v15"; python3 -B "$T/concord/govern.py" view --repo "$CV" --out "$T/v15" > /dev/null 2>&1
+  python3 -I - "$T/v15" <<'PY'
+import glob, html.parser, sys
+class Nodes(html.parser.HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.states = []
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        cls = (a.get("class") or "").split()
+        if a.get("data-kind") == "review" and "node" in cls:
+            self.states.append("pass" if "pass" in cls else "not-pass")
+p = Nodes()
+for f in glob.glob(sys.argv[1] + "/tasks/*/flow.html"):
+    p.feed(open(f, encoding="utf-8").read())
+print(" ".join(p.states) or "-")
+PY
+}
+G1=$(mj "$CV/.git/concord/$X15/meta.json" "(m.get('review_gaps') or {}).get('gaps')"); N1=$(node15)
+case "$G1" in *"below its tier"*) [ "$N1" = not-pass ] \
+  && ok "a medium phase with one flash CLEAN review stores review gaps (reviewed below its tier), and its review node is not pass" \
+  || bad "flash-only review node: '$N1'";; *) bad "flash-only review_gaps: $G1 (node '$N1')";; esac
+$DP --review "$X15" --packet --repo "$CV" > "$T/pk.txt" 2>&1 || { echo "setup failed: packet"; cat "$T/pk.txt"; exit 1; }
+cp "$T/clean.txt" "$T/c15.txt"; record "$X15" concord:reviewer-opus55 "$T/c15.txt" "$CV" > "$T/rec.txt" 2>&1 || { echo "setup failed: record"; cat "$T/rec.txt"; exit 1; }
+G2=$(mj "$CV/.git/concord/$X15/meta.json" "(m.get('review_gaps') or {}).get('gaps')"); N2=$(node15)
+[ "$G2" = "[]" ] && [ "$N2" = pass ] && ok "after a reviewer-opus55 CLEAN review its stored gaps are empty and the review node is pass" \
+  || bad "opus55 review: gaps $G2, node '$N2'"
 
 echo "passed $pass, failed $fail"
 [ $fail -eq 0 ]

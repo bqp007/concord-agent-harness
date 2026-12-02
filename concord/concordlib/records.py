@@ -1,4 +1,5 @@
-"""Readers of Concord's on-disk records: run state and meta, JSON lines, the lock, the checkout id and the fork record.
+"""Readers of Concord's on-disk records: run state and meta, JSON lines, the lock, the checkout id, the fork record and
+a PR's recorded evaluations.
 
 The module reads records only. It uses the standard library only, calls no `die`, keeps no module state, writes nothing
 and runs no git. Callers pass the paths they resolved. A reader returns None (or the empty value its docstring names)
@@ -51,6 +52,19 @@ def read_jsonl(path):
                 if isinstance(rec, dict):
                     out.append(rec)
     return out
+
+
+def pr_key(n, slug):
+    """The ledger key of PR n of the repository `slug` (owner/name; GitHub ignores case, so this does too): one PR
+    number in two repositories keeps two ledgers. A PR with no slug (origin is no GitHub URL) keeps `pr<N>`."""
+    s = (slug or "").lower().replace("/", "~")
+    return f"pr{n}@{s}" if s else f"pr{n}"
+
+
+def pr_evaluations(root, pr, slug):
+    """The recorded evaluations of PR `pr` of the repository `slug`, in file order; malformed lines are skipped. The
+    log is <root>/ledger/<pr_key>.status.jsonl, beside the PR's ledger file <pr_key>.json."""
+    return read_jsonl(Path(root) / "ledger" / f"{pr_key(pr, slug)}.status.jsonl")
 
 
 def lock_holders(path):

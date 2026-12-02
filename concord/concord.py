@@ -120,7 +120,7 @@ from concordlib.plan import (PHASE_HEAD, PHASE_WORD, FIELD_NAMES, FIELD, MARKED,
                              extract_phase as _plan_extract_phase)
 from concordlib import records
 from concordlib.records import (RecordError, read_json, read_meta, read_state, read_jsonl, read_checkout_id,
-                                read_fork_record)
+                                read_fork_record, pr_key)
 from concordlib.rules import (NOTHING_RAN_RE, failing_test, nothing_ran, red_result, nothing_flags, acceptance_expect,
                               acceptance_problems, baseline_failing, acceptance_tally, counted_run, run_open, committed,
                               superseded, stale_reason, scope_line, verdict_word, phase_states, _coerce_str, _FLAT_MAP,
@@ -5545,6 +5545,21 @@ def phase_review_gaps(repo, meta):
     return []
 
 
+def review_gaps_record(repo, meta, entry=None):
+    """The meta.json `review_gaps` record for a phase run: the graded candidate, the number of counted reviews of it,
+    the needed tier's name and phase_review_gaps' lines. `entry` is a review about to be added, so the record covers
+    it too. None for a PR-review record, which has no phase coverage."""
+    if meta.get("kind") == "pr-review":
+        return None
+    graded = meta.get("verdict_candidate") or meta.get("candidate")
+    reviews = list(meta.get("reviews") or []) + ([entry] if entry is not None else [])
+    counted = [r for r in reviews if isinstance(r, dict) and review_counts(r)]
+    current = [r for r in counted if r.get("candidate", graded) == graded]
+    return {"at": datetime.now(timezone.utc).isoformat(timespec="microseconds"), "candidate": graded,
+            "reviews": len(current), "need": TIER_NAME[required_tier_rank(repo, meta)],
+            "gaps": phase_review_gaps(repo, {**meta, "reviews": reviews})}
+
+
 def review_input(repo, meta, files, cap=REVIEW_DIFF_CAP):
     """(diff, binary, truncated): the run's graded change of `files` as review_diff gives it, cut at `cap` characters
     (None: never), the files it shows by name only (binary) and the files the cut leaves partly or wholly unshown. The
@@ -5883,7 +5898,10 @@ def cmd_review_record(args):
             pr_apply_answer(repo, root, meta, run_dir.name, args.reviewer, result, entry)
         elif packet.name in (meta.get("packets") or {}):    # the files the quoted packet showed (an older packet: none)
             entry.update({k: list(v) for k, v in meta["packets"][packet.name].items()})
-        record_review(meta_path, meta, entry)
+        fields = None
+        if meta.get("kind") != "pr-review":
+            fields = {"review_gaps": review_gaps_record(repo, meta, entry)}
+        record_review(meta_path, meta, entry, fields)
     dg = sum(result["downgraded"].values())
     print(f"{run_dir.name}: review by {args.reviewer} recorded: verdict {result['verdict']}, "
           f"blockers {counts['blockers']}, high {counts['highs']}"
@@ -6010,7 +6028,7 @@ def run_model_review(args, repo, conf, res, executor, model, binary, task, run_d
         (run_dir / "review.json").write_text(json.dumps({"ok": False, "errors": result["errors"]}, indent=1))
     counts = result["counts"]
     fields = ({"review": {"run": run_dir.name, "model": model, "verdict": verdict, "blockers": counts["blockers"]}}
-              if set_meta_review else None)
+              if set_meta_review else {})
     # D2: a model review is recorded under the model that ran (its models.conf name when neither --model nor --via
     # changed the model, else the model id).
     usage = opencode_usage(run_dir.name) if executor == "opencode" else pi_usage(run_dir)
@@ -6028,7 +6046,9 @@ def run_model_review(args, repo, conf, res, executor, model, binary, task, run_d
         entry.update(entry_extra)
     if result["ok"] and meta.get("kind") == "pr-review":
         pr_apply_answer(repo, run_dir.parent, meta, run_dir.name, reviewer, result, entry)
-    record_review(meta_path, meta, entry, fields)
+    if meta.get("kind") != "pr-review":
+        fields["review_gaps"] = review_gaps_record(repo, meta, entry)
+    record_review(meta_path, meta, entry, fields or None)
     held.close()
     print(result_line({"run": run_dir.name, "name": res["name"], "executor": executor, "model": model,
                        "rc": rc, "secs": int(secs), "verdict": verdict, "blockers": counts["blockers"],
@@ -6720,13 +6740,6 @@ def pr_files_at(repo, mb, head):
     return sorted(diff_names(repo, [mb, head], no_renames=True))
 
 
-def pr_key(n, slug):
-    """The ledger key of PR n of the repository `slug` (owner/name; GitHub ignores case, so this does too): one PR
-    number in two repositories keeps two ledgers. A PR with no slug (origin is no GitHub URL) keeps `pr<N>`."""
-    s = (slug or "").lower().replace("/", "~")
-    return f"pr{n}@{s}" if s else f"pr{n}"
-
-
 def pr_entries(root, n, slug):
     """Every recorded review of PR n of the repository `slug` that counts (review_counts), oldest first, each with its
     run's diff identity and scope."""
@@ -7203,9 +7216,26 @@ def graded_line(repo, root, head):
             f"(phase {newest.get('phase')}), in {differ}")
 
 
+def pr_evaluation(n, slug, head, base, mb, tier, code, word, line, files=None, open_findings=(), waived=()):
+    """One record of an evaluation that judged a PR head: its diff identity, the tier, the exit code and word, the
+    headline as printed, each file's printed coverage and the open finding ids."""
+    return {"v": 1, "at": datetime.now(timezone.utc).isoformat(timespec="microseconds"), "pr": n, "slug": slug or "",
+            "head": head, "base": base, "merge_base": mb, "tier": tier, "exit": code, "word": word, "line": line,
+            "files": dict(files or {}), "open_findings": list(open_findings), "waived": list(waived)}
+
+
+def save_pr_evaluation(root, n, slug, evaluation):
+    """Append one PR evaluation to <root>/ledger/<pr_key>.status.jsonl, beside the PR's ledger file, under the
+    ledger's lock, held only for the append (the same lock a review recording holds)."""
+    key = pr_key(n, slug)
+    with ledger_lock(root, key):
+        append_record(Path(root) / "ledger" / f"{key}.status.jsonl", evaluation)
+
+
 def print_pr_state(repo, root, n, slug, head, base, mb, files, need, entries):
     """The gate text: one headline (REVIEWED at T, UNREVIEWED, FINDINGS OPEN), the open findings, one line per file of
-    the diff saying which review covers it or that the owner waived it. Returns the exit code: 0 only for REVIEWED."""
+    the diff saying which review covers it or that the owner waived it. Returns (the exit code, the evaluation record):
+    the exit code is 0 only for REVIEWED."""
     valid = pr_valid_entries(repo, entries, base, mb, head)
     cover = pr_coverage(repo, entries, base, mb, head)
     high = TIER_RANK["high"]
@@ -7229,11 +7259,14 @@ def print_pr_state(repo, root, n, slug, head, base, mb, files, need, entries):
             kinds[f.get("severity")] = kinds.get(f.get("severity"), 0) + 1
         head_line = (f"FINDINGS OPEN ({', '.join(f['id'] for f in open_)}: "
                      + ", ".join(f"{k} {sev}" for sev, k in kinds.items()) + ")")
+        word = "FINDINGS OPEN"
     elif uncovered:
         head_line = "UNREVIEWED (" + ", ".join(f"{f} is binary and needs an owner waiver" if f in binary
                                                 else f"{f} needs {wants(f)}" for f in uncovered) + ")"
+        word = "UNREVIEWED"
     else:
         head_line = f"REVIEWED at {tier}" + (f" WITH OWNER WAIVER: {', '.join(waived)} excluded" if waived else "")
+        word = "REVIEWED"
     print(f"CURRENT HEAD {head[:8]}: {head_line}")
     if stale and not valid:
         print(f"  {stale} earlier review(s) are at another base branch, merge base or head and are not credited (base "
@@ -7244,18 +7277,23 @@ def print_pr_state(repo, root, n, slug, head, base, mb, files, need, entries):
                    if not is_ancestor(repo, f.get("head"), head) else "")
         print(f"  {f['id']} [{f.get('severity')}]{where} {_trim(f.get('problem'))} (found at {str(f.get('head'))[:8]} by "
               f"{f.get('reviewer')}{carried})")
+    file_lines = {}
     for f in files:
         if f in waived:
-            print(f"  {f}: waived by owner")
+            file_lines[f] = "waived by owner"
         elif f in binary:
-            print(f"  {f}: binary, needs an owner waiver")
+            file_lines[f] = "binary, needs an owner waiver"
         elif not wants(f):
-            print(f"  {f}: {TIER_NAME[cover[f][0]]} by {cover[f][1]}"
-                  + (f" and {other[f][1]}" if need[f] == high else ""))
+            file_lines[f] = f"{TIER_NAME[cover[f][0]]} by {cover[f][1]}" + (
+                f" and {other[f][1]}" if need[f] == high else "")
         else:
-            print(f"  {f}: needs {wants(f)}")
+            file_lines[f] = f"needs {wants(f)}"
+        print(f"  {f}: {file_lines[f]}")
     print(graded_line(repo, root, head))
-    return 0 if not open_ and not uncovered else 1
+    code = 0 if not open_ and not uncovered else 1
+    evaluation = pr_evaluation(n, slug, head, base, mb, tier, code, word, head_line,
+                               files=file_lines, open_findings=[f["id"] for f in open_], waived=waived)
+    return code, evaluation
 
 
 def pr_waiver_metas(root, n, slug, base, mb, head):
@@ -7304,23 +7342,33 @@ def cmd_pr_status(args):
             print(f"HEAD {why.upper()}: {head_sources(n, gh_head, fetched)}; no head judged: run again in a moment")
             return HEAD_UNSETTLED
         if pr_state(info) != "OPEN":
-            print(f"CURRENT HEAD {current[:8]}: NOT OPEN (the PR is {pr_state(info)}; the gate judges an open PR)")
+            line = f"NOT OPEN (the PR is {pr_state(info)}; the gate judges an open PR)"
+            print(f"CURRENT HEAD {current[:8]}: {line}")
+            save_pr_evaluation(root, n, slug, pr_evaluation(n, slug, current, base_branch, "", "", 1, "NOT OPEN", line))
             return 1
         mb = ""
         if base_branch and fetch_quiet(repo, f"refs/heads/{base_branch}", base_ref, remote):
             res = run_git(["merge-base", base_ref, current], repo, timeout=PR_TIMEOUT)
             mb = res.stdout.strip() if res.returncode == 0 else ""
         if not mb:
-            print(f"CURRENT HEAD {current[:8]}: UNREVIEWED (the diff identity cannot be computed: the PR head or the "
-                  f"base branch {base_branch or '?'} is not available here)")
+            line = (f"UNREVIEWED (the diff identity cannot be computed: the PR head or the base branch "
+                    f"{base_branch or '?'} is not available here)")
+            print(f"CURRENT HEAD {current[:8]}: {line}")
+            save_pr_evaluation(root, n, slug, pr_evaluation(n, slug, current, base_branch, "", "", 1, "UNREVIEWED",
+                                                           line))
             return 1
         files = pr_files_at(repo, mb, current)
         if not files:
-            print(f"CURRENT HEAD {current[:8]}: NO CHANGES (no file differs from the merge base {mb[:8]}: nothing to review)")
+            line = f"NO CHANGES (no file differs from the merge base {mb[:8]}: nothing to review)"
+            print(f"CURRENT HEAD {current[:8]}: {line}")
+            save_pr_evaluation(root, n, slug, pr_evaluation(n, slug, current, base_branch, mb, "", 1, "NO CHANGES",
+                                                           line))
             return 1
         ranks, _runs = pr_attributable_runs(repo, root, mb, current)
-        return print_pr_state(repo, root, n, slug, current, base_branch, mb, files, pr_needed_tiers(repo, files, ranks),
-                              entries)
+        code, evaluation = print_pr_state(repo, root, n, slug, current, base_branch, mb, files,
+                                          pr_needed_tiers(repo, files, ranks), entries)
+        save_pr_evaluation(root, n, slug, evaluation)
+        return code
     finally:
         delete_ref(repo, base_ref)
 
@@ -7632,6 +7680,8 @@ def record_verdict(repo, run_dir, meta_path, meta, verdict, cause=None, note=Non
                 meta["frontier_tokens_mode"] = "manual"
             else:
                 die("--tokens takes a number or 'auto'")
+        if meta.get("kind") != "pr-review":
+            meta["review_gaps"] = review_gaps_record(repo, meta)
         write_meta(meta_path, meta)
     index_append({k: meta.get(k) for k in ("run_id", "repo", "executor", "model", "name", "mode", "rc",
                                            "seconds", "plan", "phase", "plan_modified", "started", "verdict",
