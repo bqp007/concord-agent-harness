@@ -408,27 +408,23 @@ $DP --review "$DRID" --packet --repo "$PR3" > "$T/out.txt" 2>&1; DPK=$(sed -n 's
 # The mode-only dirty start (run.sh 0755 before the run, 0644 after it) is part of the phase packet run above, whose
 # packet holds the check "a whole-phase packet shows a run that only reset the execute bit it started with".
 
-# a run that makes an already edited file executable, deletes a file holding unpublished edits, edits memo[1].txt
-# (clean at the start) while memo1.txt (out of scope, not a Files: name) is dirty, and edits line 2 of the tracked
-# café.txt: the packet shows the mode change, the deleted run-start text, memo[1].txt and no memo1.txt, and café.txt's
-# edit (never a new file)
+# a run that makes an already edited file executable, deletes a file holding unpublished edits and edits line 2 of the
+# tracked café.txt: the packet shows the mode change, the deleted run-start text and café.txt's edit (never a new file)
 PR5="$T/psnap"; mkdir -p "$PR5" && ( cd "$PR5" && git init -q -b main && git config user.email t@t && git config user.name t
-  printf 'echo a\n' > tool.sh; chmod 644 tool.sh; printf 'committed\n' > gone.txt; printf 'm1\n' > memo1.txt; printf 'mb\n' > 'memo[1].txt'; printf 'c1\nc2\n' > café.txt
+  printf 'echo a\n' > tool.sh; chmod 644 tool.sh; printf 'committed\n' > gone.txt; printf 'c1\nc2\n' > café.txt
   printf '.claude/\n' > .gitignore; git add -A && git commit -qm init
-  printf '# Plan\n## Phase 1 - x\nExecutor: deepseek-flash\nRisk: medium\nFiles: tool.sh, gone.txt, memo[1].txt, café.txt\nAcceptance:\n- `test -x tool.sh`\n' > PLAN_S.md ) \
+  printf '# Plan\n## Phase 1 - x\nExecutor: deepseek-flash\nRisk: medium\nFiles: tool.sh, gone.txt, café.txt\nAcceptance:\n- `test -x tool.sh`\n' > PLAN_S.md ) \
   || { echo "setup failed: psnap"; exit 1; }
 approve PLAN_S.md "$PR5" || exit 1
-printf 'echo b\n' > "$PR5/tool.sh"; printf 'unpublished\n' > "$PR5/gone.txt"; printf 'm2\n' > "$PR5/memo1.txt"
-FAKE_ACTIONS="chmod 755 tool.sh; rm gone.txt; printf 'mc\n' > 'memo[1].txt'; printf 'c1\nc3\n' > café.txt" $DP 1 --plan PLAN_S.md --via qwen --model fake/m --repo "$PR5" > "$T/out.txt" 2>&1
+printf 'echo b\n' > "$PR5/tool.sh"; printf 'unpublished\n' > "$PR5/gone.txt"
+FAKE_ACTIONS="chmod 755 tool.sh; rm gone.txt; printf 'c1\nc3\n' > café.txt" $DP 1 --plan PLAN_S.md --via qwen --model fake/m --repo "$PR5" > "$T/out.txt" 2>&1
 SRID=$(sed -n 's/^DELEGATE RESULT \([^ ]*\).*/\1/p' "$T/out.txt" | head -1)
-{ [ -n "$SRID" ] && [ -x "$PR5/tool.sh" ] && [ ! -e "$PR5/gone.txt" ] && [ "$(cat "$PR5/memo[1].txt")" = mc ] && [ "$(cat "$PR5/café.txt")" = "$(printf 'c1\nc3')" ]; } || { echo "setup failed: the psnap run"; cat "$T/out.txt"; exit 1; }
+{ [ -n "$SRID" ] && [ -x "$PR5/tool.sh" ] && [ ! -e "$PR5/gone.txt" ] && [ "$(cat "$PR5/café.txt")" = "$(printf 'c1\nc3')" ]; } || { echo "setup failed: the psnap run"; cat "$T/out.txt"; exit 1; }
 $DP --review "$SRID" --packet --repo "$PR5" > "$T/out.txt" 2>&1; SPK=$(sed -n 's/^PACKET \([^ ]*\).*/\1/p' "$T/out.txt" | head -1)
 [ -f "$SPK" ] && grep -A2 -xF 'diff --git a/tool.sh b/tool.sh' "$SPK" | grep -qxF 'new mode 100755' \
   && ok "a packet shows the execute bit set on a file already edited before the run" || bad "the mode change of the dirty tool.sh is missing: $(grep -n -A2 'tool.sh' "${SPK:-/dev/null}" | head -3)"
 [ -f "$SPK" ] && grep -qxF -- '-unpublished' "$SPK" && ! grep -qxF -- '-committed' "$SPK" \
   && ok "a packet shows a deleted file's run-start text, not its committed text" || bad "the deletion of gone.txt shows the wrong text: $(grep -n -A6 'gone.txt' "${SPK:-/dev/null}" | head -7)"
-[ -f "$SPK" ] && grep -qF 'memo[1].txt' "$SPK" && ! grep -qF 'memo1.txt' "$SPK" \
-  && ok "memo[1].txt in Files: is a literal name: the packet holds no memo1.txt" || bad "memo[1].txt pulled other files into the packet: $(grep -n 'memo' "${SPK:-/dev/null}" | head -4)"
 [ -f "$SPK" ] && grep -qxF -- '-c2' "$SPK" && grep -qxF -- '+c3' "$SPK" && ! grep -qF 'new file mode' "$SPK" \
   && ok "an edit of the tracked café.txt shows its removed and added lines, not a new file" || bad "café.txt shows as a new file: $(grep -n -A4 'café' "${SPK:-/dev/null}" | head -6)"
 

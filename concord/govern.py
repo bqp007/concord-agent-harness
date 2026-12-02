@@ -4345,6 +4345,7 @@ class LiveApp:
                 proj, _ = self._view(pub)
                 return Response(200, "text/html; charset=utf-8",
                                 preview_section(impact(ref, proj, request)).encode("utf-8"))
+            backend().test_pause("commit-lock")      # inert unless a test sets CONCORD_TEST_PAUSE (concord.py)
             with self.commit_lock:
                 result = backend().commit_decision(ref.checkout, ref.plan, dict(request, source="owner-page"))
         except SystemExit:
