@@ -25,10 +25,15 @@ has(){ grep -F -- "$1" "$T/out.txt" > /dev/null; }
 rid(){ sed -n 's/^DELEGATE RESULT \([^ ]*\).*/\1/p' "$T/out.txt" | head -1; }
 bid(){ sed -n 's/.*concord.py --end \([^ ]*\).*/\1/p' "$T/out.txt" | tail -1; }
 mj(){ python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); print(eval(sys.argv[2], {"m": m}))' "$1" "$2" 2>&1; }
-# newrepo PLAN_TEXT: a fresh repository with a.py, b.py and PLAN_T.md holding PLAN_TEXT (printf format)
-newrepo(){ rm -rf "$R"; mkdir -p "$R"; ( cd "$R" && git init -q -b main && git config user.email t@t && git config user.name t
-  printf 'x = 1\n' > a.py; printf 'y = 2\n' > b.py; printf '.claude/\n' > .gitignore; git add -A && git commit -qm init
-  printf "$1" > PLAN_T.md ) || { echo "setup failed: newrepo"; exit 1; }; }
+# newrepo PLAN_TEXT: a fresh repository with a.py, b.py and PLAN_T.md holding PLAN_TEXT (printf format). The committed
+# repository is made on the first call and kept as $T/tpl before anything else touches it; later calls copy that to the
+# same path.
+newrepo(){ rm -rf "$R"
+  if [ -d "$T/tpl" ]; then cp -Rp "$T/tpl" "$R" || { echo "setup failed: copy of $T/tpl"; exit 1; }
+  else mkdir -p "$R"; ( cd "$R" && git init -q -b main && git config user.email t@t && git config user.name t
+    printf 'x = 1\n' > a.py; printf 'y = 2\n' > b.py; printf '.claude/\n' > .gitignore; git add -A && git commit -qm init ) \
+    && cp -Rp "$R" "$T/tpl" || { echo "setup failed: newrepo"; exit 1; }; fi
+  printf "$1" > "$R/PLAN_T.md"; }
 dry(){ $DP "${@:2}" 1 --plan PLAN_T.md --dry-run --repo "$R" --via "$1" --model fake/m > "$T/out.txt" 2>&1; }
 run(){ FAKE_ACTIONS="$1" $DP 1 --plan PLAN_T.md --via qwen --model fake/m --no-baseline --repo "$R" > "$T/out.txt" 2>&1; }
 acc(){ sed -n 's/^acceptance: //p' "$T/out.txt"; }

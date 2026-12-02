@@ -84,17 +84,18 @@ prpacket 7; P=$(pk)
 [ -n "$P" ] && before "$P" "<<<END-PR-TEXT-" "$MARK" \
   && ok "PR packet: repo notes after the PR-text block" || { bad "PR packet '$P'"; tail -2 "$T/out.txt"; }
 mv "$NOTES" "$T/notes.off"
+# packets and flash prompts read the notes file when they are made, so a second flash review of run A gives the prompt
 packet "$A"; P1=$(pk); prpacket 7; P2=$(pk)
-run 2 "echo '# n' >> a.py"; A2=$(rid)
-$DP --review "$A2" --via qwen --model fake/m --repo "$R" > "$T/out.txt" 2>&1
-RV2=$(sed -n 's/^REVIEW \([^ ]*\) of .*/\1/p' "$T/out.txt" | head -1); P3="$RUNS/$RV2/prompt.txt"
+flash "$A"; RV2=$(sed -n 's/^REVIEW \([^ ]*\) of .*/\1/p' "$T/out.txt" | head -1); P3="$RUNS/$RV2/prompt.txt"
 [ -n "$P1" ] && [ -n "$P2" ] && [ -n "$RV2" ] && [ -f "$P3" ] && ! grep -q "Repository notes" "$P1" "$P2" "$P3" \
   && ok "no notes file: no notes block in the packets or the flash prompt" || bad "notes block without a notes file ('$P1' '$P2' '$P3')"
 mv "$T/notes.off" "$NOTES"
 
 echo "== phase floor"
+# S, the medium phase-1 run on sec/key.py, also serves the no-notes and stray-byte cases below: the floor and the notes
+# block come from the notes file when a packet or a flash prompt is made, not when the run was
 run 1 "echo '# r' >> sec/key.py"; S=$(rid)
-packet "$S"
+packet "$S"; cp "$T/out.txt" "$T/pkS.txt"
 has "risk floor high" && has "sec/key.py matches sec/*" && has "reviewer-opus55" \
   && ok "--packet names the floor, the matched path and the reviewer the phase needs" \
   || { bad "--packet printed no floor note"; tail -3 "$T/out.txt"; }
@@ -102,9 +103,8 @@ flash "$S"
 has "risk floor high" && has "sec/key.py matches sec/*" && has "reviewer-opus55" \
   && ok "--review (flash) names the floor, the matched path and the reviewer the phase needs" \
   || { bad "--review printed no floor note"; tail -3 "$T/out.txt"; }
-packet "$S"
-has "needs reviewer-opus55" && ok "--packet of a medium phase on a high-floor path names the reviewer the raised tier needs" \
-  || { bad "no needs-reviewer note"; tail -3 "$T/out.txt"; }
+grep -qF "needs reviewer-opus55" "$T/pkS.txt" && ok "--packet of a medium phase on a high-floor path names the reviewer the raised tier needs" \
+  || { bad "no needs-reviewer note"; tail -3 "$T/pkS.txt"; }
 run 3 "echo '# r' >> docs/x.md"; L=$(rid); flash "$L"; packet "$L"
 has "risk floor medium" && has "docs/x.md matches docs/*" && has "needs reviewer-opus55" \
   && ok "low phase on a medium-floor path: --packet names the floor and reviewer-opus55" \
@@ -134,7 +134,7 @@ run 7 "echo '# r' >> big/f.py"; B=$(rid); packet "$B"
   || { bad "capped floor"; tail -2 "$T/out.txt"; }
 notes
 mv "$NOTES" "$T/notes.off"
-run 1 "echo '# u' >> sec/key.py"; U=$(rid); packet "$U"
+packet "$S"
 [ -n "$(pk)" ] && ! has "risk floor" && ok "no notes file: medium phase on sec/key.py has no floor note" || { bad "no notes file"; tail -2 "$T/out.txt"; }
 mv "$T/notes.off" "$NOTES"
 run 13 "echo '# v' >> sec/key.py; echo '# v' >> a.py"; X=$(rid)
@@ -142,11 +142,11 @@ $DP --review "$X" --packet --files a.py --repo "$R" > "$T/out.txt" 2>&1
 has "risk floor high" && has "sec/key.py matches sec/*" && ok "--review --packet --files a.py still names the run's floor (--files never narrows it)" \
   || { bad "phase --files narrowed the floor"; tail -3 "$T/out.txt"; }
 printf 'stray \377 byte\n' >> "$NOTES"
-run 1 "echo '# w' >> sec/key.py"; W=$(rid); packet "$W"
+packet "$S"
 [ -n "$(pk)" ] && has "risk floor high" && has "sec/key.py matches sec/*" && ! has "Traceback" \
   && ok "notes with a stray non-UTF-8 byte: the floor still applies to --packet, no traceback" \
   || { bad "stray byte"; tail -3 "$T/out.txt"; }
-$DP --review "$W" --via qwen --model fake/m --repo "$R" > "$T/out.txt" 2>&1
+flash "$S"
 RV3=$(sed -n 's/^REVIEW \([^ ]*\) of .*/\1/p' "$T/out.txt" | head -1)
 [ -n "$RV3" ] && grep -qF "$MARK" "$RUNS/$RV3/prompt.txt" && ! has "Traceback" && ok "notes with a stray non-UTF-8 byte: flash prompt still carries the notes" \
   || { bad "stray byte broke the flash prompt ('$RV3')"; tail -3 "$T/out.txt"; }
@@ -208,8 +208,8 @@ clean; run 8 "echo '# a1' >> lib/m.py"; X1=$(rid)
 FAKE_ACTIONS="cat $T/med.txt" flash "$X1"
 [ "$(lastrev "$X1" verdict)" = CLEAN ] && [ "$(lastrev "$X1" mediums)" = 0 ] \
   && ok "low tier, a MEDIUM-only answer: recorded CLEAN (an approval)" || { bad "MEDIUM-only low review"; tail -3 "$T/out.txt"; }
-clean; run 8 "echo '# a2' >> lib/m.py"; X2=$(rid)
-FAKE_ACTIONS="cat $T/mix.txt" flash "$X2"; RV4=$(sed -n 's/^REVIEW \([^ ]*\) of .*/\1/p' "$T/out.txt" | head -1)
+# a second flash review of the same low-tier run: the approve-only rule reads the run's tier, not its earlier reviews
+X2=$X1; FAKE_ACTIONS="cat $T/mix.txt" flash "$X2"; RV4=$(sed -n 's/^REVIEW \([^ ]*\) of .*/\1/p' "$T/out.txt" | head -1)
 [ -n "$RV4" ] && grep -qF "APPROVE-ONLY REVIEW" "$RUNS/$RV4/prompt.txt" && [ "$(lastrev "$X2" highs)" = 1 ] \
   && [ "$(lastrev "$X2" mediums)" = 0 ] \
   && ok "low tier, HIGH + MEDIUM + NOTE: prompt says approve-only, the entry counts the HIGH and no MEDIUM" \

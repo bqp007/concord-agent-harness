@@ -25,13 +25,17 @@ bad(){ fail=$((fail+1)); echo "  FAIL $1"; }
 has(){ grep -F -- "$1" "$T/out.txt" > /dev/null; }
 rid(){ sed -n 's/^DELEGATE RESULT \([^ ]*\).*/\1/p' "$T/out.txt" | head -1; }
 mj(){ python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); print(eval(sys.argv[2], {"m": m}))' "$1" "$2" 2>&1; }
-# newrepo PLAN_BODY: a.py, tests/test_a.py (passes) and a plan whose phase 1 text is PLAN_BODY (printf format)
-newrepo(){ rm -rf "$R"; mkdir -p "$R/tests"; (
-  cd "$R" && git init -q -b main && git config user.email t@t && git config user.name t
-  printf 'x = 1\n' > a.py; printf 'assert True\n' > tests/test_a.py; printf '.claude/\n' > .gitignore
-  git add -A && git commit -qm init
-  printf "# Plan\n## Phase 1 - change a\nExecutor: deepseek-flash\n$1" > PLAN_T.md
-); approve PLAN_T.md "$R" || exit 1; }
+# newrepo PLAN_BODY: a.py, tests/test_a.py (passes) and a plan whose phase 1 text is PLAN_BODY (printf format), approved.
+# The committed repository is made on the first call and kept as $T/tpl before anything else touches it; later calls
+# copy that to the same path and write their plan.
+newrepo(){ rm -rf "$R"
+  if [ -d "$T/tpl" ]; then cp -Rp "$T/tpl" "$R" || { echo "setup failed: copy of $T/tpl"; exit 1; }
+  else mkdir -p "$R/tests"; (
+    cd "$R" && git init -q -b main && git config user.email t@t && git config user.name t
+    printf 'x = 1\n' > a.py; printf 'assert True\n' > tests/test_a.py; printf '.claude/\n' > .gitignore
+    git add -A && git commit -qm init ) && cp -Rp "$R" "$T/tpl" || { echo "setup failed: newrepo"; exit 1; }; fi
+  printf "# Plan\n## Phase 1 - change a\nExecutor: deepseek-flash\n$1" > "$R/PLAN_T.md"
+  approve PLAN_T.md "$R" || exit 1; }
 run(){ FAKE_ACTIONS="$1" $DP 1 --plan PLAN_T.md --via qwen --model fake/m --repo "$R" > "$T/out.txt" 2>&1; }
 BASE='Files: a.py\nAcceptance:\n- `grep -q y a.py`\n- `python3 tests/test_a.py`%s\n'
 sha(){ shasum -a 256 "$1" | cut -d" " -f1; }
@@ -48,21 +52,18 @@ RD=$(ls -d "$R"/.git/concord/*-p1 2>/dev/null | tail -1)
 $DP --report --plan PLAN_T.md --repo "$R" > "$T/out.txt" 2>&1; RC=$?
 [ $RC -eq 0 ] && ok "--report does not wait for a run the baseline refused (exit 6): that run is closed without a verdict" \
   || { bad "report after a baseline refusal rc=$RC"; tail -2 "$T/out.txt"; }
-newrepo "$(printf "$BASE" " (characterization)")"
+# one run: the green command marked "(Characterization)", and a marked command that fails before the change
+newrepo "$(printf "$BASE" ' (Characterization)\n- `python3 tests/test_b.py` (characterization)')"
 run 'echo y >> a.py'; RC=$?
 [ $RC -eq 0 ] && has "changed in scope: a.py" && ! has "NOT RUN" && ! has "forced: acceptance" \
-  && ok "the green command marked (characterization) -> the run proceeds" || { bad "marked rc=$RC"; tail -4 "$T/out.txt"; }
-newrepo "$(printf "$BASE" " (Characterization)")"
-run 'echo y >> a.py'; RC=$?
-[ $RC -eq 0 ] && has "changed in scope: a.py" && ok "marker is case-insensitive" || bad "marker case rc=$RC"
+  && ok "the green command marked (characterization), in any case: (Characterization) -> the run proceeds" || { bad "marked rc=$RC"; tail -4 "$T/out.txt"; }
+[ $RC -eq 0 ] && has "characterization command failed before the change: python3 tests/test_b.py" \
+  && ok "a marked command that fails before the change -> run proceeds with a note" || { bad "marked-red rc=$RC"; grep -i "characterization" "$T/out.txt" | head -3; }
+# "marker is case-insensitive" is kept by "the green command marked (characterization), in any case: (Characterization) -> the run proceeds" (above) and the marker unit block's `ls` (Characterization)
 newrepo "$(printf "$BASE" "")"
 FAKE_ACTIONS='echo y >> a.py' $DP 1 --plan PLAN_T.md --via qwen --model fake/m --force --repo "$R" > "$T/out.txt" 2>&1; RC=$?
 [ $RC -eq 0 ] && has "forced: acceptance already green before the change" && has "python3 tests/test_a.py" \
   && ok "--force runs anyway and the report notes the green command" || { bad "force rc=$RC"; grep -i "forced\|note" "$T/out.txt" | head -3; }
-newrepo 'Files: a.py\nAcceptance:\n- `grep -q y a.py`\n- `python3 tests/test_b.py` (characterization)\n'
-run 'echo y >> a.py'; RC=$?
-[ $RC -eq 0 ] && has "characterization command failed before the change: python3 tests/test_b.py" \
-  && ok "a marked command that fails before the change -> run proceeds with a note" || { bad "marked-red rc=$RC"; grep -i "characterization" "$T/out.txt" | head -3; }
 newrepo 'Files: a.py\nAcceptance:\n- `python3 tests/test_a.py` (characterization)\n- `test -f a.py` (characterization)\n'
 run 'echo y >> a.py'; RC=$?
 [ $RC -eq 0 ] && ! has "TEST_DEFECT" && has "marked (characterization)" && ok "all acceptance commands green and marked: no TEST_DEFECT warning in the report" || { bad "all-marked rc=$RC"; grep -i baseline "$T/out.txt" | head -2; }
@@ -170,9 +171,7 @@ $DP --mutate "$RID" --max 0 --repo "$R" > "$T/out.txt" 2>&1; R1=$?
 $DP --mutate "$RID" --max -1 --repo "$R" > "$T/out.txt" 2>&1; R2=$?
 [ "$R1$R2" = "22" ] && ! has Traceback && [ "$(sha "$R/lib.py")" = "$H0" ] && ok "--max below 1: exit 2, nothing touched" || bad "max<1 exits $R1 $R2"
 $DP --mutate "$RID/../x" --repo "$R" > "$T/out.txt" 2>&1; [ $? -eq 2 ] && ok "a RUN with a path separator is refused" || bad "path run id accepted"
-printf '# edited after the run\n' >> "$R/lib.py"; H0=$(sha "$R/lib.py")
-$DP --mutate "$RID" --max 2 --repo "$R" > "$T/out.txt" 2>&1; RC=$?
-[ $RC -eq 0 ] && [ "$(sha "$R/lib.py")" = "$H0" ] && ok "an edit after the run: --mutate runs and the live file keeps the edit" || { bad "rerun after edit rc=$RC"; head -3 "$T/out.txt"; }
+# an edit after the run is kept by plan_dispatch_test.sh's "the mutants come from the graded candidate, not from the checkout's later edit; the live file is untouched"
 cp "$R/.git/concord/$RID/meta.json" "$T/meta.keep"; printf '{"run_id": ' > "$R/.git/concord/$RID/meta.json"
 $DP --mutate "$RID" --repo "$R" > "$T/out.txt" 2>&1; RC=$?; cp "$T/meta.keep" "$R/.git/concord/$RID/meta.json"
 [ $RC -eq 2 ] && has "not valid JSON" && ok "truncated meta.json: exit 2, no traceback" || { bad "bad meta rc=$RC"; head -2 "$T/out.txt"; }
@@ -232,14 +231,15 @@ for _ in $(seq 100); do [ -e "$T/grading" ] && break; sleep 0.1; done   # a chec
 kill -TERM $MP 2>/dev/null; wait $MP; RC=$?
 [ "$(sha "$R/lib.py")" = "$H0" ] && [ $RC -eq 130 ] && has "interrupted; the isolated copy was removed" \
   && ok "SIGTERM during grading: exit 130, live file untouched" || { bad "sigterm rc=$RC"; cat "$T/out.txt"; }
-newrepo 'Files: notes.txt\nAcceptance:\n- `test -f notes.txt`\n'
-run 'echo hi > notes.txt'; RID=$(rid)
+# one run changes a non-Python file whose text would make mutants (x = 1 + 1) and a test file: neither is mutated
+newrepo 'Files: notes.txt, tests/test_z.py\nAcceptance:\n- `test -f notes.txt`\n- `python3 tests/test_z.py`\n'
+run 'echo "x = 1 + 1" > notes.txt; printf "x = 1\nassert x < 2\n" > tests/test_z.py'; RID=$(rid)
 $DP --mutate "$RID" --repo "$R" > "$T/out.txt" 2>&1; RC=$?
-[ $RC -eq 0 ] && has "no mutable Python lines in the change" && ok "non-Python change: nothing to mutate, exit 0" || { bad "no-python rc=$RC"; head -2 "$T/out.txt"; }
-newrepo 'Files: tests/test_z.py\nAcceptance:\n- `python3 tests/test_z.py`\n'
-run 'printf "x = 1\nassert x < 2\n" > tests/test_z.py'; RID=$(rid)
-$DP --mutate "$RID" --repo "$R" > "$T/out.txt" 2>&1; RC=$?
-[ $RC -eq 0 ] && has "no mutable Python lines" && ok "test files are never mutated" || { bad "tests mutated rc=$RC"; head -2 "$T/out.txt"; }
+MPATHS='{x["path"] for x in m["mutation"]["sampled"]}'
+[ $RC -eq 0 ] && [ "$(mj "$R/.git/concord/$RID/meta.json" "'notes.txt' in $MPATHS")" = False ] \
+  && ok "non-Python change: nothing to mutate, exit 0" || { bad "no-python rc=$RC"; head -2 "$T/out.txt"; }
+[ $RC -eq 0 ] && [ "$(mj "$R/.git/concord/$RID/meta.json" "'tests/test_z.py' in $MPATHS")" = False ] \
+  && ok "test files are never mutated" || { bad "tests mutated rc=$RC"; head -2 "$T/out.txt"; }
 newrepo 'Files: lib.py\n'
 FAKE_ACTIONS='printf "def f(x):\n    return x + 1\n" > lib.py' $DP 1 --plan PLAN_T.md --via qwen --model fake/m --no-baseline --repo "$R" > "$T/out.txt" 2>&1; RID=$(rid)
 $DP --mutate "$RID" --repo "$R" > "$T/out.txt" 2>&1; RC=$?

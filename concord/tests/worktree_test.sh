@@ -2,10 +2,24 @@
 # Worktree regression (no network, fake qwen executor): wt.py new/list/done/fork/join, concord.py locks per set of
 # files (disjoint runs share a checkout), per-checkout "last", main-checkout snapshot ignoring nested worktrees, done
 # refusals (untracked and ignored files, edited copies), plan archive on done, join (committed work, the checkout it runs
-# in, staged and ignored work of the fork), OVERLAP and DRIFT lines in `wt.py list`.
-# Run: bash ~/.claude/concord/tests/worktree_test.sh   (exit 0 = all passed; temp repo under $TMPDIR, removed).
+# in, staged and ignored work of the fork), OVERLAP and DRIFT lines in `wt.py list`. Sections, each one runnable alone
+# by its key (each builds its own worktrees):
+#   N  wt.py new, list and done, locks per set of files, "last", the main snapshot, the plan archive (T1-T11)
+#   F  fork and join of a ticket's uncommitted work; committed, staged and ignored work of the fork (T8)
+#   G  join of a fork graded by a PASS run (TJ)
+#   O  done and join do not over-refuse; user symlinks; the branch, permission bits, literal names (repositories r5-r14)
+#   C  a closed plan is closed for its ticket checkout and its forks; a fork runs under its origin's approval
+# Run: bash concord/tests/worktree_test.sh [N|F|G|O|C]...   (no key = every section; exit 0 = all passed; temp repo
+# under $TMPDIR, removed); --sections prints the keys; an unknown key exits 2.
 # Tests the dispatcher this file belongs to, copied into the temp dir, so runs.jsonl stays untouched.
 set -u
+SECTIONS="N F G O C"
+[ "${1:-}" = --sections ] && { echo "$SECTIONS"; exit 0; }
+SEL="${*:-$SECTIONS}"
+for s in $(printf '%s' "$SEL" | tr -d ' ' | sed 's/./& /g'); do
+  case " $SECTIONS " in *" $s "*) ;; *) echo "worktree_test.sh: unknown section '$s' (sections: $SECTIONS)" >&2; exit 2;; esac
+done
+sel(){ case "$SEL" in *$1*) return 0;; esac; return 1; }
 SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
 T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/wt-test.XXXXXX")" && pwd -P)"; mkdir -p "$T/bin" "$T/concord"   # -P: git reports /private/tmp
 cp -p "$SRC"/concord.py "$SRC"/wt.py "$SRC"/*.md "$SRC"/*.conf "$T/concord/" && cp -Rp "$SRC/repo-notes" "$T/concord/"
@@ -40,6 +54,7 @@ Acceptance:
 EOF
 }
 mstat(){ git -C "$M" status --porcelain -uall --ignored | grep -v "^!! .claude/worktrees/"; }
+if sel N; then
 MAIN_BEFORE=$(mstat)
 echo "== wt.py new (links + copies)"
 $WT new T1 --repo "$M" --no-fetch --base main --link data --link bench > "$T/n1.txt" 2>&1; sed 's/^/     /' "$T/n1.txt"
@@ -171,21 +186,19 @@ $WT done T2 --repo "$M" > "$T/d4.txt" 2>&1; D4=$?
 [ ! -e "$M/.git/concord/plans/T2/PLAN_T.md" ] && ok "refused runs archive nothing" || bad "plan archived although done refused"
 chmod 644 "$W2/.claude/settings.local.json"
 $WT done T2 --repo "$M" > "$T/d5.txt" 2>&1 && [ ! -e "$W2" ] && ok "T2 removed (its copies of .claude files unchanged, no ignored output left)" || { bad "T2 remove"; cat "$T/d5.txt"; }
+# one worktree holds three kinds of user work: an untracked file (done's check of uncommitted work), an ignored file
+# under build/ and an edited copy of .claude/settings.local.json (its later check of ignored files, one refusal naming both)
 $WT new T9 --repo "$M" --no-fetch --base main > /dev/null 2>&1; W9="$M/.claude/worktrees/T9"
+mkdir -p "$W9/build"; printf 'o\n' > "$W9/build/out.o"; printf '{"permissions": {"allow": ["Bash(ls)"]}}\n' > "$W9/.claude/settings.local.json"
 git -C "$M" config status.showUntrackedFiles no; printf 'mine\n' > "$W9/notes9.txt"
 $WT done T9 --repo "$M" > "$T/d9a.txt" 2>&1; D9A=$?; git -C "$M" config --unset status.showUntrackedFiles
 [ $D9A -ne 0 ] && grep -q "notes9.txt" "$T/d9a.txt" && [ -f "$W9/notes9.txt" ] \
   && ok "an untracked file is user work even when status.showUntrackedFiles is no: done refuses and names it" || { bad "untracked under showUntrackedFiles=no rc=$D9A"; cat "$T/d9a.txt"; }
-$WT new T10 --repo "$M" --no-fetch --base main > /dev/null 2>&1; W10="$M/.claude/worktrees/T10"
-mkdir -p "$W10/build"; printf 'o\n' > "$W10/build/out.o"
-$WT done T10 --repo "$M" > "$T/d9b.txt" 2>&1; D9B=$?
-[ $D9B -ne 0 ] && grep -q "build/" "$T/d9b.txt" && [ -f "$W10/build/out.o" ] && ok "an ignored file under build/ makes done refuse and names it" || { bad "build/ output rc=$D9B"; cat "$T/d9b.txt"; }
-$WT new T11 --repo "$M" --no-fetch --base main > /dev/null 2>&1; W11="$M/.claude/worktrees/T11"
-printf '{"permissions": {"allow": ["Bash(ls)"]}}\n' > "$W11/.claude/settings.local.json"
-$WT done T11 --repo "$M" > "$T/d9c.txt" 2>&1; D9C=$?
-[ $D9C -ne 0 ] && grep -q "settings.local.json" "$T/d9c.txt" && [ -f "$W11/.claude/settings.local.json" ] && ok "an edited copy of .claude/settings.local.json is user work: done refuses and names it" || { bad "edited copy rc=$D9C"; cat "$T/d9c.txt"; }
-cp -p "$M/.claude/settings.local.json" "$W11/.claude/settings.local.json"; $WT done T11 --repo "$M" --force > /dev/null 2>&1
-rm -rf "$W9/notes9.txt"; $WT done T9 --repo "$M" --force > /dev/null 2>&1; rm -rf "$W10/build"; $WT done T10 --repo "$M" --force > /dev/null 2>&1
+rm -f "$W9/notes9.txt"
+$WT done T9 --repo "$M" > "$T/d9b.txt" 2>&1; D9B=$?
+[ $D9B -ne 0 ] && grep -q "build/" "$T/d9b.txt" && [ -f "$W9/build/out.o" ] && ok "an ignored file under build/ makes done refuse and names it" || { bad "build/ output rc=$D9B"; cat "$T/d9b.txt"; }
+[ $D9B -ne 0 ] && grep -q "settings.local.json" "$T/d9b.txt" && [ -f "$W9/.claude/settings.local.json" ] && ok "an edited copy of .claude/settings.local.json is user work: done refuses and names it" || { bad "edited copy rc=$D9B"; cat "$T/d9b.txt"; }
+$WT done T9 --repo "$M" --force > /dev/null 2>&1
 echo "== done without a plan; done --force keeps the plan"
 $WT new T3 --repo "$M" --no-fetch --base main > /dev/null 2>&1; W3="$M/.claude/worktrees/T3"
 $WT done T3 --repo "$M" > "$T/d6.txt" 2>&1 && [ ! -e "$W3" ] && ! grep -q "^archived:" "$T/d6.txt" && [ -z "$(ls -A "$M/.git/concord/plans/T3" 2>/dev/null)" ] \
@@ -220,6 +233,9 @@ $WT done T1 --repo "$M" > "$T/d12.txt" 2>&1 || { bad "second T1 done"; cat "$T/d
 SECOND=$(ls "$M/.git/concord/plans/T1/" | grep -x 'PLAN_T\.[0-9]\{8\}-[0-9]\{6\}\.md' | head -1)
 cmp -s "$T/orig/PLAN_T.md" "$M/.git/concord/plans/T1/PLAN_T.md" && [ -n "$SECOND" ] && grep -q "second round" "$M/.git/concord/plans/T1/$SECOND" \
   && ok "first archive intact, second plan saved as $SECOND" || { bad "archive overwrite"; ls -la "$M/.git/concord/plans/T1/"; }
+fi
+
+if sel F; then
 echo "== fork and join: a phase's own worktree holding the ticket's uncommitted work"
 $WT new T8 --repo "$M" --no-fetch --base main --link data > /dev/null 2>&1; W8="$M/.claude/worktrees/T8"
 printf 'x = 2\n' > "$W8/a.py"; printf 'n = 1\n' > "$W8/new.py"; printf '# Plan T8\n' > "$W8/PLAN_T8.md"
@@ -247,23 +263,45 @@ mkdir -p "$W8/sub"; printf 's\n' > "$W8/sub/s.txt"; F10="$M/.claude/worktrees/T8
 ( cd "$W8/sub" && $WT join T8 4 --ungraded > "$T/j3.txt" 2>&1 ); RJ3=$?
 [ "$FA" = "x = 5" ] && [ -f "$W8/top2.txt" ] && [ ! -e "$F10" ] \
   && ok "fork and join from a subdirectory work on the whole checkout" || { bad "subdir join rc=$RJ3"; cat "$T/j3.txt"; }
-echo "== join: a fork graded by a PASS run"
 # a fork with no Concord run joins with --ungraded and says no run graded it
 grep -qF "joined ungraded (--ungraded): no Concord run graded this fork" "$T/j1.txt" && ok "a fork with no runs joins with --ungraded and prints that no run graded it" || { bad "no-run join message"; cat "$T/j1.txt"; }
+fi
+
+if sel G; then
+echo "== join: a fork graded by a PASS run"
 $WT new TJ --repo "$M" --no-fetch --base main > /dev/null 2>&1; WJ="$M/.claude/worktrees/TJ"; plan "$WJ"; mv "$WJ/PLAN_T.md" "$WJ/PLAN_J.md"; A0="$(cat "$WJ/a.py")"
-# gradefork N ACTIONS [PLAN]: fork N of TJ, one run of PLAN (default PLAN_J.md) phase 1 in it with PASS recorded (ACTIONS is the fake executor); sets FJ and RJ
-gradefork(){ local gp=${3:-PLAN_J.md}; $WT fork TJ "$1" --repo "$WJ" > /dev/null 2>&1; FJ="$M/.claude/worktrees/TJ-p$1"
-  approve "$gp" "$FJ" || exit 1
+# gradefork N ACTIONS [PLAN]: fork N of TJ, one run of PLAN (default PLAN_J.md) phase 1 in it with PASS recorded (ACTIONS is the fake executor); sets FJ and RJ.
+# Every fork of TJ and TJ itself are one ticket (wt.py fork copies TJ's checkout id), so each plan text is approved once,
+# by the first fork that runs it; GAPPROVED lists the plan texts approved so far (name and checksum).
+GAPPROVED=""
+gradefork(){ local gp=${3:-PLAN_J.md} key; $WT fork TJ "$1" --repo "$WJ" > /dev/null 2>&1; FJ="$M/.claude/worktrees/TJ-p$1"
+  key="$gp:$(cksum < "$FJ/$gp" | tr -d ' \t')"
+  case " $GAPPROVED " in *" $key "*) ;; *) approve "$gp" "$FJ" || exit 1; GAPPROVED="$GAPPROVED $key";; esac
   FAKE_ACTIONS="$2" $DP 1 --plan "$gp" --via qwen --model fake/m --no-baseline --repo "$FJ" > "$T/gf.txt" 2>&1
   RJ=$(sed -n 's/^DELEGATE RESULT \([^ ]*\).*/\1/p' "$T/gf.txt" | head -1)
   $DP --verdict "$RJ" PASS --repo "$FJ" > "$T/gv.txt" 2>&1 || { echo "setup failed: PASS of $RJ"; cat "$T/gf.txt" "$T/gv.txt"; exit 1; }; }
-gradefork 1 'echo y >> a.py'
+# fork 1 matches its PASS run's candidate and holds cache output beside it (left out of the graded tree)
+gradefork 1 'echo y >> a.py'; mkdir -p "$FJ/__pycache__" && printf 'pyc' > "$FJ/__pycache__/m.cpython-312.pyc"
+# an open run in the destination: join refuses, with or without --ungraded (TJ shares the forks' ticket: fork 1's
+# approval of PLAN_J.md opens --begin there)
+$DP --begin 1 --label implementer --plan PLAN_J.md --repo "$WJ" > "$T/jb2.txt" 2>&1
+OD=$(sed -n 's/^BEGIN \([^ ]*\)$/\1/p' "$T/jb2.txt" | head -1)
+$WT join TJ 1 --repo "$WJ" > "$T/jq.txt" 2>&1; RQ=$?; $WT join TJ 1 --repo "$WJ" --ungraded > "$T/jq2.txt" 2>&1; RQ2=$?
+[ -n "$OD" ] && [ "$RQ $RQ2" = "2 2" ] && [ -d "$FJ" ] && [ "$(cat "$WJ/a.py")" = "$A0" ] && grep -qF "$OD" "$T/jq.txt" && grep -qF "$OD" "$T/jq2.txt" \
+  && ok "an open run in the destination: join refuses (exit 2), with or without --ungraded, nothing applied, the fork kept, the run named" \
+  || { bad "join into a destination with an open run rc=$RQ/$RQ2 run=$OD"; cat "$T/jb2.txt" "$T/jq.txt" "$T/jq2.txt"; }
+$DP --abort "$OD" --repo "$WJ" > /dev/null 2>&1
 $WT join TJ 1 --repo "$WJ" > "$T/jg.txt" 2>&1; RG=$?
 CAND=$(python3 -I -c "import json,sys; print(json.load(open(sys.argv[1]))['verdict_candidate'])" "$M/.git/concord/$RJ/meta.json")
 JT=$(cd "$WJ" && cp "$(git rev-parse --path-format=absolute --git-path index)" "$T/jidx" && GIT_INDEX_FILE="$T/jidx" git add -A && GIT_INDEX_FILE="$T/jidx" git rm --cached -q --ignore-unmatch -- 'PLAN_*.md' && GIT_INDEX_FILE="$T/jidx" git write-tree)
 [ $RG -eq 0 ] && [ ! -e "$FJ" ] && [ "$(cat "$WJ/a.py")" != "$A0" ] && [ "$JT" = "$CAND" ] && grep -qF "graded: the fork matches the candidate of run $RJ (PASS)" "$T/jg.txt" \
   && ok "a fork that still matches its PASS run's candidate joins, its tree applied as graded, and join names the run" \
   || { bad "graded join rc=$RG tree=$JT candidate=$CAND"; cat "$T/jg.txt"; }
+# the patch comes from the graded candidate: the cache output beside it in the fork stays out
+[ $RG -eq 0 ] && [ ! -e "$FJ" ] && [ "$(cat "$WJ/a.py")" != "$A0" ] && [ ! -e "$WJ/__pycache__/m.cpython-312.pyc" ] \
+  && ok "a graded join applies the candidate's change only: cache output left in the fork is not carried" \
+  || { bad "graded join carried cache output rc=$RG"; cat "$T/jg.txt"; }
+rm -rf "$WJ/__pycache__"
 $WT fork TJ 1 --repo "$WJ" > /dev/null 2>&1; $WT join TJ 1 --repo "$WJ" > "$T/jn.txt" 2>&1; RN=$?
 [ $RN -ne 0 ] && grep -qF "no Concord run graded this fork" "$T/jn.txt" \
   && ok "a fork made again at a joined fork's path counts only its own runs (none here), not the old fork's PASS" \
@@ -283,7 +321,7 @@ $WT join TJ 2 --repo "$WJ" --ungraded > "$T/ju.txt" 2>&1; RU=$?
   && ok "join --ungraded joins the changed fork and prints that it did" || { bad "--ungraded join rc=$RU"; cat "$T/ju.txt"; }
 rm -f "$WJ/extra.py"; git -C "$WJ" checkout -q -- a.py
 # a fork with an open run is not joined, with or without --ungraded
-$WT fork TJ 3 --repo "$WJ" > /dev/null 2>&1; FJ="$M/.claude/worktrees/TJ-p3"; approve PLAN_J.md "$FJ" || exit 1
+$WT fork TJ 3 --repo "$WJ" > /dev/null 2>&1; FJ="$M/.claude/worktrees/TJ-p3"      # PLAN_J.md: approved by fork 1
 $DP --begin 1 --label implementer --plan PLAN_J.md --repo "$FJ" > "$T/jb.txt" 2>&1
 OB=$(sed -n 's/^BEGIN \([^ ]*\)$/\1/p' "$T/jb.txt" | head -1); echo y >> "$FJ/a.py"
 $WT join TJ 3 --repo "$WJ" > "$T/jo.txt" 2>&1; RO=$?; $WT join TJ 3 --repo "$WJ" --ungraded > "$T/jo2.txt" 2>&1; RO2=$?
@@ -291,44 +329,26 @@ $WT join TJ 3 --repo "$WJ" > "$T/jo.txt" 2>&1; RO=$?; $WT join TJ 3 --repo "$WJ"
   && ok "a fork with an open run: join refuses (exit 2), with or without --ungraded, nothing applied, the fork kept, the run named" \
   || { bad "open-run join rc=$RO/$RO2 run=$OB"; cat "$T/jb.txt" "$T/jo.txt" "$T/jo2.txt"; }
 $DP --abort "$OB" --repo "$FJ" > /dev/null 2>&1; git -C "$FJ" checkout -q -- a.py; $WT join TJ 3 --repo "$WJ" --ungraded > /dev/null 2>&1
-# the patch comes from the graded candidate: cache output beside it in the fork (left out of the graded tree) stays out
-gradefork 4 'echo y >> a.py'; mkdir -p "$FJ/__pycache__" && printf 'pyc' > "$FJ/__pycache__/m.cpython-312.pyc"
-$WT join TJ 4 --repo "$WJ" > "$T/jc.txt" 2>&1; RC4=$?
-[ $RC4 -eq 0 ] && [ ! -e "$FJ" ] && [ "$(cat "$WJ/a.py")" != "$A0" ] && [ ! -e "$WJ/__pycache__/m.cpython-312.pyc" ] \
-  && ok "a graded join applies the candidate's change only: cache output left in the fork is not carried" \
-  || { bad "graded join carried cache output rc=$RC4"; cat "$T/jc.txt"; }
-rm -rf "$WJ/__pycache__"; git -C "$WJ" checkout -q -- a.py
-# the destination changed after the fork: the joined result is graded before the fork goes
-printf '# Plan\n## Phase 1 - change a\nExecutor: deepseek-flash\nFiles: a.py\nAcceptance:\n- `grep -q y a.py && [ ! -e broken.flag ]`\n' > "$WJ/PLAN_K.md"
+# the destination changed after the fork: the joined result is graded before the fork goes. One fork serves three joins:
+# the destination breaks the run's acceptance (broken.flag); it changes while join grades the joined result (once
+# $T/race.on exists, the acceptance command writes broken.flag into it); it changed elsewhere only (other.txt)
+printf '# Plan\n## Phase 1 - change a\nExecutor: deepseek-flash\nFiles: a.py\nAcceptance:\n- `grep -q y a.py && [ ! -e broken.flag ] && { [ ! -e %s/race.on ] || touch %s/broken.flag; }`\n' "$T" "$WJ" > "$WJ/PLAN_K.md"
 gradefork 5 'echo y >> a.py' PLAN_K.md; printf 'b\n' > "$WJ/broken.flag"
 $WT join TJ 5 --repo "$WJ" > "$T/jd.txt" 2>&1; RD=$?
 [ $RD -ne 0 ] && [ -d "$FJ" ] && [ "$(cat "$WJ/a.py")" = "$A0" ] && grep -qF "nothing was applied" "$T/jd.txt" && grep -qF "expected green" "$T/jd.txt" \
   && ok "the destination changed after the fork and the joined result fails the run's acceptance: join refuses, nothing applied, the fork kept" \
   || { bad "join onto a breaking destination rc=$RD"; cat "$T/jd.txt"; }
-rm -f "$WJ/broken.flag"; printf 'o\n' > "$WJ/other.txt"
+rm -f "$WJ/broken.flag"; printf 'o\n' > "$WJ/other.txt"; touch "$T/race.on"
+$WT join TJ 5 --repo "$WJ" > "$T/jl.txt" 2>&1; RL=$?
+[ $RL -ne 0 ] && [ -d "$FJ" ] && [ "$(cat "$WJ/a.py")" = "$A0" ] && grep -qF "nothing was applied" "$T/jl.txt" && grep -qF "broken.flag" "$T/jl.txt" \
+  && ok "the destination changes while join grades the joined result: join refuses, nothing applied, the fork kept, the change named" \
+  || { bad "destination changed during the join's grading rc=$RL"; cat "$T/jl.txt"; }
+rm -f "$T/race.on" "$WJ/broken.flag"
 $WT join TJ 5 --repo "$WJ" > "$T/jd2.txt" 2>&1; RD2=$?
 [ $RD2 -eq 0 ] && [ ! -e "$FJ" ] && [ "$(cat "$WJ/a.py")" != "$A0" ] && [ -f "$WJ/other.txt" ] && grep -qF "joined result" "$T/jd2.txt" \
   && ok "the destination changed elsewhere: the joined result passes the run's acceptance, join applies it and says so" \
   || { bad "join onto a changed destination rc=$RD2"; cat "$T/jd2.txt"; }
 rm -f "$WJ/other.txt" "$WJ/PLAN_K.md"; git -C "$WJ" checkout -q -- a.py
-# the destination changes while join grades the joined result: nothing is applied and the fork is kept
-printf '# Plan\n## Phase 1 - change a\nExecutor: deepseek-flash\nFiles: a.py\nAcceptance:\n- `grep -q y a.py && [ ! -e broken.flag ] && { [ ! -e %s/race.on ] || touch %s/broken.flag; }`\n' "$T" "$WJ" > "$WJ/PLAN_L.md"
-gradefork 6 'echo y >> a.py' PLAN_L.md; printf 'o\n' > "$WJ/other.txt"; touch "$T/race.on"
-$WT join TJ 6 --repo "$WJ" > "$T/jl.txt" 2>&1; RL=$?
-[ $RL -ne 0 ] && [ -d "$FJ" ] && [ "$(cat "$WJ/a.py")" = "$A0" ] && grep -qF "nothing was applied" "$T/jl.txt" && grep -qF "broken.flag" "$T/jl.txt" \
-  && ok "the destination changes while join grades the joined result: join refuses, nothing applied, the fork kept, the change named" \
-  || { bad "destination changed during the join's grading rc=$RL"; cat "$T/jl.txt"; }
-rm -f "$T/race.on" "$WJ/broken.flag"; $WT join TJ 6 --repo "$WJ" > /dev/null 2>&1
-rm -f "$WJ/other.txt" "$WJ/PLAN_L.md"; git -C "$WJ" checkout -q -- a.py
-# an open run in the destination: join refuses, with or without --ungraded
-gradefork 7 'echo y >> a.py'; approve PLAN_J.md "$WJ" || exit 1
-$DP --begin 1 --label implementer --plan PLAN_J.md --repo "$WJ" > "$T/jb2.txt" 2>&1
-OD=$(sed -n 's/^BEGIN \([^ ]*\)$/\1/p' "$T/jb2.txt" | head -1)
-$WT join TJ 7 --repo "$WJ" > "$T/jq.txt" 2>&1; RQ=$?; $WT join TJ 7 --repo "$WJ" --ungraded > "$T/jq2.txt" 2>&1; RQ2=$?
-[ -n "$OD" ] && [ "$RQ $RQ2" = "2 2" ] && [ -d "$FJ" ] && [ "$(cat "$WJ/a.py")" = "$A0" ] && grep -qF "$OD" "$T/jq.txt" && grep -qF "$OD" "$T/jq2.txt" \
-  && ok "an open run in the destination: join refuses (exit 2), with or without --ungraded, nothing applied, the fork kept, the run named" \
-  || { bad "join into a destination with an open run rc=$RQ/$RQ2 run=$OD"; cat "$T/jb2.txt" "$T/jq.txt" "$T/jq2.txt"; }
-$DP --abort "$OD" --repo "$WJ" > /dev/null 2>&1; $WT join TJ 7 --repo "$WJ" > /dev/null 2>&1; git -C "$WJ" checkout -q -- a.py
 # a grading file the tree does not hold (a link to a file outside it) changes after the PASS: the trees still match, and
 # join refuses to reuse the grade
 mkdir -p "$T/shared" "$WJ/tests"; printf 'grep -q y a.py\n' > "$T/shared/check.sh"; ln -s "$T/shared/check.sh" "$WJ/tests/check.sh"
@@ -338,19 +358,21 @@ $WT join TJ 8 --repo "$WJ" > "$T/jp.txt" 2>&1; RP=$?
 [ $RP -ne 0 ] && [ -d "$FJ" ] && [ "$(cat "$WJ/a.py")" = "$A0" ] && grep -qF "tests/check.sh" "$T/jp.txt" && grep -qF "nothing was applied" "$T/jp.txt" \
   && ok "a pinned grading file changes after the PASS while the trees still match: join refuses to reuse the grade, nothing applied, the fork kept" \
   || { bad "join reused a grade whose pinned grading file changed rc=$RP"; cat "$T/jp.txt"; }
-printf 'grep -q y a.py\n' > "$T/shared/check.sh"; $WT join TJ 8 --repo "$WJ" > /dev/null 2>&1
-rm -f "$WJ/tests/check.sh" "$WJ/PLAN_P.md"; rmdir "$WJ/tests" 2>/dev/null; git -C "$WJ" checkout -q -- a.py
-# the destination changes right after the apply (a git that writes into it once the change is applied): join keeps the
-# fork and says the change is applied but not graded
+# the grading file put back, the same fork's join reaches the apply, and the destination changes right after it (a git
+# that writes into it once the change is applied): join keeps the fork and says the change is applied but not graded
+printf 'grep -q y a.py\n' > "$T/shared/check.sh"
 mkdir -p "$T/gitwrap"; printf '#!/bin/sh\n"%s" "$@"; rc=$?\n[ "$3 $4" = "apply --binary" ] && touch "$2/late.txt"\nexit $rc\n' "$(command -v git)" > "$T/gitwrap/git"; chmod +x "$T/gitwrap/git"
-gradefork 9 'echo y >> a.py'
-PATH="$T/gitwrap:$PATH" $WT join TJ 9 --repo "$WJ" > "$T/jz.txt" 2>&1; RZ=$?
+PATH="$T/gitwrap:$PATH" $WT join TJ 8 --repo "$WJ" > "$T/jz.txt" 2>&1; RZ=$?
 [ $RZ -ne 0 ] && [ -d "$FJ" ] && [ "$(cat "$WJ/a.py")" != "$A0" ] && grep -qF "late.txt" "$T/jz.txt" && grep -qF "applied but not graded" "$T/jz.txt" \
   && grep -qxF "applied: a.py" "$T/jz.txt" \
   && ok "the destination changes right after the apply: join keeps the fork and says the change is applied but not graded" \
   || { bad "a change right after the apply rc=$RZ"; cat "$T/jz.txt"; }
-rm -f "$WJ/late.txt"; git -C "$WJ" checkout -q -- a.py; $WT join TJ 9 --repo "$WJ" > /dev/null 2>&1; git -C "$WJ" checkout -q -- a.py
+rm -f "$WJ/late.txt"; git -C "$WJ" checkout -q -- a.py; $WT join TJ 8 --repo "$WJ" > /dev/null 2>&1
+rm -f "$WJ/tests/check.sh" "$WJ/PLAN_P.md"; rmdir "$WJ/tests" 2>/dev/null; git -C "$WJ" checkout -q -- a.py
+$WT done TJ --repo "$M" --force > /dev/null 2>&1
+fi
 
+if sel F; then
 echo "== join: committed work, the checkout it runs in, staged and ignored work of the fork"
 git -C "$M" worktree remove --force "$F9" > /dev/null 2>&1
 printf 'x = 5\n' > "$W8/a.py"; $WT fork T8 5 --repo "$W8" > /dev/null 2>&1; F5="$M/.claude/worktrees/T8-p5"; [ -d "$F5" ] || { echo "setup failed: fork 5"; exit 1; }
@@ -411,6 +433,10 @@ $WT join T8 11 --repo "$W8" --ungraded > "$T/j11.txt" 2>&1; RJ11=$?
 git -C "$M" worktree unlock "$F11"; $WT join T8 11 --repo "$W8" --ungraded > "$T/j11b.txt" 2>&1; RJ11B=$?
 [ $RJ11B -eq 0 ] && [ ! -e "$F11" ] && [ "$(cat "$W8/a.py")" = "x = 11" ] && [ -f "$W8/only11.py" ] \
   && ok "after git worktree unlock, the retried join applies the work and removes the fork" || { bad "join after unlock rc=$RJ11B"; cat "$T/j11b.txt"; }
+$WT done T8 --repo "$M" --force > /dev/null 2>&1
+fi
+
+if sel O; then
 echo "== done and join do not over-refuse: tracked .claude files, cache folders, unchanged copies, copies of an older wt.py"
 # mkr DIR [TRACKED_CLAUDE]: a repo with mod.py, an ignored __pycache__/ and, with the argument, a tracked .claude/settings.json
 mkr(){ rm -rf "$1"; mkdir -p "$1"; ( cd "$1" && git init -q -b main && git config user.email t@t && git config user.name t
@@ -476,18 +502,18 @@ $WT done T9R --repo "$T/r9" > "$T/d9r.txt" 2>&1; RD9R=$?
 [ $RD9R -ne 0 ] && [ "$(readlink "$W9R/data")" = "$T/data9b" ] && grep -q "data: " "$T/d9r.txt" \
   && ok "done: a link wt.py made that now points elsewhere is refused, the link kept and named" || { bad "done lost a re-pointed wt.py link rc=$RD9R"; cat "$T/d9r.txt"; }
 $WT done T9R --repo "$T/r9" --force > /dev/null 2>&1
+# one worktree holds a user symlink to a directory and one to a file under its ignored .claude/: done's check of ignored
+# files names each
 mkr "$T/r10"; mkdir "$T/extdir"; printf 'keep\n' > "$T/extdir/f"
 $WT new T10D --repo "$T/r10" --no-fetch > /dev/null 2>&1; W10D="$T/r10/.claude/worktrees/T10D"
-$WT new T10F --repo "$T/r10" --no-fetch > /dev/null 2>&1; W10F="$T/r10/.claude/worktrees/T10F"
-mkdir -p "$W10D/.claude" "$W10F/.claude"; ln -s "$T/extdir" "$W10D/.claude/extdir"; ln -s "$T/extdir/f" "$W10F/.claude/extfile"
-{ [ -L "$W10D/.claude/extdir" ] && [ -L "$W10F/.claude/extfile" ] && [ -z "$(git -C "$W10D" status --porcelain)" ]; } || { echo "setup failed: worktrees with a symlink under .claude"; exit 1; }
+mkdir -p "$W10D/.claude"; ln -s "$T/extdir" "$W10D/.claude/extdir"; ln -s "$T/extdir/f" "$W10D/.claude/extfile"
+{ [ -L "$W10D/.claude/extdir" ] && [ -L "$W10D/.claude/extfile" ] && [ -z "$(git -C "$W10D" status --porcelain)" ]; } || { echo "setup failed: a worktree with symlinks under .claude"; exit 1; }
 $WT done T10D --repo "$T/r10" > "$T/d10d.txt" 2>&1; RD10D=$?
 [ $RD10D -ne 0 ] && [ -L "$W10D/.claude/extdir" ] && grep -q ".claude/extdir" "$T/d10d.txt" && [ -f "$T/extdir/f" ] \
   && ok "done with a user symlink to a directory under an ignored .claude/ is refused without --force, the link kept and named" || { bad "done with a symlink to a directory under .claude rc=$RD10D"; cat "$T/d10d.txt"; }
-$WT done T10F --repo "$T/r10" > "$T/d10f.txt" 2>&1; RD10F=$?
-[ $RD10F -ne 0 ] && [ -L "$W10F/.claude/extfile" ] && grep -q ".claude/extfile" "$T/d10f.txt" \
-  && ok "done with a user symlink to a file under an ignored .claude/ is refused without --force, the link kept and named" || { bad "done with a symlink to a file under .claude rc=$RD10F"; cat "$T/d10f.txt"; }
-$WT done T10D --repo "$T/r10" --force > /dev/null 2>&1; $WT done T10F --repo "$T/r10" --force > /dev/null 2>&1
+[ $RD10D -ne 0 ] && [ -L "$W10D/.claude/extfile" ] && grep -q ".claude/extfile" "$T/d10d.txt" \
+  && ok "done with a user symlink to a file under an ignored .claude/ is refused without --force, the link kept and named" || { bad "done with a symlink to a file under .claude rc=$RD10D"; cat "$T/d10d.txt"; }
+$WT done T10D --repo "$T/r10" --force > /dev/null 2>&1
 $WT done T9L --repo "$T/r9" --force > /dev/null 2>&1
 echo "== join checks the branch; done and join compare permission bits; file names stay literal (3.0.5)"
 mkr "$T/r11"; $WT new T11B --repo "$T/r11" --no-fetch > /dev/null 2>&1; W11B="$T/r11/.claude/worktrees/T11B"
@@ -525,6 +551,9 @@ $WT done T14 --repo "$T/r14" > "$T/d14.txt" 2>&1; RD14=$?
 [ $RD14 -eq 0 ] && [ $CMP14 -eq 0 ] && [ ! -e "$W14" ] \
   && ok "an untracked PLAN_q[1].md is archived by its exact name although a tracked PLAN_q1.md exists" || { bad "plan q[1] rc=$RD14"; cat "$T/d14.txt"; }
 [ -d "$W14" ] && $WT done T14 --repo "$T/r14" --force > /dev/null 2>&1
+fi
+
+if sel C; then
 echo "== a closed plan is closed for its ticket checkout and its forks, not for a sibling ticket"
 $WT new TCA --repo "$M" --no-fetch --base main > /dev/null 2>&1; WCA="$M/.claude/worktrees/TCA"
 $WT new TCB --repo "$M" --no-fetch --base main > /dev/null 2>&1; WCB="$M/.claude/worktrees/TCB"
@@ -572,6 +601,7 @@ cmp -s "$(gd "$FFK2")/concord-id" "$(gd "$WFK")/concord-id" && [ ! -e "$(gd "$FF
 git -C "$M" worktree remove --force "$FFK2" > /dev/null 2>&1
 git -C "$M" worktree remove --force "$FFK" > /dev/null 2>&1; $WT done TFK --repo "$M" --force > /dev/null 2>&1
 $WT done TCA --repo "$M" --force > /dev/null 2>&1; $WT done TCB --repo "$M" --force > /dev/null 2>&1
-$WT done T8 --repo "$M" --force > /dev/null 2>&1; $WT done TJ --repo "$M" --force > /dev/null 2>&1
+fi
+# every section removes the worktrees it made in the main repository
 [ "$(git -C "$M" worktree list --porcelain | grep -c 'worktrees/T')" = 0 ] && ok "worktree list clean" || bad "worktrees left"
 echo; echo "passed $pass, failed $fail"; rm -rf "$T"; [ $fail -eq 0 ]

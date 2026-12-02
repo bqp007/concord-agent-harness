@@ -93,9 +93,7 @@ pushn 23 "sed -i.bak '1,15s/= 0/= 2/' r.py && rm r.py.bak; printf 'u1 = 1\nu2 = 
 delta 23
 [ $RC -eq 0 ] && [ "$(mj "$RD/meta.json" 'm["delta_files"]')" = "['n.py', 'r.py', 't.py']" ] \
   && ok "--delta accepts 15 of 60 lines, a fully changed 3-line file and a new file" || { bad "small edits rc=$RC"; tail -3 "$T/out.txt"; }
-newpr 37 "printf 'int a;\n' > m.c"; review 37
-pushn 37 "printf 'int a;  /* why */\n' > m.c; printf 'int b;\n' > n.c"; delta 37
-[ $RC -eq 0 ] && ! has "Traceback" && ok "--delta: a fix that adds a new C file and comments an old one: no crash" || { bad "new file rc=$RC"; tail -3 "$T/out.txt"; }
+# a fix that adds a new C file: PR 32's fix in the last section adds n.c beside its change to m.c
 
 echo "== function context falls back to 10 lines; an oversized fix still refuses"
 newpr 30 "python3 $T/gen.py big.py 2000 v; printf 's = 1\n' > s.py"; review 30
@@ -120,7 +118,9 @@ pushn 31 "sed -i.bak '116s/= x + 14$/= x + 140/' p.py && rm p.py.bak"; delta 31;
   && ! grep -q 'function context of p.py' "$P" \
   && ok "--delta: a 12,723-char file with a small touched function keeps -W, no marker" || { bad "big file -W rc=$RC: $(grep -n 'function context\|^@@' "$P" | head)"; tail -3 "$T/out.txt"; }
 newpr 32 "printf 'int f(int x)\n{\n  int y = 0;\nretry:\n  y++;\n  if (y < x) goto retry;\n  return y;\n}\n' > m.c"; review 32
-pushn 32 "sed -i.bak 's/  return y;/  return y + 1;/' m.c && rm m.c.bak"; delta 32; P="$RD/prompt.txt"
+pushn 32 "sed -i.bak 's/  return y;/  return y + 1;/' m.c && rm m.c.bak; printf 'int b;\n' > n.c"; delta 32; P="$RD/prompt.txt"
+[ $RC -eq 0 ] && ! has "Traceback" && [ "$(mj "$RD/meta.json" 'm["delta_files"]')" = "['m.c', 'n.c']" ] \
+  && ok "--delta: a fix that adds a new C file beside a change to an old one: no crash, both in the delta" || { bad "new file rc=$RC: $(mj "$RD/meta.json" 'm.get("delta_files")')"; tail -3 "$T/out.txt"; }
 [ $RC -eq 0 ] && grep -q '^+  return y + 1;$' "$P" && grep -q '^ int f(int x)$' "$P" \
   && ok "--delta: a C function with a label keeps its signature as context (diff=cpp)" || { bad "cpp driver rc=$RC: $(grep -n '^[-+ @]' "$P" | head -12)"; tail -3 "$T/out.txt"; }
 

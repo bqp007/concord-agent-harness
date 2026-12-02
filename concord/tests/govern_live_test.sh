@@ -27,9 +27,9 @@ done
 SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
 T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/govern-live-test.XXXXXX")" && pwd -P)"; export T
 cleanup(){
-  for f in "$T"/k.*.pid; do [ -f "$f" ] && kill -9 "$(cat "$f")" 2> /dev/null; done
-  for f in "$T"/k.*.pgid; do [ -f "$f" ] && kill -9 -- "-$(cat "$f")" 2> /dev/null; done
-  for f in "$T"/w.*.pid; do [ -f "$f" ] && kill -9 "$(cat "$f")" 2> /dev/null; done
+  for f in "$T"/k.*.pid; do [ -f "$f" ] && kill -9 "$(< "$f")" 2> /dev/null; done
+  for f in "$T"/k.*.pgid; do [ -f "$f" ] && kill -9 -- "-$(< "$f")" 2> /dev/null; done
+  for f in "$T"/w.*.pid; do [ -f "$f" ] && kill -9 "$(< "$f")" 2> /dev/null; done
   for p in $(jobs -p); do kill -9 "$p" 2> /dev/null; done
   chmod -R u+rwx "$T" 2> /dev/null; rm -rf "$T"; }
 trap cleanup EXIT
@@ -50,7 +50,7 @@ has(){ case "$1" in *"$2"*) return 0;; esac; return 1; }
 
 # ---------- helpers: HTTP requests and page queries (t.py), fixture records (fx.py), stand-in processes (procs.py) ----------
 cat > "$T/t.py" <<'PY'
-import http.client, json, os, re, shlex, sys, time
+import hashlib, http.client, json, os, re, shlex, sys, time
 from html.parser import HTMLParser
 T = os.environ["T"]
 VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
@@ -234,167 +234,256 @@ def getstate(port, cookie):     # /state's JSON ({} when it cannot be read)
 def stamp(m, field):
     v = m.get(field)
     return v if isinstance(v, (int, float)) else None
-cmd = sys.argv[1]
-if cmd == "req":       # PORT METHOD PATH [host=H cookie=C origin=O hdr=N:V]...: prints the status; saves $T/r.status,
-    status, headers, data = request(int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5:])   # r.body, r.hdr.<name>
-    open(T + "/r.status", "w").write(str(status))         # (each header, lower case; several values joined by " | ")
-    open(T + "/r.body", "wb").write(data)                 # and r.hok: "ok", or what sec_headers finds missing
-    for f in os.listdir(T):
-        if f.startswith("r.hdr."):
-            os.remove(os.path.join(T, f))
-    names = {}
-    for k, v in headers:
-        names.setdefault(k, []).append(v)
-    for k, vs in names.items():
-        if re.fullmatch(r"[a-z0-9-]+", k):
-            open(T + "/r.hdr." + k, "w").write(" | ".join(vs))
-    open(T + "/r.hok", "w").write(sec_headers(headers) or "ok")
-    print(status)
-elif cmd == "m":       # PORT COOKIE [after=observed|after=probed] GROUP...: many reads in one process; prints VAR='value'
-    # lines for eval. A GROUP is `VAR= PATH QUERY ARGS...` (each page fetched once, kept as $T/g.html; failures read
-    # "HTTP <code>" as with gq), `VAR= /state EXPR` (m is /state's JSON, kept as $T/state.json), or `VAR= js|jl FILE
-    # EXPR` (as the js and jl commands). after=F first waits (30 s at most) until /state's F is later than this call's
-    # start, so that the reads reflect the records (observed) or the processes (probed) as they were then; when it
-    # never is, every VAR says so.
-    port, cookie, args, out, pages = int(sys.argv[2]), sys.argv[3], sys.argv[4:], [], {}
-    late = ""
-    if args and args[0].startswith("after="):
-        field, t0, end = args[0][len("after="):], time.time(), time.time() + 30
-        while (stamp(getstate(port, cookie), field) or 0) <= t0:
+def alive(pid):               # process PID exists (a permission error counts as existing)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        pass
+    return True
+def main():
+    cmd = sys.argv[1]
+    if cmd == "req":       # PORT METHOD PATH [host=H cookie=C origin=O hdr=N:V]...: prints the status; saves $T/r.status,
+        status, headers, data = request(int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5:])   # r.body, r.hdr.<name>
+        open(T + "/r.status", "w").write(str(status))         # (each header, lower case; several values joined by " | ")
+        open(T + "/r.body", "wb").write(data)                 # and r.hok: "ok", or what sec_headers finds missing
+        for f in os.listdir(T):
+            if f.startswith("r.hdr."):
+                os.remove(os.path.join(T, f))
+        names = {}
+        for k, v in headers:
+            names.setdefault(k, []).append(v)
+        for k, vs in names.items():
+            if re.fullmatch(r"[a-z0-9-]+", k):
+                open(T + "/r.hdr." + k, "w").write(" | ".join(vs))
+        open(T + "/r.hok", "w").write(sec_headers(headers) or "ok")
+        print(status)
+    elif cmd == "m":       # PORT COOKIE [after=observed|after=probed] GROUP...: many reads in one process; prints VAR='value'
+        # lines for eval. A GROUP is `VAR= PATH QUERY ARGS...` (each page fetched once, kept as $T/g.html; failures read
+        # "HTTP <code>" as with gq), `VAR= /state EXPR` (m is /state's JSON, kept as $T/state.json), or `VAR= js|jl FILE
+        # EXPR` (as the js and jl commands). after=F first waits (30 s at most) until /state's F is later than this call's
+        # start, so that the reads reflect the records (observed) or the processes (probed) as they were then; when it
+        # never is, every VAR says so.
+        port, cookie, args, out, pages = int(sys.argv[2]), sys.argv[3], sys.argv[4:], [], {}
+        late = ""
+        if args and args[0].startswith("after="):
+            field, t0, end = args[0][len("after="):], time.time(), time.time() + 30
+            while (stamp(getstate(port, cookie), field) or 0) <= t0:
+                if time.time() > end:
+                    late = "no /state %s after the read began (30 s)" % field
+                    break
+                time.sleep(0.05)
+            args = args[1:]
+        groups = []
+        for x in args:
+            if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=", x):
+                groups.append([x[:-1]])
+            elif groups:
+                groups[-1].append(x)
+            else:
+                sys.exit("m: %r comes before the first VAR=" % x)
+        for g in groups:
+            var, rest = g[0], g[1:]
+            try:
+                if late:
+                    val = late
+                elif rest[0] in ("js", "jl"):
+                    try:
+                        m = jlines(rest[1]) if rest[0] == "jl" else json.load(open(rest[1]))
+                    except (OSError, ValueError) as exc:
+                        m = None
+                        val = "unreadable: %s" % exc.__class__.__name__
+                    if m is not None:
+                        val = str(eval(rest[2], {"m": m}))
+                else:
+                    path = rest[0]
+                    if path not in pages:
+                        err, data = fetch(port, cookie, path)
+                        if err is not None:
+                            pages[path] = err
+                        elif path == "/state":
+                            open(T + "/state.json", "wb").write(data)
+                            try:
+                                pages[path] = json.loads(data)
+                            except ValueError as exc:
+                                pages[path] = "unreadable: %s" % exc.__class__.__name__
+                        else:
+                            open(T + "/g.html", "wb").write(data)
+                            pages[path] = parse(T + "/g.html")
+                    page = pages[path]
+                    val = page if isinstance(page, str) else str(eval(rest[1], {"m": page}) if path == "/state"
+                                                                 else Q[rest[1]](page, *rest[2:]))
+            except Exception as exc:                          # one bad read fails its own check, not the others
+                val = "error: %s %s" % (exc.__class__.__name__, exc)
+            out.append("%s=%s" % (var, shlex.quote(val)))
+        print("\n".join(out))
+    elif cmd == "gone":    # PORT COOKIE ITEM SECONDS PID PGID: kills process PID and group PGID (SIGKILL), waits until both are
+        # reaped, then reads /state until ITEM is open: "ok"; "missed: ..." when a probe round that began after they were
+        # gone left it out; "timeout: ..." when they were not reaped in 5 s or no round came in SECONDS. The kill and the
+        # wait run here, so that "gone" is known to the millisecond and no round slips in between unseen.
+        port, cookie, item, limit, pid, pgid = (int(sys.argv[2]), sys.argv[3], sys.argv[4], float(sys.argv[5]),
+                                                int(sys.argv[6]), int(sys.argv[7]))
+        for f, x in ((os.kill, pid), (os.killpg, pgid)):
+            try:
+                f(x, 9)
+            except OSError:
+                pass
+        end = time.time() + 5
+        def lives(f, x):
+            try:
+                f(x, 0)
+            except ProcessLookupError:
+                return False
+            except OSError:
+                pass
+            return True
+        while lives(os.kill, pid) or lives(os.killpg, pgid):
             if time.time() > end:
-                late = "no /state %s after the read began (30 s)" % field
+                print("timeout: pid %d or group %d not reaped in 5 s" % (pid, pgid))
+                sys.exit(0)
+            time.sleep(0.001)
+        t0 = time.time()
+        while True:
+            m = getstate(port, cookie)
+            p = stamp(m, "probed")
+            if item in [i.get("id") for i in m.get("items", [])]:
+                print("ok")
+                break
+            if p is not None and p > t0:
+                print("missed: the probe round at %.3f, %.3f s after the processes were gone, left %s out" % (p, p - t0, item))
+                break
+            if time.time() > t0 + limit:
+                print("timeout: no probe round in %g s (last probed %s)" % (limit, p))
                 break
             time.sleep(0.05)
-        args = args[1:]
-    groups = []
-    for x in args:
-        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=", x):
-            groups.append([x[:-1]])
-        elif groups:
-            groups[-1].append(x)
-        else:
-            sys.exit("m: %r comes before the first VAR=" % x)
-    for g in groups:
-        var, rest = g[0], g[1:]
+    elif cmd == "probes":  # PORT COOKIE N SECONDS: waits (SECONDS at most) until /state has shown N probe rounds after the first
+        port, cookie, n, limit = int(sys.argv[2]), sys.argv[3], int(sys.argv[4]), float(sys.argv[5])   # it shows; prints
+        end, first, later = time.time() + limit, None, set()                                       # how many it saw
+        while len(later) < n and time.time() < end:
+            p = stamp(getstate(port, cookie), "probed")
+            if first is None:
+                first = p
+            elif p is not None and p != first:
+                later.add(p)
+            time.sleep(0.05)
+        print(len(later))
+    elif cmd == "q":       # QUERY FILE ARGS...
+        print(Q[sys.argv[2]](parse(sys.argv[3]), *sys.argv[4:]))
+    elif cmd == "get":     # PORT COOKIE PATH QUERY ARGS...: GET a page (kept as $T/g.html), then the query, or "HTTP <code>"
         try:
-            if late:
-                val = late
-            elif rest[0] in ("js", "jl"):
-                try:
-                    m = jlines(rest[1]) if rest[0] == "jl" else json.load(open(rest[1]))
-                except (OSError, ValueError) as exc:
-                    m = None
-                    val = "unreadable: %s" % exc.__class__.__name__
-                if m is not None:
-                    val = str(eval(rest[2], {"m": m}))
-            else:
-                path = rest[0]
-                if path not in pages:
-                    err, data = fetch(port, cookie, path)
-                    if err is not None:
-                        pages[path] = err
-                    elif path == "/state":
-                        open(T + "/state.json", "wb").write(data)
-                        try:
-                            pages[path] = json.loads(data)
-                        except ValueError as exc:
-                            pages[path] = "unreadable: %s" % exc.__class__.__name__
-                    else:
-                        open(T + "/g.html", "wb").write(data)
-                        pages[path] = parse(T + "/g.html")
-                page = pages[path]
-                val = page if isinstance(page, str) else str(eval(rest[1], {"m": page}) if path == "/state"
-                                                             else Q[rest[1]](page, *rest[2:]))
-        except Exception as exc:                          # one bad read fails its own check, not the others
-            val = "error: %s %s" % (exc.__class__.__name__, exc)
-        out.append("%s=%s" % (var, shlex.quote(val)))
-    print("\n".join(out))
-elif cmd == "gone":    # PORT COOKIE ITEM SECONDS PID PGID: kills process PID and group PGID (SIGKILL), waits until both are
-    # reaped, then reads /state until ITEM is open: "ok"; "missed: ..." when a probe round that began after they were
-    # gone left it out; "timeout: ..." when they were not reaped in 5 s or no round came in SECONDS. The kill and the
-    # wait run here, so that "gone" is known to the millisecond and no round slips in between unseen.
-    port, cookie, item, limit, pid, pgid = (int(sys.argv[2]), sys.argv[3], sys.argv[4], float(sys.argv[5]),
-                                            int(sys.argv[6]), int(sys.argv[7]))
-    for f, x in ((os.kill, pid), (os.killpg, pgid)):
-        try:
-            f(x, 9)
-        except OSError:
-            pass
-    end = time.time() + 5
-    def lives(f, x):
-        try:
-            f(x, 0)
-        except ProcessLookupError:
-            return False
-        except OSError:
-            pass
-        return True
-    while lives(os.kill, pid) or lives(os.killpg, pgid):
-        if time.time() > end:
-            print("timeout: pid %d or group %d not reaped in 5 s" % (pid, pgid))
+            status, headers, data = request(int(sys.argv[2]), "GET", sys.argv[4], ["cookie=" + sys.argv[3]])
+        except OSError as exc:
+            print("HTTP error %s" % exc.__class__.__name__)
             sys.exit(0)
-        time.sleep(0.001)
-    t0 = time.time()
-    while True:
-        m = getstate(port, cookie)
-        p = stamp(m, "probed")
-        if item in [i.get("id") for i in m.get("items", [])]:
-            print("ok")
-            break
-        if p is not None and p > t0:
-            print("missed: the probe round at %.3f, %.3f s after the processes were gone, left %s out" % (p, p - t0, item))
-            break
-        if time.time() > t0 + limit:
-            print("timeout: no probe round in %g s (last probed %s)" % (limit, p))
-            break
-        time.sleep(0.05)
-elif cmd == "probes":  # PORT COOKIE N SECONDS: waits (SECONDS at most) until /state has shown N probe rounds after the first
-    port, cookie, n, limit = int(sys.argv[2]), sys.argv[3], int(sys.argv[4]), float(sys.argv[5])   # it shows; prints
-    end, first, later = time.time() + limit, None, set()                                       # how many it saw
-    while len(later) < n and time.time() < end:
-        p = stamp(getstate(port, cookie), "probed")
-        if first is None:
-            first = p
-        elif p is not None and p != first:
-            later.add(p)
-        time.sleep(0.05)
-    print(len(later))
-elif cmd == "q":       # QUERY FILE ARGS...
-    print(Q[sys.argv[2]](parse(sys.argv[3]), *sys.argv[4:]))
-elif cmd == "get":     # PORT COOKIE PATH QUERY ARGS...: GET a page (kept as $T/g.html), then the query, or "HTTP <code>"
-    try:
-        status, headers, data = request(int(sys.argv[2]), "GET", sys.argv[4], ["cookie=" + sys.argv[3]])
-    except OSError as exc:
-        print("HTTP error %s" % exc.__class__.__name__)
-        sys.exit(0)
-    if status != 200:
-        print("HTTP %d" % status)
-        sys.exit(0)
-    open(T + "/g.html", "wb").write(data)
-    print(Q[sys.argv[5]](parse(T + "/g.html"), *sys.argv[6:]))
-elif cmd == "state":   # PORT COOKIE: GET /state into $T/state.json; prints the status
-    try:
-        status, headers, data = request(int(sys.argv[2]), "GET", "/state", ["cookie=" + sys.argv[3]])
-    except OSError:
-        print(0)
-        sys.exit(0)
-    open(T + "/state.json", "wb").write(data)
-    print(status)
-elif cmd == "js":      # FILE EXPR: EXPR with m bound to the JSON in FILE
-    try:
-        m = json.load(open(sys.argv[2]))
-    except (OSError, ValueError) as exc:
-        print("unreadable: %s" % exc.__class__.__name__)
-        sys.exit(0)
-    print(eval(sys.argv[3], {"m": m}))
-elif cmd == "jl":      # FILE EXPR: EXPR with m bound to the readable JSON lines of FILE
-    print(eval(sys.argv[3], {"m": jlines(sys.argv[2])}))
-elif cmd == "stretch":  # BEFORE AFTER IDS...: each item keeps its first_observed and has a later since in AFTER
-    b = {i["id"]: i for i in json.load(open(sys.argv[2]))["items"]}
-    a = {i["id"]: i for i in json.load(open(sys.argv[3]))["items"]}
-    bad = [i for i in sys.argv[4:] if i not in a or i not in b or a[i]["first_observed"] != b[i]["first_observed"]
-           or not a[i]["since"] > b[i]["since"]]
-    print("ok" if not bad else "not restarted: %s" % " ".join(bad))
+        if status != 200:
+            print("HTTP %d" % status)
+            sys.exit(0)
+        open(T + "/g.html", "wb").write(data)
+        print(Q[sys.argv[5]](parse(T + "/g.html"), *sys.argv[6:]))
+    elif cmd == "state":   # PORT COOKIE: GET /state into $T/state.json; prints the status
+        try:
+            status, headers, data = request(int(sys.argv[2]), "GET", "/state", ["cookie=" + sys.argv[3]])
+        except OSError:
+            print(0)
+            sys.exit(0)
+        open(T + "/state.json", "wb").write(data)
+        print(status)
+    elif cmd == "js":      # FILE EXPR: EXPR with m bound to the JSON in FILE
+        try:
+            m = json.load(open(sys.argv[2]))
+        except (OSError, ValueError) as exc:
+            print("unreadable: %s" % exc.__class__.__name__)
+            sys.exit(0)
+        print(eval(sys.argv[3], {"m": m}))
+    elif cmd == "jl":      # FILE EXPR: EXPR with m bound to the readable JSON lines of FILE
+        print(eval(sys.argv[3], {"m": jlines(sys.argv[2])}))
+    elif cmd == "stretch":  # BEFORE AFTER IDS...: each item keeps its first_observed and has a later since in AFTER
+        b = {i["id"]: i for i in json.load(open(sys.argv[2]))["items"]}
+        a = {i["id"]: i for i in json.load(open(sys.argv[3]))["items"]}
+        bad = [i for i in sys.argv[4:] if i not in a or i not in b or a[i]["first_observed"] != b[i]["first_observed"]
+               or not a[i]["since"] > b[i]["since"]]
+        print("ok" if not bad else "not restarted: %s" % " ".join(bad))
+    elif cmd == "treesum":  # OUT TOP...: OUT lists every file (size, mtime, mode, hash) and folder under each TOP
+        with open(sys.argv[2], "w") as out:
+            for top in sys.argv[3:]:
+                for d, dirs, files in os.walk(top):
+                    dirs.sort()
+                    for f in sorted(files):
+                        p = os.path.join(d, f)
+                        st = os.lstat(p)
+                        h = ""
+                        if os.path.isfile(p) and not os.path.islink(p):
+                            with open(p, "rb") as fh:
+                                h = hashlib.sha256(fh.read()).hexdigest()
+                        print(p, st.st_size, st.st_mtime_ns, oct(st.st_mode), h, file=out)
+                    for x in dirs:
+                        st = os.lstat(os.path.join(d, x))
+                        print(os.path.join(d, x) + "/", st.st_mtime_ns, oct(st.st_mode), file=out)
+    elif cmd == "waitfor":  # FILE e|s SECONDS [PID]: waits (0.05 s steps, SECONDS at most) until FILE exists (e) or holds
+        # something (s), or until process PID is gone; exit 0 when FILE then passes the test
+        path, test, end = sys.argv[2], sys.argv[3], time.time() + float(sys.argv[4])
+        pid = int(sys.argv[5]) if len(sys.argv) > 5 else None
+        there = lambda: os.path.exists(path) and (test == "e" or os.path.getsize(path) > 0)
+        while not there() and (pid is None or alive(pid)) and time.time() < end:
+            time.sleep(0.05)
+        sys.exit(0 if there() else 1)
+    elif cmd == "served":   # OUT PID SECONDS: waits (0.05 s steps, SECONDS at most) while process PID lives until OUT holds
+        # the pairing URL; prints "PORT CODE" as OUT gives them (each "" when absent)
+        path, pid, end = sys.argv[2], int(sys.argv[3]), time.time() + float(sys.argv[4])
+        def content():
+            try:
+                return open(path, errors="replace").read()
+            except OSError:
+                return ""
+        while "pairing URL" not in content() and alive(pid) and time.time() < end:
+            time.sleep(0.05)
+        lines = content().splitlines()
+        found = lambda pat: next((m.group(1) for m in (re.match(pat, x) for x in lines) if m), "")
+        print(found(r".* at http://127\.0\.0\.1:([0-9][0-9]*)/$") + " " + found(r".*pairing URL.*/pair/([^ ]*)$"))
+    elif cmd == "wst":      # PORT COOKIE PATH RUN STATE SECONDS: GETs PATH (kept as $T/g.html) until RUN shows STATE, for
+        # at least SECONDS*10 reads 0.1 s apart and 2.5*SECONDS; prints the last state seen ("HTTP <code>" for a failed GET)
+        port, cookie, path, run, want, sec = (int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6],
+                                              float(sys.argv[7]))
+        n, end, k = int(sec * 10), time.time() + 2.5 * sec, 0
+        while True:
+            err, data = fetch(port, cookie, path)
+            if err is None:
+                open(T + "/g.html", "wb").write(data)
+                last = state(parse(T + "/g.html"), run)
+            else:
+                last = err
+            k += 1
+            if last == want or (k >= n and time.time() >= end):
+                break
+            time.sleep(0.1)
+        print(last)
+def serve():                   # one request per line (its words end in \x1f); each answer ends with \x1e<exit code>
+    import io, traceback
+    out = sys.stdout
+    for line in sys.stdin:
+        sys.argv[1:] = line.rstrip("\n").split("\x1f")[:-1]
+        sys.stdout = buf = io.StringIO()
+        rc = 0
+        try:
+            main()
+        except SystemExit as e:
+            rc = e.code if isinstance(e.code, int) else 0 if e.code is None else 1
+            if isinstance(e.code, str):
+                print(e.code, file=sys.stderr)
+        except Exception:
+            traceback.print_exc()
+            rc = 1
+        finally:
+            sys.stdout = out
+        text = buf.getvalue()
+        out.write(text if not text or text.endswith("\n") else text + "\n")
+        out.write("\x1e%d\n" % rc)
+        out.flush()
+if sys.argv[1] == "serve":
+    serve()
+else:
+    main()
 PY
 cat > "$T/fx.py" <<'PY'
 import hashlib, importlib.util, json, os, platform, sys, tempfile
@@ -419,50 +508,79 @@ def holders(lock):
         return json.load(open(lock))["holders"]
     except (OSError, ValueError, KeyError):
         return []
-cmd, a = sys.argv[1], sys.argv[2:]
-if cmd == "ident":        # PID: the dispatcher's process_identity of PID
-    spec = importlib.util.spec_from_file_location("d", os.environ["T"] + "/concord/concord.py")
-    d = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(d)
-    print(json.dumps(d.process_identity(int(a[0]))))
-elif cmd == "fake":       # PID [NS]: an identity of this platform's shape for a process this test makes up
-    pid = int(a[0])
-    if platform.system() == "Darwin":
-        i = {"pid": pid, "unique_id": 777000 + pid, "start_us": 1700000000000000 + pid}
-    else:
-        i = {"pid": pid, "boot_id": "6e0c2f1a-0000-4000-8000-00000000a2a2", "pid_ns": None, "start_ticks": 4000 + pid}
-    if len(a) > 1 and a[1]:
-        i["pid_ns"] = a[1]
-    print(json.dumps(i))
-elif cmd == "alter":      # JSON: the identity of another process that got the same pid
-    i = json.loads(a[0])
-    for k in ("unique_id", "start_us", "start_ticks"):
-        if isinstance(i.get(k), int):
-            i[k] += 1
-    print(json.dumps(i))
-elif cmd == "null":       # PID: an identity whose every field could not be read
-    i = {"pid": int(a[0]), "unique_id": None, "start_us": None} if platform.system() == "Darwin" else \
-        {"pid": int(a[0]), "boot_id": None, "pid_ns": None, "start_ticks": None}
-    print(json.dumps(i))
-elif cmd == "state":      # RUNDIR K=V...: the start state
-    wjson(os.path.join(a[0], "state.json"), {"run_id": os.path.basename(a[0]), **kv(a[1:])})
-elif cmd == "meta":       # RUNDIR K=V...: the closing record
-    wjson(os.path.join(a[0], "meta.json"), {"run_id": os.path.basename(a[0]), **kv(a[1:])})
-elif cmd == "partial":    # RUNDIR: a closing record cut off mid-write (3.3.0 writes it in place)
-    with open(os.path.join(a[0], "meta.json"), "w") as fh:
-        fh.write('{"run_id": "%s", "seconds": 4' % os.path.basename(a[0]))
-elif cmd == "launch":     # RUNDIR K=V...: the launch record
-    wjson(os.path.join(a[0], "launch.json"), {"run_id": os.path.basename(a[0]), **kv(a[1:])})
-elif cmd == "hold":       # LOCK RUN K=V...: add the run's holder to a checkout's lock
-    h = {"pid": None, "child": None, "run": a[1], "manual": False, "repo": "", "files": [], "shared": []}
-    h.update(kv(a[2:]))
-    wjson(a[0], {"holders": [x for x in holders(a[0]) if x.get("run") != a[1]] + [h]})
-elif cmd == "release":    # LOCK RUN: remove the run's holder; the file goes with its last holder
-    keep = [x for x in holders(a[0]) if x.get("run") != a[1]]
-    if keep:
-        wjson(a[0], {"holders": keep})
-    elif os.path.exists(a[0]):
-        os.remove(a[0])
+LOADED = {}
+def main():
+    cmd, a = sys.argv[1], sys.argv[2:]
+    if cmd == "ident":        # PID: the dispatcher's process_identity of PID (concord.py loads once per process)
+        if "d" not in LOADED:
+            spec = importlib.util.spec_from_file_location("d", os.environ["T"] + "/concord/concord.py")
+            LOADED["d"] = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(LOADED["d"])
+        print(json.dumps(LOADED["d"].process_identity(int(a[0]))))
+    elif cmd == "fake":       # PID [NS]: an identity of this platform's shape for a process this test makes up
+        pid = int(a[0])
+        if platform.system() == "Darwin":
+            i = {"pid": pid, "unique_id": 777000 + pid, "start_us": 1700000000000000 + pid}
+        else:
+            i = {"pid": pid, "boot_id": "6e0c2f1a-0000-4000-8000-00000000a2a2", "pid_ns": None, "start_ticks": 4000 + pid}
+        if len(a) > 1 and a[1]:
+            i["pid_ns"] = a[1]
+        print(json.dumps(i))
+    elif cmd == "alter":      # JSON: the identity of another process that got the same pid
+        i = json.loads(a[0])
+        for k in ("unique_id", "start_us", "start_ticks"):
+            if isinstance(i.get(k), int):
+                i[k] += 1
+        print(json.dumps(i))
+    elif cmd == "null":       # PID: an identity whose every field could not be read
+        i = {"pid": int(a[0]), "unique_id": None, "start_us": None} if platform.system() == "Darwin" else \
+            {"pid": int(a[0]), "boot_id": None, "pid_ns": None, "start_ticks": None}
+        print(json.dumps(i))
+    elif cmd == "state":      # RUNDIR K=V...: the start state
+        wjson(os.path.join(a[0], "state.json"), {"run_id": os.path.basename(a[0]), **kv(a[1:])})
+    elif cmd == "meta":       # RUNDIR K=V...: the closing record
+        wjson(os.path.join(a[0], "meta.json"), {"run_id": os.path.basename(a[0]), **kv(a[1:])})
+    elif cmd == "partial":    # RUNDIR: a closing record cut off mid-write (3.3.0 writes it in place)
+        with open(os.path.join(a[0], "meta.json"), "w") as fh:
+            fh.write('{"run_id": "%s", "seconds": 4' % os.path.basename(a[0]))
+    elif cmd == "launch":     # RUNDIR K=V...: the launch record
+        wjson(os.path.join(a[0], "launch.json"), {"run_id": os.path.basename(a[0]), **kv(a[1:])})
+    elif cmd == "hold":       # LOCK RUN K=V...: add the run's holder to a checkout's lock
+        h = {"pid": None, "child": None, "run": a[1], "manual": False, "repo": "", "files": [], "shared": []}
+        h.update(kv(a[2:]))
+        wjson(a[0], {"holders": [x for x in holders(a[0]) if x.get("run") != a[1]] + [h]})
+    elif cmd == "release":    # LOCK RUN: remove the run's holder; the file goes with its last holder
+        keep = [x for x in holders(a[0]) if x.get("run") != a[1]]
+        if keep:
+            wjson(a[0], {"holders": keep})
+        elif os.path.exists(a[0]):
+            os.remove(a[0])
+def serve():                   # one request per line (its words end in \x1f); each answer ends with \x1e<exit code>
+    import io, traceback
+    out = sys.stdout
+    for line in sys.stdin:
+        sys.argv[1:] = line.rstrip("\n").split("\x1f")[:-1]
+        sys.stdout = buf = io.StringIO()
+        rc = 0
+        try:
+            main()
+        except SystemExit as e:
+            rc = e.code if isinstance(e.code, int) else 0 if e.code is None else 1
+            if isinstance(e.code, str):
+                print(e.code, file=sys.stderr)
+        except Exception:
+            traceback.print_exc()
+            rc = 1
+        finally:
+            sys.stdout = out
+        text = buf.getvalue()
+        out.write(text if not text or text.endswith("\n") else text + "\n")
+        out.write("\x1e%d\n" % rc)
+        out.flush()
+if sys.argv[1] == "serve":
+    serve()
+else:
+    main()
 PY
 cat > "$T/procs.py" <<'PY'
 import importlib.util, json, os, sys, time
@@ -501,27 +619,43 @@ elif cmd == "zombie":     # PARENTFILE ZPIDFILE IDENTFILE: a child that exits af
     write(a[0], str(os.getpid()))
     time.sleep(3600)
 PY
-tp(){ "$PY" -B "$T/t.py" "$@"; }
-fx(){ "$PY" -B "$T/fx.py" "$@"; }
+# pyserve NAME IN OUT SCRIPT: SCRIPT (t.py, fx.py) runs as one python3 process for the whole suite, reading requests on
+# file descriptor IN; ask NAME IN OUT ARGS... sends one and prints its answer, with the output and exit code a run of
+# SCRIPT ARGS of its own gives. An answer that has not come after 600 s stops the helper.
+# ask reads the whole answer before it prints it, so a reader that stops early leaves nothing in the pipe; two requests
+# to one helper must never be in flight at once (not in two parts of one pipeline): they share its pipes.
+# The helper is no job of this shell (cleanup kills it through its pid file, as the stand-ins).
+pyserve(){ mkfifo "$T/$1.in" "$T/$1.out" || { echo "setup failed: the $1 pipes"; exit 1; }
+  ( "$PY" -B "$4" serve < "$T/$1.in" > "$T/$1.out" & echo $! > "$T/k.helper-$1.pid" )
+  eval "exec $2> \"\$T/$1.in\" $3< \"\$T/$1.out\""; read -r "HP_$1" < "$T/k.helper-$1.pid"; }
+ask(){ local name=$1 fin=$2 fout=$3 line pid out=; shift 3; eval "pid=\${HP_$name:-}"
+  [ ! -e "$T/$name.dead" ] && [ -n "$pid" ] && kill -0 "$pid" 2> /dev/null || { echo "$name: the helper process is gone" >&2; return 1; }
+  printf '%s\037' "$@" >&$fin; printf '\n' >&$fin
+  while IFS= read -r -t 600 line <&$fout; do
+    case "$line" in $'\036'*) printf '%s' "$out"; return "${line#?}";; esac
+    out="$out$line"$'\n'
+  done
+  : > "$T/$name.dead"; echo "$name: no answer to: $*" >&2; return 1; }
+tp(){ ask t 7 8 "$@"; }
+fx(){ ask fx 5 6 "$@"; }
 # sin NAME: a stand-in process (sleep) whose parent is init, so that its death is never a zombie; pid in $T/k.NAME.pid
 # Stand-ins live an hour, longer than any run of the suite (a loaded CI runner took over five minutes to reach
 # the middle of L); cleanup kills them at exit.
 sin(){ ( sleep 3600 > /dev/null 2>&1 & echo $! > "$T/k.$1.pid" ); }
 # grp NAME: a stand-in process group leader; its pid (= its group id) in $T/k.NAME.pgid
 grp(){ ( "$PY" -B "$T/procs.py" group "$T/k.$1.pgid" > /dev/null 2>&1 & ); wfile "$T/k.$1.pgid"; }
-pidof_(){ cat "$T/k.$1.pid"; }
+pidof_(){ local p; read -r p < "$T/k.$1.pid"; printf '%s\n' "$p"; }
 # dead: a pid whose process has exited and been reaped
-dead(){ ( sleep 0 & echo $! > "$T/dead.pid"; wait ); cat "$T/dead.pid"; }
-wfile(){ local k=0; while [ ! -s "$1" ] && [ $k -lt 100 ]; do sleep 0.1; k=$((k+1)); done; [ -s "$1" ]; }
-# readyfor PID FILE: up to 30 s for FILE to appear while process PID lives
-readyfor(){ local k=0; while [ ! -e "$2" ] && kill -0 "$1" 2> /dev/null && [ $k -lt 150 ]; do sleep 0.2; k=$((k+1)); done; [ -e "$2" ]; }
-# serve NAME ARGS...: start `govern.py serve ARGS` in the background (env from SERVE_ENV); sets SPID, PORT, CODE
-serve(){ local name=$1 k=0; shift
+dead(){ local p; ( sleep 0 & echo $! > "$T/dead.pid"; wait ); read -r p < "$T/dead.pid"; printf '%s\n' "$p"; }
+wfile(){ tp waitfor "$1" s 15; }                  # up to 15 s for FILE to hold something
+# readyfor PID FILE: up to 45 s for FILE to appear while process PID lives
+readyfor(){ tp waitfor "$2" e 45 "$1"; }
+# serve NAME ARGS...: start `govern.py serve ARGS` in the background (env from SERVE_ENV); sets SPID, PORT, CODE once it
+# prints its pairing URL (90 s at most, while it lives)
+serve(){ local name=$1 pc; shift
   env ${SERVE_ENV:-} "$PY" "$T/concord/govern.py" serve "$@" > "$T/srv.$name.out" 2> "$T/srv.$name.err" & SPID=$!
   echo $SPID > "$T/k.srv.$name.pid"
-  while ! grep -q 'pairing URL' "$T/srv.$name.out" 2> /dev/null && kill -0 $SPID 2> /dev/null && [ $k -lt 600 ]; do sleep 0.1; k=$((k+1)); done
-  PORT=$(sed -n 's|.* at http://127\.0\.0\.1:\([0-9][0-9]*\)/$|\1|p' "$T/srv.$name.out" | head -1)
-  CODE=$(sed -n 's|.*pairing URL.*/pair/\([^ ]*\)$|\1|p' "$T/srv.$name.out" | head -1)
+  pc=$(tp served "$T/srv.$name.out" "$SPID" 90); PORT=${pc%% *}; CODE=${pc#* }
   [ -n "$PORT" ] && [ -n "$CODE" ]; }
 req(){ tp req "$PORT" "$@"; }
 # hdr NAME: that header (lower case) of the last response, "" when absent; hok: the last response carries the
@@ -529,7 +663,7 @@ req(){ tp req "$PORT" "$@"; }
 hdr(){ local v=""; [ -f "$T/r.hdr.$1" ] && IFS= read -r v < "$T/r.hdr.$1"; printf '%s\n' "$v"; }
 hok(){ local v=""; [ -f "$T/r.hok" ] && IFS= read -r v < "$T/r.hok"; [ "$v" = ok ]; }
 # pair: exchange CODE for the session cookie; CK holds "name=value"
-pair(){ req GET "/pair/$CODE" > /dev/null; CK=$(hdr set-cookie | sed 's/;.*//'); [ -n "$CK" ]; }
+pair(){ req GET "/pair/$CODE" > /dev/null; CK=$(hdr set-cookie); CK=${CK%%;*}; [ -n "$CK" ]; }
 spg(){ echo "/tasks/$1/sessions/unknown/index.html"; }
 gq(){ local path=$1; shift; tp get "$PORT" "$CK" "$path" "$@"; }
 # gqm [after=observed|after=probed] VAR= PATH QUERY ARGS... ...: many page, /state and file reads in one process (t.py
@@ -538,28 +672,13 @@ gqm(){ local a o
   for a in "$@"; do case "$a" in *[!A-Za-z0-9_=]*|=*) ;; *=) eval "${a%=}='m failed'";; esac; done
   o=$(tp m "$PORT" "$CK" "$@"); eval "$o"; }
 st(){ gq "$(spg "$2")" state "$1"; }      # RUN TASK: the run's state on its session page
-# waitst RUN TASK STATE [SECONDS]: wait for STATE (default 5 s); LAST holds the last state seen
-waitst(){ local k=0 n=$(( ${4:-5} * 10 )); LAST=""
-  while [ $k -lt $n ]; do LAST=$(st "$1" "$2"); [ "$LAST" = "$3" ] && return 0; sleep 0.1; k=$((k+1)); done; return 1; }
+# waitst RUN TASK STATE [SECONDS]: wait for STATE (default 5 s; t.py wst); LAST holds the last state seen
+waitst(){ LAST=$(tp wst "$PORT" "$CK" "$(spg "$2")" "$1" "$3" "${4:-5}"); [ "$LAST" = "$3" ]; }
 stj(){ tp state "$PORT" "$CK" > /dev/null; }
 ITEMS="' '.join(sorted(i['id'] for i in m.get('items', [])))"
 version(){ gqm _V= /state "m.get('version')"; printf '%s\n' "$_V"; }
 items(){ gqm _I= /state "$ITEMS"; printf '%s\n' "$_I"; }
-tree_sum(){ "$PY" -I -B - "$@" <<'PY'
-import hashlib, os, sys
-for top in sys.argv[1:]:
-    for d, dirs, files in os.walk(top):
-        dirs.sort()
-        for f in sorted(files):
-            p = os.path.join(d, f)
-            st = os.lstat(p)
-            h = hashlib.sha256(open(p, "rb").read()).hexdigest() if os.path.isfile(p) and not os.path.islink(p) else ""
-            print(p, st.st_size, st.st_mtime_ns, oct(st.st_mode), h)
-        for x in dirs:
-            st = os.lstat(os.path.join(d, x))
-            print(os.path.join(d, x) + "/", st.st_mtime_ns, oct(st.st_mode))
-PY
-}
+tree_sum(){ tp treesum "$@"; }                 # tree_sum OUT TOP...: every file and folder under each TOP into OUT
 G=(git -c user.email=t@t -c user.name=t -c init.defaultBranch=main -c commit.gpgsign=false)
 
 CANBIND=yes
@@ -568,6 +687,7 @@ if [ $CANBIND = no ]; then
   for s in S L D O R; do sel $s && echo "  SKIP $s: local port binding is refused here (a sandbox); run with it off"; done
   SEL=$(echo "$SEL" | tr -d 'SLDOR')
 fi
+if sel S || sel L || sel D || sel O || sel R; then pyserve t 7 8 "$T/t.py"; pyserve fx 5 6 "$T/fx.py"; fi
 
 # ---------- the fixture records for S, L, O and R: one repository, two worktrees, one task (TL) and another (TL2) ----------
 if sel S || sel L || sel O || sel R; then
@@ -627,13 +747,13 @@ mk reu 8 dispatcher_identity="$(fx alter "$(id_ reu)")"; fx hold "$ML" lv-reu pi
 # unr: the recorded identity could not be read when it was recorded
 mk unr 9 dispatcher_identity="$(fx null "$(pidof_ unr)")"; fx hold "$ML" lv-unr pid=$(pidof_ unr) repo="$LV"
 # zom: the executor is a zombie; the dispatcher lives
-ZP=$(cat "$T/zomb.pid"); mk zom 10 dispatcher_identity="$(id_ zomd)"
-fx launch "$REC/lv-zom" executor_pid=$ZP executor_identity="$(cat "$T/zomb.ident")" harness_group=$ZP
+ZP=$(< "$T/zomb.pid"); mk zom 10 dispatcher_identity="$(id_ zomd)"
+fx launch "$REC/lv-zom" executor_pid=$ZP executor_identity="$(< "$T/zomb.ident")" harness_group=$ZP
 fx hold "$ML" lv-zom pid=$(pidof_ zomd) child=$ZP repo="$LV"
 # lv3: 3.3.0 holder (pid and child, no identity); lv3x and lv3x2 are a descendant in groups of their own
-mk lv3 11; fx hold "$ML" lv-lv3 pid=$(pidof_ lv3) child=$(cat "$T/k.lv3g.pgid") repo="$LV"
+mk lv3 11; fx hold "$ML" lv-lv3 pid=$(pidof_ lv3) child=$(< "$T/k.lv3g.pgid") repo="$LV"
 # grp: the dispatcher is gone; only the harness group remains, its leader exited
-mk grp 12; fx hold "$ML" lv-grp pid=$DEAD1 child=$(cat "$T/k.og.pgid") repo="$LV"
+mk grp 12; fx hold "$ML" lv-grp pid=$DEAD1 child=$(< "$T/k.og.pgid") repo="$LV"
 # epm, idd, idx, nsp: pids 4194390-4194395 answer only through the injected probe results. They lie above any real
 # pid (macOS stops at 99999, Linux at 4194304), so a stand-in that got one could not take an injected result.
 mk epm 13 dispatcher_identity="$(fx fake 4194390 "$NS")"; fx hold "$ML" lv-epm pid=4194390 repo="$LV"
@@ -685,7 +805,7 @@ if sel S; then echo "== S. the server: pairing, session, Host, write gate, heade
 grep -qxF "govern.py: serving $REC at http://127.0.0.1:$PORT/" "$T/srv.lv.out" \
   && grep -qxF "govern.py: observation log: $LOG" "$T/srv.lv.out" \
   && ok "serve prints the records it serves, the loopback URL and the observation log" || { bad "serve output"; head -5 "$T/srv.lv.out"; }
-S1=$(req GET /pair/AAAAwrongcode); W1=$(hdr set-cookie); B1=$(cat "$T/r.body")
+S1=$(req GET /pair/AAAAwrongcode); W1=$(hdr set-cookie); B1=$(< "$T/r.body")
 S2=$(req GET "/pair/$CODE" "host=evil.example:$PORT"); W2=$(hdr set-cookie)
 [ "$S1" = 403 ] && [ -z "$W1" ] && ! has "$B1" "$TL" && [ "$S2" = 403 ] && [ -z "$W2" ] \
   && ok "a wrong pairing code, and the right one under a Host outside the allow-list, are refused without a cookie or task data" \
@@ -695,8 +815,8 @@ S3c=$(req GET "/evidence/$TL/0123456789abcdef"); S3d=$(req GET "/tasks/$TL/index
 [ "$S3" = 403 ] && [ "$S3b" = 403 ] && [ "$S3c" = 403 ] && [ "$S3d" = 403 ] \
   && ok "before pairing, pages, the state route and evidence are refused" || bad "unpaired: $S3 $S3b $S3c $S3d"
 HOK=""; hok || HOK="403"
-S4=$(req GET "/pair/$CODE"); C4=$(hdr set-cookie); L4=$(hdr location); B4=$(cat "$T/r.body"); hok || HOK="$HOK 303"
-CK=$(printf '%s' "$C4" | sed 's/;.*//')
+S4=$(req GET "/pair/$CODE"); C4=$(hdr set-cookie); L4=$(hdr location); B4=$(< "$T/r.body"); hok || HOK="$HOK 303"
+CK=${C4%%;*}
 starts "$CK" "govern_$PORT=" && has "$C4" "HttpOnly" && has "$C4" "SameSite=Strict" && has "$C4" "Path=/" && [ "$S4" = 303 ] \
   && [ "$L4" = / ] && ! has "$B4" "$TL" && ! has "$B4" "Plan L" \
   && ok "the pairing URL answers 303 to / with an HttpOnly, SameSite=Strict session cookie, and serves no task data" \
@@ -704,7 +824,7 @@ starts "$CK" "govern_$PORT=" && has "$C4" "HttpOnly" && has "$C4" "SameSite=Stri
 S6=$(req GET "/pair/$CODE"); W6=$(hdr set-cookie)
 [ "$S6" = 403 ] && [ -z "$W6" ] && ok "the pairing code works once: reusing it is refused" || bad "reuse: $S6 '$W6'"
 S7=$(req GET / "cookie=govern_$PORT=forged"); S7b=$(req GET / "cookie=$CK" "host=evil.example:$PORT")
-S7c=$(req GET /state "cookie=$CK" "host=evil.example"); S7d=$(req GET / "cookie=$CK" "host=localhost:$PORT"); B7=$(cat "$T/r.body")
+S7c=$(req GET /state "cookie=$CK" "host=evil.example"); S7d=$(req GET / "cookie=$CK" "host=localhost:$PORT"); B7=$(< "$T/r.body")
 hok || HOK="$HOK 200"
 [ "$S7" = 403 ] && [ "$S7b" = 403 ] && [ "$S7c" = 403 ] && [ "$S7d" = 200 ] && has "$B7" "$TL" && has "$B7" "Open items" \
   && ok "a forged cookie and a Host outside the allow-list are refused; the paired session loads the inbox (its task, open items), also as localhost:PORT" \
@@ -712,7 +832,7 @@ hok || HOK="$HOK 200"
 [ "$(req GET /nope "cookie=$CK")" = 404 ] && hok || HOK="$HOK 404"
 S9=$(req POST / "cookie=$CK" "hdr=X-Concord-Govern:1" "origin=http://127.0.0.1:$PORT"); hok || HOK="$HOK 405"
 [ -z "$HOK" ] && ok "every response (200, 303, 403, 404, 405) carries a content security policy that allows scripts only from the server, nosniff, no-referrer, no-store and DENY" \
-  || bad "security headers missing on:$HOK ($(cat "$T/r.hok"))"
+  || bad "security headers missing on:$HOK ($(< "$T/r.hok"))"
 # the other refusals of the write gate (no session, no custom header, a foreign Origin) are govern_steer_test.sh W4's
 W2=$(req POST / "cookie=$CK" "hdr=X-Concord-Govern:1")
 [ "$W2" = 403 ] && [ "$S9" = 405 ] \
@@ -724,10 +844,10 @@ mkdir -p "$T/notgit"
 s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(1)
 open(sys.argv[1] + ".tmp", "w").write(str(s.getsockname()[1])); import os; os.replace(sys.argv[1] + ".tmp", sys.argv[1]); time.sleep(60)' "$T/busy.port" & echo $! > "$T/k.busy.pid" )
 wfile "$T/busy.port"
-"$PY" "$T/concord/govern.py" serve --repo "$LV" --port "$(cat "$T/busy.port")" > "$T/e2.out" 2>&1; E2=$?
+"$PY" "$T/concord/govern.py" serve --repo "$LV" --port "$(< "$T/busy.port")" > "$T/e2.out" 2>&1; E2=$?
 XDG_STATE_HOME="$LV/.git/x" "$PY" "$T/concord/govern.py" serve --repo "$LV" > "$T/e3.out" 2>&1; E3=$?
 "$PY" "$T/concord/govern.py" serve --repo "$LV" --poll 0 > "$T/e4.out" 2>&1; E4=$?
-"$PY" "$T/concord/govern.py" serve --repo "$LV" --probe inf --port "$(cat "$T/busy.port")" > "$T/e5.out" 2>&1; E5=$?
+"$PY" "$T/concord/govern.py" serve --repo "$LV" --probe inf --port "$(< "$T/busy.port")" > "$T/e5.out" 2>&1; E5=$?
 [ $E1 = 2 ] && grep -qF "not inside a git repository" "$T/e1.out" && [ $E2 = 2 ] && grep -qF "cannot listen" "$T/e2.out" \
   && [ $E3 = 2 ] && grep -qF "observations.jsonl" "$T/e3.out" && [ $E4 = 2 ] && ! grep -q "pairing URL" "$T/e2.out" "$T/e3.out" \
   && [ $E5 = 2 ] && grep -qF "at most 3600" "$T/e5.out" \
@@ -828,8 +948,8 @@ waitst lv-kil $TL close-incomplete 4 && has "$(items)" silent-close-incomplete-l
 # liveness: dispatcher and harness group die without any file change. Judged by the server's own probe rounds, not by
 # wall time: once both are reaped, the first probe round must mark the run gone (tp gone kills them, and fails on a
 # later round that leaves the run out), however slowly the rounds come under load.
-X=$(cat "$T/k.lv3x2.pgid")
-GN=$(tp gone "$PORT" "$CK" silent-holder-gone-lv-lv3 30 "$(pidof_ lv3)" "$(cat "$T/k.lv3g.pgid")")
+X=$(< "$T/k.lv3x2.pgid")
+GN=$(tp gone "$PORT" "$CK" silent-holder-gone-lv-lv3 30 "$(pidof_ lv3)" "$(< "$T/k.lv3g.pgid")")
 gqm S3= "$SPG" state lv-lv3 X3= "$SPG" text
 [ "$GN" = ok ] && [ "$S3" = holder-gone ] && ! printf '%s\n' "$X3" | grep -qw "$X" \
   && ok "a 3.3.0 run whose dispatcher and harness group die shows dispatcher and harness group gone from the first probe round after they are gone; a process in a group of its own that outlives both is not claimed" \
@@ -837,7 +957,10 @@ gqm S3= "$SPG" state lv-lv3 X3= "$SPG" text
 fi
 
 if sel O; then echo "== O. the observation log"
-I=$(items); cp "$T/state.json" "$T/o-before.json"
+# O alone reads right after the server starts: wait (15 s at most) for lv-end's item, which opens (and is logged in the
+# same monitor cycle) once the run has been seen for a probe interval, as L waits for it; after L the first read finds it
+k=0; while I=$(items); ! has "$I" silent-ended-not-recorded-lv-end && [ $k -lt 150 ]; do sleep 0.1; k=$((k+1)); done
+cp "$T/state.json" "$T/o-before.json"
 OPEN=""; for i in silent-holder-gone-lv-reu silent-abort-executor-running-lv-aer silent-ended-not-recorded-lv-end; do has "$I" $i && OPEN="$OPEN $i"; done
 gqm FIRST= jl "$LOG" "sorted(set(x['item'] for x in m if x.get('event') == 'first' and x.get('records') == '$REC'))" \
   PRES= jl "$LOG" "[x.get('present_at_start') for x in m if x.get('event') == 'first' and x.get('item') == 'silent-holder-gone-lv-reu']" \
@@ -914,7 +1037,7 @@ gqm EV= "$(spg $TL)" src lv-c34 started EV2= "$(spg $TL2)" src lv2-done started 
 c=$(req GET "$EV" "cookie=$CK")
 starts "$EV" "/evidence/$TL/" && [ "$c" = 200 ] && cmp -s "$T/r.body" "$REC/lv-c34/state.json" && starts "$(hdr content-type)" text/plain \
   && ok "a fact's source link is an evidence route of its task that serves the record as plain text" || bad "evidence: '$EV' $c"
-X2=$(printf '%s' "$EV2" | sed "s|/evidence/$TL2/|/evidence/$TL/|")
+X2=${EV2/\/evidence\/$TL2\//\/evidence\/$TL\/}
 c1=$(req GET "$X2" "cookie=$CK"); c2=$(req GET "/evidence/$TL/../../../../etc/passwd" "cookie=$CK")
 c3=$(req GET "/evidence/$TL/0000000000000000" "cookie=$CK"); c4=$(req GET "/evidence/ffffffffffffffff/${EV##*/}" "cookie=$CK")
 starts "$EV2" "/evidence/$TL2/" && [ "$c1" = 404 ] && [ "$c2" = 404 ] && [ "$c3" = 404 ] && [ "$c4" = 404 ] \
@@ -922,11 +1045,11 @@ starts "$EV2" "/evidence/$TL2/" && [ "$c1" = 404 ] && [ "$c2" = 404 ] && [ "$c3"
   || bad "evidence refusals: $c1 $c2 $c3 $c4"
 ! printf '%s\n' "$H1" "$H2" "$H3" | grep -q '^file:' && ! starts "$H1" HTTP && ! starts "$H2" HTTP && [ "$SC" = /assets/live.js ] && [ -n "$DV" ] \
   && ok "live pages link evidence routes, never file://, and hold one script, /assets/live.js, no inline script" || bad "pages: $SC"
-req GET /assets/live.js "cookie=$CK" > /dev/null; JS=$(cat "$T/r.body")
+req GET /assets/live.js "cookie=$CK" > /dev/null; JS=$(< "$T/r.body")
 has "$JS" "/state" && has "$JS" DOMParser && ! has "$JS" innerHTML && ! has "$JS" "eval(" \
   && ok "live.js polls the state route and swaps pages through DOMParser, never innerHTML or eval" || bad "live.js"
-c=$(req GET "/tasks/$TL/decisions/d1" "cookie=$CK"); D1=$(cat "$T/r.body")
-c2=$(req GET "/tasks/$TL/decisions/d2" "cookie=$CK"); D2=$(cat "$T/r.body")
+c=$(req GET "/tasks/$TL/decisions/d1" "cookie=$CK"); D1=$(< "$T/r.body")
+c2=$(req GET "/tasks/$TL/decisions/d2" "cookie=$CK"); D2=$(< "$T/r.body")
 c3=$(req GET "/tasks/$TL/decisions/d9" "cookie=$CK"); c4=$(req GET "/tasks/$TL2/decisions/d1" "cookie=$CK")
 [ "$c" = 200 ] && has "$D1" "&lt;script&gt;alert(1)" && ! has "$D1" "<script>alert" && [ "$c2" = 200 ] && has "$D2" "relayed by the agent" \
   && [ "$c3" = 404 ] && [ "$c4" = 404 ] \
@@ -936,7 +1059,7 @@ dfact(){ printf '%s' "$1" | sed -n 's|.*data-fact="'"$2"'"><span class="k">[^<]*
   && [ "$(dfact "$D2" phase)" = 2 ] && [ "$(dfact "$D2" kind)" = "refusal of a user-approved request" ] \
   && ok "a decision page names the approval channel as step B records it (mode and reason) and the phase of a relayed refusal" \
   || bad "decision fields: '$(dfact "$D1" channel)' '$(dfact "$D2" channel)' '$(dfact "$D2" phase)' '$(dfact "$D2" kind)'"
-tree_sum "$LV/.git" "$LVW" > "$T/w-before"; NP=$(tp probes "$PORT" "$CK" 2 15); tree_sum "$LV/.git" "$LVW" > "$T/w-after"
+tree_sum "$T/w-before" "$LV/.git" "$LVW"; NP=$(tp probes "$PORT" "$CK" 2 15); tree_sum "$T/w-after" "$LV/.git" "$LVW"
 OUTS=$(cd "$T/state" && find . -type f | sort | tr '\n' ' ')
 [ "$NP" = 2 ] && cmp -s "$T/w-before" "$T/w-after" && [ "$OUTS" = "./concord/observations.jsonl " ] \
   && ok "while it polls and probes (two probe rounds), the server writes nothing to Concord's records or the Git metadata; its only file is the observation log" \

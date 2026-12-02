@@ -21,10 +21,17 @@
 #      W needs local port binding; where it is refused (a sandbox), W prints SKIP.
 # The executor is a deterministic test double (a fake qwen, and a fake pi for the adapter that supplies an
 # acknowledgement): it records the input it received and writes "blue" under the amended instruction, "red" otherwise.
+# Each section builds its own ticket, so any set of sections runs alone; run_all.sh starts the suite in parts this way.
 # Zero model tokens, offline, fake HOME. Run: bash concord/tests/govern_steer_test.sh [A|B|C|F|S|J|R|D|W]...
-# (no letter = every section; exit 0 = every selected check passed).
+# (no letter = every section; letters may be one word or separate words; exit 0 = every selected check passed).
+# --sections prints the section letters and exits; an unknown letter exits 2.
 set -u
-SEL="${*:-ABCFSJRDW}"
+SECTIONS="A B C F S J R D W"
+[ "${1:-}" = --sections ] && { echo "$SECTIONS"; exit 0; }
+SEL="${*:-$SECTIONS}"
+for s in $(printf '%s' "$SEL" | tr -d ' ' | sed 's/./& /g'); do
+  case " $SECTIONS " in *" $s "*) ;; *) echo "govern_steer_test.sh: unknown section '$s' (sections: $SECTIONS)" >&2; exit 2;; esac
+done
 SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
 T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/govern-steer-test.XXXXXX")" && pwd -P)"; export T
 cleanup(){ for f in "$T"/w.*.pid; do [ -f "$f" ] && kill -9 "$(cat "$f")" 2> /dev/null; done
@@ -36,8 +43,10 @@ rm -f "$T/concord/runs.jsonl"   # an installed copy holds an index
 # The test double. With FAKE_FILE set it is the executor: it records its input in $T/received.<FAKE_TAG>, writes "blue"
 # to FAKE_FILE when that input carries the amended instruction ("use blue") and "red" otherwise, marks
 # $T/started.<FAKE_TAG>, echoes the decision ids of its GOVERNANCE line as the worker's claim, ends with
-# "STATUS: BLOCKED" and "QUESTIONS: <FAKE_BLOCKED>" when FAKE_BLOCKED is set, then sleeps FAKE_SLEEP seconds. Without
-# FAKE_FILE it is a reviewer that answers CLEAN.
+# "STATUS: BLOCKED" and "QUESTIONS: <FAKE_BLOCKED>" when FAKE_BLOCKED is set, then sleeps FAKE_SLEEP seconds. Before
+# that sleep, with FAKE_LAUNCH (a runs root) set, it stays alive, at most 30 s, until a launch.json there names its
+# pid: the dispatcher reads the executor's process identity before it writes that file. Without FAKE_FILE it is a
+# reviewer that answers CLEAN.
 WORKER='if [ -n "${FAKE_FILE:-}" ]; then
   tag=${FAKE_TAG:-x}; echo $$ > "$T/w.$tag.pid"
   printf "%s\n" "$@" > "$T/received.$tag"
@@ -46,6 +55,8 @@ WORKER='if [ -n "${FAKE_FILE:-}" ]; then
   : > "$T/started.$tag"
   printf "%s\n" "$@" | sed -n "s/^GOVERNANCE: .*decisions=\([^ ]*\).*/DECISIONS: \1/p" | head -1
   [ -z "${FAKE_BLOCKED:-}" ] || printf "STATUS: BLOCKED\nQUESTIONS: %s\n" "$FAKE_BLOCKED"
+  k=0; while [ -n "${FAKE_LAUNCH:-}" ] && ! grep -qs "\"executor_pid\": $$," "$FAKE_LAUNCH"/*/launch.json && [ $k -lt 600 ]; do
+    sleep 0.05; k=$((k+1)); done
   sleep "${FAKE_SLEEP:-0}"
   exit 0
 fi
@@ -127,8 +138,8 @@ idok(){ python3 -I -c 'import json,sys,platform
 m = json.load(open(sys.argv[1])); i = eval(sys.argv[2], {"m": m})
 keys = ["pid", "unique_id", "start_us"] if platform.system() == "Darwin" else ["pid", "boot_id", "pid_ns", "start_ticks"]
 sys.exit(0 if isinstance(i, dict) and all(i.get(k) is not None for k in keys) else 1)' "$1" "$2" 2> /dev/null; }
-# readyfor PID FILE: up to 30 s for FILE to appear while process PID lives
-readyfor(){ local k=0; while [ ! -e "$2" ] && kill -0 "$1" 2> /dev/null && [ $k -lt 150 ]; do sleep 0.2; k=$((k+1)); done; [ -e "$2" ]; }
+# readyfor PID FILE: up to 120 s for FILE to appear while process PID lives (a loaded runner starts a run slowly)
+readyfor(){ local k=0; while [ ! -e "$2" ] && kill -0 "$1" 2> /dev/null && [ $k -lt 600 ]; do sleep 0.2; k=$((k+1)); done; [ -e "$2" ]; }
 plan_g(){ cat > "$1/PLAN_G.md" <<'EOF'
 # Plan G
 Governance: on
@@ -189,8 +200,8 @@ $DP --begin 1 --label planner --plan PLAN_N.md --repo "$M" --parent a1 > "$T/out
 [ $R1 -eq 2 ] && [ $R2 -eq 2 ] && has "Governance: on" && grep -qF "Governance: on" "$T/out2.txt" && [ ! -e "$RUNS/governance" ] \
   && ok "a ticket without 'Governance: on' refuses --parent on dispatch and --begin (exit 2, naming the opt-in line) and records nothing" \
   || { bad "--parent on an ungoverned ticket rc=$R1/$R2"; tail -2 "$T/out.txt" "$T/out2.txt"; }
-# FAKE_SLEEP=1: the executor still lives when the dispatcher reads its identity (an exited one reads as None on macOS)
-CMUX_WORKSPACE_ID=wA FAKE_FILE=n.txt FAKE_TAG=n FAKE_SLEEP=1 $DP 1 --plan PLAN_N.md --via qwen --model fake/m --repo "$M" > "$T/out.txt" 2>&1; RC=$?; RN=$(rid)
+# FAKE_LAUNCH: the executor still lives when the dispatcher reads its identity (an exited one reads as None on macOS)
+CMUX_WORKSPACE_ID=wA FAKE_FILE=n.txt FAKE_TAG=n FAKE_LAUNCH="$RUNS" $DP 1 --plan PLAN_N.md --via qwen --model fake/m --repo "$M" > "$T/out.txt" 2>&1; RC=$?; RN=$(rid)
 [ $RC -eq 0 ] && [ -n "$RN" ] && [ "$(js "$RUNS/$RN/state.json" "m.get('assignment')")" = None ] \
   && ! grep -q "^GOVERNANCE:" "$RUNS/$RN/prompt.txt" && [ ! -e "$RUNS/governance" ] \
   && ok "an ungoverned dispatch records no assignment, and its prompt carries no GOVERNANCE line" \
@@ -290,7 +301,6 @@ der "$W"
   && ok "relayed words lift nothing: --user-approved on the held assignment is refused and recorded as a relayed refusal, and a relayed release is refused" \
   || { bad "relayed words rc=$RU records $REL release $S9"; tail -2 "$T/out.txt"; }
 S10=$(decide "$W" "$(rq release a2 'release the pause' 4 k9 "\"hold\": \"$H1\"")")
-EARLY=$(dec "(m['decision']['kind'], m['decision'].get('seq'), 'phase 3' in json.dumps(m['decision'].get('refused')))" 2>&1)
 EARLY=$(js "$T/dec.json" "(m['decision']['kind'], m['decision'].get('seq'), 'phase 3' in str(m['decision'].get('refused')))")
 S11=$(decide "$W" "$(rq amend a2 'also edit outside.txt' 4 k10 '"scope": {"files": ["outside.txt"]}')")
 S12=$(decide "$W" "$(rq amend a2 'take 90 more minutes' 4 k11 '"scope": {"minutes": 90}')")
@@ -337,7 +347,8 @@ F2="$M/.claude/worktrees/TG-p2"; F3="$M/.claude/worktrees/TG-p3"; F4="$M/.claude
 # Hooks are off (fake HOME). The planner begins both children and runs the grandchild, declared under the first child.
 $DP --begin 2 --label implementer --plan PLAN_G.md --repo "$F2" --parent a1 > "$T/out.txt" 2>&1; R2=$(bid)
 $DP --begin 3 --label planner --plan PLAN_G.md --repo "$F3" --parent a1 > "$T/out.txt" 2>&1; R3=$(bid)
-FAKE_FILE=g1.txt FAKE_TAG=r4old FAKE_SLEEP=60 $DP 4 --plan PLAN_G.md --via qwen --model fake/m --repo "$F4" --parent a2 > "$T/bg4.txt" 2>&1 & BG4=$!
+# The grandchild's executor lives until --abort stops it (a loaded runner takes over a minute to get there).
+FAKE_FILE=g1.txt FAKE_TAG=r4old FAKE_SLEEP=600 $DP 4 --plan PLAN_G.md --via qwen --model fake/m --repo "$F4" --parent a2 > "$T/bg4.txt" 2>&1 & BG4=$!
 readyfor $BG4 "$T/started.r4old"; R4=$(srid "$T/bg4.txt")
 S1=$(decide "$W" "$(rq amend a2 'use blue' 0 g1)"); D1=$(dec "m['decision']['id']")
 [ "$S1" = committed ] && [ "$(dec "sorted(m['decision']['affected'])")" = "['a2', 'a4']" ] \
@@ -359,9 +370,14 @@ $DP --verdict "$R3" PASS --repo "$F3" > "$T/out2.txt" 2>&1; RV3=$?
 [ $RE3 -eq 0 ] && ! has "OUTSIDE CHECKOUT CHANGED" && [ $RV3 -eq 0 ] \
   && ok "6. the sibling's run ends with no outside-file change from the decision store, and passes" \
   || { bad "sibling rc=$RE3/$RV3"; tail -2 "$T/out.txt" "$T/out2.txt"; }
-$DP --abort "$R4" --repo "$F4" > "$T/out.txt" 2>&1; RA=$?; wait $BG4 2> /dev/null
+$DP --abort "$R4" --repo "$F4" > "$T/out.txt" 2>&1; RA=$?
+# The worker must be gone within 10 s of the abort, long before its 600 s sleep ends; a run about to fail stops its
+# dispatcher rather than wait for that sleep.
+WP=$(cat "$T/w.r4old.pid" 2> /dev/null); k=0; while [ -n "$WP" ] && kill -0 "$WP" 2> /dev/null && [ $k -lt 50 ]; do sleep 0.2; k=$((k+1)); done
+WA=gone; [ -n "$WP" ] && ! kill -0 "$WP" 2> /dev/null || WA=alive
+[ $RA -eq 0 ] && [ $WA = gone ] || kill $BG4 2> /dev/null; wait $BG4 2> /dev/null
 [ $RA -eq 0 ] && [ -n "$R4" ] && [ -e "$RUNS/$R4/aborted" ] && [ ! -e "$RUNS/$R4/report.md" ] && [ -s "$RUNS/$R4/prompt.txt" ] \
-  && [ -s "$RUNS/$R4/launch.json" ] && [ "$(cat "$F4/g1.txt" 2> /dev/null)" = red ] && ! kill -0 "$(cat "$T/w.r4old.pid" 2> /dev/null)" 2> /dev/null \
+  && [ -s "$RUNS/$R4/launch.json" ] && [ "$(cat "$F4/g1.txt" 2> /dev/null)" = red ] && [ $WA = gone ] \
   && ok "3. the grandchild's live executor run, superseded, closes with --abort and no report; its prompt, launch record and output stay" \
   || { bad "--abort of the superseded run rc=$RA run=$R4"; tail -2 "$T/out.txt"; }
 $WT join TG 2 --repo "$W" > "$T/j1.txt" 2>&1; J1=$?
@@ -384,8 +400,8 @@ FAKE_FILE=c1.txt FAKE_TAG=r2new $DP 2 --plan PLAN_G.md --via qwen --model fake/m
   || { bad "replacement rc=$RC run=$R2N"; tail -2 "$T/out.txt"; grep -m1 '^GOVERNANCE' "$T/received.r2new" 2> /dev/null; }
 sts "$W" "$D1"
 srow a2 recorded - && srow a2 prepared "$R2N" && srow a2 opened "$R2N" && srow a2 started "$R2N" && srow a2 resumed "$R2N" \
-  && srow a2 "not observable" "$R2N" && ! srow a2 worker-acknowledged "$R2N" \
-  && ok "5. the replacement shows recorded, prepared, opened, started and resumed, each from its own evidence; acknowledgement is not observable here" \
+  && srow a2 "not observable" "$R2N" && ! srow a2 worker-acknowledged "$R2N" && grep -qF "DECISIONS: $D1" "$RUNS/$R2N/output.log" \
+  && ok "5. the replacement shows recorded, prepared, opened, started and resumed, each from its own evidence; acknowledgement is not observable here, though its output names the decision in a DECISIONS line (an opaque run)" \
   || { bad "replacement states: $(rows a2 "$R2N")"; tail -2 "$T/sts.err"; }
 $DP --verdict "$R2N" PASS --repo "$F2" > /dev/null 2>&1; V2=$?
 FAKE_FILE=g1.txt FAKE_TAG=r4new $DP 4 --plan PLAN_G.md --via qwen --model fake/m --no-baseline --repo "$F4" > "$T/out2.txt" 2>&1; RC4=$?; R4N=$(rid "$T/out2.txt")
@@ -457,7 +473,6 @@ $DP --abort "$BP" --repo "$W" > /dev/null 2>&1
 $DP --begin 2 --label implementer --plan PLAN_G.md --repo "$W" > "$T/out.txt" 2>&1; BI=$(bid); sts "$W" "$SD" "$T/sts.bi.json"
 $DP --abort "$BI" --repo "$W" > /dev/null 2>&1
 FAKE_FILE=c1.txt FAKE_TAG=spi $DP 2 --plan PLAN_G.md --via pi --model opencode-go/x#high --no-baseline --repo "$W" > "$T/out.txt" 2>&1; RPI=$(rid)
-FAKE_FILE=c1.txt FAKE_TAG=sq $DP 2 --plan PLAN_G.md --via qwen --model fake/m --no-baseline --repo "$W" > "$T/out.txt" 2>&1; RQ=$(rid)
 FAKE_FILE=c1.txt FAKE_TAG=sg $DP 2 --plan PLAN_G.md --via qwen --model fake/m --repo "$W" > "$T/out.txt" 2>&1; RCG=$?; RG=$(nrid)
 conf 'disk_floor_gib = 1000000'
 FAKE_FILE=c1.txt FAKE_TAG=sd $DP 2 --plan PLAN_G.md --via qwen --model fake/m --no-baseline --repo "$W" > "$T/out.txt" 2>&1; RCD=$?; RDK=$(srid); conf
@@ -469,8 +484,8 @@ srow -f "$T/sts.bp.json" a1 "opened, worker unverified" "$BP" && ! srow -f "$T/s
   && ok "a --begin run, the planner's own included, shows opened, worker unverified, never started" || { bad "--begin runs $BP / $BI"; }
 srow a1 started "$RPI" && srow a1 worker-acknowledged "$RPI" && sev a1 worker-acknowledged "$RPI" | grep -qF "worker claim" \
   && ok "a pi run's DECISIONS line shows as worker-acknowledged, labeled a worker claim" || { bad "pi acknowledgement: $(rows a1 "$RPI")"; }
-grep -qF "DECISIONS: $SD" "$RUNS/$RQ/output.log" && srow a1 started "$RQ" && ! srow a1 worker-acknowledged "$RQ" && srow a1 "not observable" "$RQ" \
-  && ok "an opaque run never shows as acknowledged, even when its output carries the DECISIONS line" || { bad "opaque run: $(rows a1 "$RQ")"; }
+# an opaque run never shows as acknowledged, even when its output carries the DECISIONS line: section C's "5. the
+# replacement shows recorded, prepared, opened, started and resumed ..." (a qwen run whose output names its decision)
 [ $RCG -eq 6 ] && [ -n "$RG" ] && srow a1 "not launched" "$RG" && ! srow a1 started "$RG" && ! srow a1 resumed "$RG" \
   && [ $RCD -eq 125 ] && [ -n "$RDK" ] && ! srow a1 started "$RDK" && ! srow a1 resumed "$RDK" && [ ! -e "$T/started.sg" ] && [ ! -e "$T/started.sd" ] \
   && ok "runs refused because the acceptance already passes (not launched) or free disk is too low never show as started or resumed" \
@@ -588,14 +603,18 @@ def has(el, k, v):
     return v in el.attrs[k].split() if k == "class" else el.attrs[k] == v
 
 
-def query(path, tag, filters):
-    """The TAG elements that match every filter, in document order: NAME (the attribute is present), NAME=VALUE (equal;
-    for class, one of its classes) and ^NAME=VALUE or ^NAME (an ancestor matches)."""
+def parse(path):
     p = Parser()
     p.feed(open(path, encoding="utf-8", errors="replace").read())
     p.close()
+    return p.root
+
+
+def query(root, tag, filters):
+    """The TAG elements below ROOT that match every filter, in document order: NAME (the attribute is present),
+    NAME=VALUE (equal; for class, one of its classes) and ^NAME=VALUE or ^NAME (an ancestor matches)."""
     out = []
-    for el in p.root.walk():
+    for el in root.walk():
         if el.tag != tag:
             continue
         ok = True
@@ -664,15 +683,33 @@ elif cmd == "req":       # PORT METHOD PATH [nocookie] [noheader] [origin=O] [bo
     print(status)
 elif cmd == "hdr":       # NAME: that header of the last answer ("" when absent)
     print(" | ".join(v for k, v in json.load(open(T + "/r.headers")) if k == a[0].lower()))
-elif cmd == "q":         # FILE TAG [FILTER...] OUT: OUT is count, text, or @NAME[,@NAME...] ("-" for an absent one)
-    els, out = query(a[0], a[1], a[2:-1]), a[-1]
-    if out == "count":
-        print(len(els))
-    elif out == "text":
-        print("\n".join(" ".join(e.text().split()) for e in els))
-    else:
+elif cmd in ("q", "qm"):
+    # q FILE TAG [FILTER...] OUT: one line per element: OUT is count (one line), text, or @NAME[,@NAME...] ("-" for an
+    # absent one). qm FILE QUERY...: several q of one page in one process, for eval; each QUERY is one argument, the
+    # words VAR TAG [FILTER...] OUT, and prints VAR='value': q's lines joined by newlines as $(...) keeps them, or for
+    # VAR+ and VAR| each line followed by a space or a "|", as | tr '\n' ' ' and | tr '\n' '|' leave them.
+    import shlex
+    def lines(root, tag, filters, out):
+        els = query(root, tag, filters)
+        if out == "count":
+            return [str(len(els))]
+        if out == "text":
+            return [" ".join(e.text().split()) for e in els]
         names = [n.lstrip("@") for n in out.split(",")]
-        print("\n".join(":".join(e.attrs.get(n, "-") for n in names) for e in els))
+        return [":".join(e.attrs.get(n, "-") for n in names) for e in els]
+    if cmd == "q":
+        print("\n".join(lines(parse(a[0]), a[1], a[2:-1], a[-1])))
+    else:                # an unreadable page sets every VAR to "", as a failed q leaves $(...) empty
+        try:
+            root = parse(a[0])
+        except (OSError, ValueError):
+            root = None
+        for spec in a[1:]:
+            var, tag, *rest = spec.split()
+            end = {"+": " ", "|": "|"}.get(var[-1])
+            got = lines(root, tag, rest[:-1], rest[-1]) if root is not None else None
+            value = "" if got is None else "".join(g + end for g in got or [""]) if end else "\n".join(got).rstrip("\n")
+            print("%s=%s" % (var.rstrip("+|"), shlex.quote(value)))
 elif cmd == "race":      # PORT PATH BODY1 BODY2 DIR: BODY1 is posted and pauses at the commit point (DIR/commit.ready),
     port, res = int(a[0]), {}    # then BODY2 is posted, then DIR/commit.go; prints both statuses, in that order
     def post(n, body):
@@ -699,6 +736,8 @@ PY
 hp(){ python3 -I -B "$T/h.py" "$@"; }
 wr(){ hp req "$PORT" "$@"; }
 hq(){ hp q "$@"; }
+# hqm FILE QUERY...: several hq of one page in one Python start; use as eval "$(hqm FILE 'VAR TAG FILTER... OUT' ...)"
+hqm(){ hp qm "$@"; }
 in_(){ case "$1" in *"$2"*) return 0;; esac; return 1; }
 # tsum DIR...: one digest of every file and folder below DIR (path, size, mtime, bytes): equal digests, nothing written
 tsum(){ python3 -I -B - "$@" <<'PY'
@@ -754,13 +793,10 @@ $DP --begin 1 --label planner --plan PLAN_G.md --repo "$WU" > "$T/out.txt" 2>&1;
 srv w1 || { echo "setup failed: govern.py serve"; cat "$T/srv.w1.err"; exit 1; }
 
 TS=$(wr GET "/tasks/$TK/index.html")
-TREE=$(hq "$T/r.body" li class=assignment @data-assignment,@data-parent,@data-revision | tr '\n' ' ')
-LINK=$(hq "$T/r.body" a "href=decide/a2" count)
+eval "$(hqm "$T/r.body" 'TREE+ li class=assignment @data-assignment,@data-parent,@data-revision' 'LINK a href=decide/a2 count')"
 DS=$(wr GET "/tasks/$TK/decide/a2")
-OPTS=$(hq "$T/r.body" option ^id=assignment @value | tr '\n' ' '); SELD=$(hq "$T/r.body" option ^id=assignment selected @value)
-CHAN=$(hq "$T/r.body" p class=channel text); SCR=$(hq "$T/r.body" script @src | tr '\n' ' ')
-FORM=$(hq "$T/r.body" form id=decide @data-preview,@data-commit); CBD=$(hq "$T/r.body" button id=commit-btn disabled count)
-BAN=$(hq "$T/r.body" p class=live text)
+eval "$(hqm "$T/r.body" 'OPTS+ option ^id=assignment @value' 'SELD option ^id=assignment selected @value' 'CHAN p class=channel text' \
+  'SCR+ script @src' 'FORM form id=decide @data-preview,@data-commit' 'CBD button id=commit-btn disabled count' 'BAN p class=live text')"
 JS=$(wr GET /assets/decide.js); JST=$(hp hdr content-type)
 SINKS=$(grep -c -E 'innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function' "$T/r.body")
 WH=$(grep -c 'X-Concord-Govern' "$T/r.body")
@@ -777,15 +813,12 @@ UD=$(wr GET "/tasks/$TKU/decide"); UP=$(wr POST "/tasks/$TKU/decisions/preview" 
 
 SUM0=$(tsum "$RUNS" "$W")
 PS=$(wr POST "/tasks/$TK/decisions/preview" "body=$(bod amend a2 "$WORDS")"); P="$T/pv.html"; cp "$T/r.body" "$P"
-PV=$(hq "$P" section id=preview @data-ready,@data-expected-seq); KEY=$(hq "$P" section id=preview @data-key)
-AF=$(hq "$P" li class=affected @data-assignment,@data-revision-now,@data-revision-after | tr '\n' ' ')
-IND=$(hq "$P" li class=independent @data-assignment | tr '\n' ' ')
-RA2=$(hq "$P" li class=run ^data-assignment=a2 @data-run | tr '\n' ' ')
-RCK=$(hq "$P" li class=recheck @data-run | tr '\n' ' '); CRD=$(hq "$P" li class=credited @data-run | tr '\n' ' ')
-WRT=$(hq "$P" li class=written @data-run,@data-file | tr '\n' ' ')
-EXT=$(hq "$P" p class=external @data-recorded); GATE=$(hq "$P" p class=gate @data-gate)
-ETA=$(hq "$P" p class=eta @data-estimate); REDO=$(hq "$P" li class=redo @data-phase,@data-minutes | tr '\n' ' ')
-PCH=$(hq "$P" p class=channel text); WQ=$(hq "$P" blockquote class=words text); PSC=$(hq "$P" script count)
+eval "$(hqm "$P" 'PV section id=preview @data-ready,@data-expected-seq' 'KEY section id=preview @data-key' \
+  'AF+ li class=affected @data-assignment,@data-revision-now,@data-revision-after' 'IND+ li class=independent @data-assignment' \
+  'RA2+ li class=run ^data-assignment=a2 @data-run' 'RCK+ li class=recheck @data-run' 'CRD+ li class=credited @data-run' \
+  'WRT+ li class=written @data-run,@data-file' 'EXT p class=external @data-recorded' 'GATE p class=gate @data-gate' \
+  'ETA p class=eta @data-estimate' 'REDO+ li class=redo @data-phase,@data-minutes' 'PCH p class=channel text' \
+  'WQ blockquote class=words text' 'PSC script count')"
 SUM1=$(tsum "$RUNS" "$W")
 [ "$PS" = 200 ] && [ "$PV" = "yes:0" ] && [ ${#KEY} = 32 ] && [ -z "$(printf '%s' "$KEY" | tr -d '0-9a-f')" ] \
   && [ "$AF" = "a2:0:1 a4:0:1 " ] && [ "$IND" = "a1 a3 " ] && [ "$RA2" = "$R2 " ] && [ "$RCK" = "$R2 " ] && [ "$CRD" = "$R2 " ] \
@@ -795,8 +828,8 @@ SUM1=$(tsum "$RUNS" "$W")
   || bad "W2 preview $PS: ready:seq '$PV' key '$KEY' affected '$AF' independent '$IND' runs of a2 '$RA2' recheck '$RCK' credited '$CRD' written '$WRT' (want '$EXPW') external '$EXT' gate '$GATE' estimate '$ETA' (want '$EST') redo '$REDO' channel '$PCH' words '$WQ' scripts $PSC; records unchanged: $([ "$SUM1" = "$SUM0" ] && echo yes || echo no)"
 
 PS3=$(wr POST "/tasks/$TK/decisions/preview" "body=$(bod amend a2 'use blue' '"scope": {"files": ["../outside.txt"]}')"); cp "$T/r.body" "$T/pv3.html"
-WR3=$(hq "$T/pv3.html" li class=will-refuse @data-code | tr '\n' ' '); G3=$(hq "$T/pv3.html" p class=gate @data-gate)
-RY3=$(hq "$T/pv3.html" section id=preview @data-ready); SUM2=$(tsum "$RUNS" "$W")
+eval "$(hqm "$T/pv3.html" 'WR3+ li class=will-refuse @data-code' 'G3 p class=gate @data-gate' 'RY3 section id=preview @data-ready')"
+SUM2=$(tsum "$RUNS" "$W")
 [ "$PS3" = 200 ] && [ "$WR3" = "widens " ] && [ "$G3" = new-revision ] && [ "$RY3" = yes ] && [ "$SUM2" = "$SUM0" ] \
   && ok "W3. the preview names what the backend will refuse before the commit: an amend whose files leave the plan's is a refusal (widens) whose gate cost is a new plan revision; nothing is recorded" \
   || bad "W3 widening preview $PS3: refusals '$WR3' gate '$G3' ready '$RY3'; records unchanged: $([ "$SUM2" = "$SUM0" ] && echo yes || echo no)"
@@ -843,10 +876,8 @@ NEXT=$(if [ -f "$DECF" ]; then jl "$DECF" "len([r for r in m if r.get('task') ==
 
 FAKE_FILE=c1.txt FAKE_TAG=w8 $DP 2 --plan PLAN_G.md --via qwen --model fake/m --no-baseline --repo "$W" > "$T/out.txt" 2>&1; RW=$(rid)
 DPS=$(wr GET "/tasks/$TK/decisions/$D1"); DPG="$T/dp.html"; cp "$T/r.body" "$DPG"
-SA2=$(hq "$DPG" li class=state data-assignment=a2 @data-state | tr '\n' '|')
-SA4=$(hq "$DPG" li class=state data-assignment=a4 @data-state | tr '\n' '|')
-DCH=$(hq "$DPG" span class=v ^data-fact=channel text); DTX=$(hq "$DPG" span class=v ^data-fact=text text)
-DSC=$(hq "$DPG" script @src | tr '\n' ' ')
+eval "$(hqm "$DPG" 'SA2| li class=state data-assignment=a2 @data-state' 'SA4| li class=state data-assignment=a4 @data-state' \
+  'DCH span class=v ^data-fact=channel text' 'DTX span class=v ^data-fact=text text' 'DSC+ script @src')"
 [ "$DPS" = 200 ] && [ -n "$RW" ] && in_ "$SA2" "recorded|" && in_ "$SA2" "prepared|" && in_ "$SA2" "opened|" && in_ "$SA2" "started|" \
   && in_ "$SA2" "not observable|" && ! in_ "$SA2" worker-acknowledged && [ "$SA4" = "recorded|" ] \
   && [ "$DCH" = "advisory (no enforced approval exists)" ] && [ "$DTX" = "$WORDS" ] && [ "$DSC" = "/assets/live.js " ] \

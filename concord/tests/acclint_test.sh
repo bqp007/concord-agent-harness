@@ -157,9 +157,10 @@ run "echo '- edited by a harness executor' >> PLAN_D3.md" PLAN_D3.md; approve PL
 fi
 
 if sel E; then echo "== E. --review --files / --exclude / --packet"
-run "echo '# r' >> a.py; echo more >> docs/x.md"; RID=$(rid)
+# one run for E.1-E.6: big.py puts its whole change over the review cap, so --files must pick the small docs group
+run "echo '# r' >> a.py; echo more >> docs/x.md; python3 -c \"open('big.py','w').write(''.join('v_%04d = %r\\\\n' % (i, 'x' * 30) for i in range(8000)))\"; echo y > docs/y.md"; RID=$(rid)
 [ -n "$RID" ] || { echo "setup failed: run"; cat "$T/out.txt"; exit 1; }
-review "$RID" --files 'docs/*'; RC=$?; P="$(newest_review)/prompt.txt"
+C6=$(calls); review "$RID" --files 'docs/*'; RC=$?; RC6=$RC; N6=$(( $(calls) - C6 )); P="$(newest_review)/prompt.txt"
 [ $RC -eq 0 ] && grep -q '^+more$' "$P" && ! grep -q '^+# r$' "$P" && ok "E.1 --files 'docs/*': prompt holds the docs diff only" || { bad "E.1 rc=$RC $P: +more $(grep -c '^+more$' "$P" 2>/dev/null), +# r $(grep -c '^+# r$' "$P" 2>/dev/null)"; tail -3 "$T/out.txt"; }
 review "$RID" --files 'docs/*,a.py' --exclude 'docs/*'; RC=$?; P="$(newest_review)/prompt.txt"
 [ $RC -eq 0 ] && grep -q '^+# r$' "$P" && ! grep -q '^+more$' "$P" && ok "E.2 --files 'docs/*,a.py' --exclude 'docs/*': prompt holds a.py only" || { bad "E.2 rc=$RC $P: +more $(grep -c '^+more$' "$P" 2>/dev/null), +# r $(grep -c '^+# r$' "$P" 2>/dev/null)"; tail -3 "$T/out.txt"; }
@@ -167,12 +168,11 @@ C0=$(calls); review "$RID" --files 'nothing/*' --exclude zz; RC=$?
 [ $RC -eq 2 ] && [ "$(calls)" = "$C0" ] && has "no changed file matches --files nothing/* --exclude zz" && ok "E.3 no match: exit 2, message names both flags, no model call" || { bad "E.3 rc=$RC"; tail -2 "$T/out.txt"; }
 $DP --review "$RID" --packet --files 'docs/*' --repo "$R" > "$T/out.txt" 2>&1; RC=$?; PK=$(sed -n 's/^PACKET //p' "$T/out.txt" | head -1)
 [ $RC -eq 0 ] && [ -f "$PK" ] && grep -q '^+more$' "$PK" && ! grep -q '^+# r$' "$PK" && ok "E.4 --packet --files: packet holds the docs diff only" || { bad "E.4 packet rc=$RC"; tail -2 "$T/out.txt"; }
-run "python3 -c \"open('big.py','w').write(''.join('v_%04d = %r\\\\n' % (i, 'x' * 30) for i in range(8000)))\"; echo y > docs/y.md"; BIG=$(rid)
-C0=$(calls); review "$BIG"; RC=$?
+C0=$(calls); review "$RID"; RC=$?
 [ $RC -eq 2 ] && [ "$(calls)" = "$C0" ] && has "split the change, or use --packet for an Opus reviewer" && has "--files GLOB" \
   && ok "E.5 over the cap without --files: refused (exit 2) with the file groups, no model call" || { bad "E.5 rc=$RC"; tail -3 "$T/out.txt"; }
-C0=$(calls); review "$BIG" --files 'docs/*'; RC=$?
-[ $RC -eq 0 ] && [ "$(calls)" = "$((C0+1))" ] && ok "E.6 over the cap with --files on the small group: reviewer runs" || { bad "E.6 rc=$RC calls $C0->$(calls)"; tail -3 "$T/out.txt"; }
+# E.1's review: --files 'docs/*' of the same run, whose whole change is over the cap
+[ $RC6 -eq 0 ] && [ "$N6" = 1 ] && ok "E.6 over the cap with --files on the small group: reviewer runs" || bad "E.6 rc=$RC6 calls +$N6"
 fi
 
 echo "passed $pass, failed $fail"

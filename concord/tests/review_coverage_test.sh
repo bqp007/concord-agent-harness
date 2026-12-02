@@ -116,12 +116,9 @@ FAKE_RC=1 flash 201 fake/m --tier low; RC1=$?; cp "$T/out.txt" "$T/r201.txt"; st
 [ $RC1 -ne 0 ] && ! has ": REVIEWED" && [ $RC -eq 1 ] \
   && ok "a review process that exits 1 after printing a CLEAN answer: the review exits non-zero and the head is not REVIEWED" \
   || { bad "failed process credited: review rc=$RC1, status rc=$RC"; tail -2 "$T/r201.txt"; head -1 "$T/out.txt"; }
-newpr 202 g202.py 'g = 202\n'
-FAKE_GARBAGE=1 flash 202 fake/m --tier medium; RC1=$?
-D=$(sed -n 's/^PR REVIEW \([^ ]*\).*/\1/p' "$T/out.txt" | head -1)
-[ $RC1 -ne 0 ] && has "verdict UNPARSED" && [ -n "$D" ] && [ "$(mj "$RUNS/$D/meta.json" 'm["reviews"][-1].get("rc")')" = 0 ] \
-  && ok "an answer that never parses, after its retry: the review exits non-zero; the entry keeps UNPARSED and the exit status 0" \
-  || { bad "unparsed review rc=$RC1"; tail -2 "$T/out.txt"; }
+# "an answer that never parses, after its retry" went: pr_review makes the same call (a new PR, --tier medium, a fake
+# reviewer that answers prose twice) and checks the same three things; the keeper is pr_review "an answer that never
+# parses, after its one retry: the review exits 3; the entry keeps UNPARSED and the exit status 0".
 
 echo "== an answer with findings alone is no review"
 newpr 203 h203.py 'h = 203\n'
@@ -219,7 +216,7 @@ newpr 209 m209.py 'm = 209\n'; prjson 209 ', "state": "MERGED"'
 C0=$(calls); flash 209 fake/m --tier medium; RC1=$?
 [ $RC1 -eq 2 ] && [ "$(calls)" = "$C0" ] && has "MERGED" && ok "a merged PR is refused before any model call (exit 2)" || { bad "merged PR reviewed rc=$RC1"; tail -1 "$T/out.txt"; }
 newpr 210 m210.py 'm = 210\n'; printf '{"baseRefName": "main", "headRefName": "pr210", "title": "t", "body": "b"}\n' > "$T/pr210.json"
-flash 210 fake/m --tier medium; RC1=$?
+CONCORD_PR_HEAD_WAIT_S=0 flash 210 fake/m --tier medium; RC1=$?      # the exit code is the check, not the 2 s between the two tries
 [ $RC1 -eq 75 ] && ok "gh reports no headRefOid: exit 75 (unverified head), as when it reports another head" || { bad "missing gh head rc=$RC1"; tail -1 "$T/out.txt"; }
 
 echo "== a retarget that keeps the merge base starts the coverage over"
