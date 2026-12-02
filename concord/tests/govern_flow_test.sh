@@ -68,7 +68,9 @@ OK = "acceptance after run: 1 of 1 passed\n"
 iso = lambda t: datetime.fromtimestamp(t, timezone.utc).isoformat()
 run("P1a", "P", 1, T0 + 100, 30, "PASS", None, T0 + 200, "report\n" + OK,
     meta_extra={"reviews": [{"reviewer": "reviewer-opus55", "verdict": "CLEAN", "at": iso(T0 + 390)}]})
-run("P2a", "P", 2, T0 + 300, 30, "FAIL", "BLOCKED", T0 + 360, "report\nEXECUTOR BLOCKED: Which config file wins? %s\n" % SUFFIX)
+# P2a: its FAIL verdict judged no acceptance results; a later --grade stored results for the close
+run("P2a", "P", 2, T0 + 300, 30, "FAIL", "BLOCKED", T0 + 360, "report\nEXECUTOR BLOCKED: Which config file wins? %s\n" % SUFFIX,
+    meta_extra={"acceptance": ["true"], "verdict_after_rc": [], "acceptance_after_rc": [0]})
 run("P3a", "P", 3, T0 + 320, 30, "FAIL", "BLOCKED", T0 + 370, "report\nEXECUTOR BLOCKED: Use <b>x</b> or y? %s\n" % SUFFIX)
 run("P2b", "P", 2, T0 + 400, 30, "PASS", None, T0 + 460, "report\n" + OK)
 run("P3b", "P", 3, T0 + 500, report=NOT_RUN, aborted=T0 + 501)
@@ -154,11 +156,12 @@ w5 = p.why("future-5")
 check("V2 a phase with no run waits for the phases not done: 3 and 4 (2 passed)", p.st("future-5") == "future"
       and re.search(r"\b3\b", w5) and re.search(r"\b4\b", w5) and not re.search(r"\b2\b", w5), w5)
 
-exp = {"P1a": "ok ok ok", "P4a": "run none none", "S1c": "ok fail fail", "S1d": "ok fail fail", "S2a": "ok none wait"}
+exp = {"P1a": "ok ok ok", "P2a": "ok none fail", "P4a": "run none none", "S1c": "ok fail fail", "S1d": "ok fail fail", "S2a": "ok none wait"}
 got = {k: (p if k[0] == "P" else s).at(rn(k), "data-loop") for k in exp}
 check("V3 loop dots ran, graded, verdict: a passed and a FAILED grading line in records without acceptance results, "
       "a record whose acceptance results passed 1 of 2 (graded fail by acceptance_tally, its grading line past the "
-      "report excerpt), an open run, a verdict awaited on a run whose acceptance did not run (no results: none)", got == exp, {k: v for k, v in got.items() if v != exp[k]})
+      "report excerpt), a FAIL whose verdict judged no results although a later grade stored some (none), an open run, "
+      "a verdict awaited on a run whose acceptance did not run (no results: none)", got == exp, {k: v for k, v in got.items() if v != exp[k]})
 
 check("V4 an ask is done once its phase ran again, and stays open after a retry refused before launch",
       p.st(a2) == "done" and RUN["P2b"] in p.why(a2) and p.st(a3) == "needs", (p.st(a2), p.why(a2), p.st(a3)))

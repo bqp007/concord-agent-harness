@@ -8544,6 +8544,7 @@ def find_run(root, run_id, want="any"):
     run_dir = latest_run(root, want)
     if run_dir is None:
         die(f"no {want if want != 'any' else ''} delegated run found in this checkout".replace("  ", " ").replace("endable", "open")
+            .replace("shown", "reported")
             + (" (aborted runs are skipped)" if want == "endable" else ""))
     return run_dir
 
