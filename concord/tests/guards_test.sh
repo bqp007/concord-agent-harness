@@ -262,13 +262,18 @@ fi
 if sel X; then
 echo "== an aborted run cannot be ended"
 $DP --begin 1 --label implementer --plan PLAN_G.md --no-baseline --repo "$R" > "$T/out.txt" 2>&1; BA=$(bid)
-{ [ -n "$BA" ] && $DP --abort "$BA" --repo "$R" > /dev/null 2>&1; } || { echo "setup failed: --begin, --abort"; cat "$T/out.txt"; exit 1; }
+[ -n "$BA" ] || { echo "setup failed: --begin"; cat "$T/out.txt"; exit 1; }
+# The run is marked aborted while this checkout's lock still holds it: what an --abort in another checkout leaves when
+# the run's own checkout was missing then (it can release only its own checkout's lock). The lock-holder test of --end
+# passes here, so only the aborted-run guard can refuse; its own refusal is run_lifecycle_test.sh D's.
+date +%s > "$RUNS/$BA/aborted"
 snap(){ ( cd "$RUNS/$BA" && find . -type f | sort | xargs shasum ); }
 S0=$(snap); $DP --end last --repo "$R" > "$T/out.txt" 2>&1; RC=$?
-[ $RC -ne 0 ] && [ "$(snap)" = "$S0" ] && [ ! -e "$RUNS/$BA/meta.json" ] && ok "--end last after --abort exits non-zero and writes nothing for the aborted run" \
+[ $RC -ne 0 ] && [ "$(snap)" = "$S0" ] && [ ! -e "$RUNS/$BA/meta.json" ] && ok "--end last passes over an aborted run that still holds its lock: non-zero, nothing written for it" \
   || { bad "--end last on an aborted run: rc=$RC"; tail -2 "$T/out.txt"; }
 $DP --end "$BA" --repo "$R" > "$T/out.txt" 2>&1; RC=$?
-[ $RC -eq 2 ] && [ "$(snap)" = "$S0" ] && ok "--end <id> on an aborted run is refused (exit 2) and writes nothing" || { bad "--end $BA on an aborted run: rc=$RC"; tail -2 "$T/out.txt"; }
+[ $RC -eq 2 ] && [ "$(snap)" = "$S0" ] && ok "--end <id> of an aborted run that still holds its lock is refused (exit 2) and writes nothing" || { bad "--end $BA on an aborted run: rc=$RC"; tail -2 "$T/out.txt"; }
+$DP --abort "$BA" --repo "$R" > /dev/null 2>&1        # its lock refuses no later section
 # a run of another shell that is still starting (register_run's placeholder state, before its baseline ends) is not ended
 BS="$(date +%Y%m%d-%H%M%S)-implementer-p9"; mkdir -p "$RUNS/$BS"
 python3 -c 'import json, os, sys, time; json.dump({"run_id": sys.argv[2], "repo": os.path.realpath(sys.argv[3]), "plan": "PLAN_G.md", "phase": "9", "started": time.time(), "registering": True}, open(sys.argv[1], "w"))' \
@@ -342,6 +347,11 @@ python3 "$T/concord/wt.py" fork TD 1 --repo "$D" > /dev/null 2>&1; DF="$D/.claud
 FAKE_ACTIONS=true $DP 1 --plan PLAN_D.md --via qwen --model fake/m --no-baseline --repo "$DF" > "$T/out.txt" 2>&1; RC=$?
 [ $RC -eq 10 ] && has "DRIFT BLOCK" && ok "a run in a wt.py fork is gated by the ticket checkout's drift (exit 10)" \
   || { bad "fork rc=$RC"; tail -2 "$T/out.txt"; }
+# the block above stands: owner's words open a --begin past it, and the session run records them (cmd_begin's own code)
+$DP --begin 1 --label implementer --plan PLAN_D.md --no-baseline --repo "$D" --user-approved "begin past b.py" > "$T/out.txt" 2>&1; RC=$?; B=$(bid)
+[ $RC -eq 0 ] && [ -n "$B" ] && grep -qs "user approved: begin past b.py" "$D/.git/concord/$B/state.json" \
+  && ok "a --begin the owner's words let past a DRIFT BLOCK records those words in its run" || { bad "--begin owner words rc=$RC"; tail -2 "$T/out.txt"; }
+[ -z "$B" ] || $DP --abort "$B" --repo "$D" > /dev/null 2>&1
 # A hook tick reads drift.json only once it holds drift.lock, and keeps the lock until its save. The tick pauses
 # twice: before it takes the lock (test pause "drift"), where an approval writes drift.json (early.py); and at its
 # measure (a git shim on `git diff --numstat`, inside the lock), where a second approval must find the lock held, wait,

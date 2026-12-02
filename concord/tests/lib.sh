@@ -18,7 +18,8 @@ PY
 approve(){ local plan=$1 repo=${2:-${R:-}} ph=${3:-1}
   $DP --lint "$ph" --plan "$plan" --repo "$repo" > "$T/approve.lint" 2>&1 \
     || { echo "setup failed: --lint $plan"; cat "$T/approve.lint"; return 1; }
-  printf 'VERDICT: APPROVE\nPLAN-HASH: %s\n' "$(vhash "$repo/$plan")" > "$T/approve.txt"
+  # the plan read --lint wrote is <runs root>/plan-reads/<PLAN-HASH>.md: quote the hash the dispatcher just computed
+  printf 'VERDICT: APPROVE\nPLAN-HASH: %s\n' "$(sed -n 's|^PLAN-READ: .*/\([0-9a-f]*\)\.md$|\1|p' "$T/approve.lint")" > "$T/approve.txt"
   $DP --plan-verdict "$T/approve.txt" --plan "$plan" --repo "$repo" > "$T/approve.out" 2>&1 \
     || { echo "setup failed: --plan-verdict $plan"; cat "$T/approve.out"; return 1; }
 }
