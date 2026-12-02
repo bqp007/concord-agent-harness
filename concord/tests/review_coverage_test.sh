@@ -284,10 +284,18 @@ case "$G1" in *"below its tier"*) [ "$N1" = not-pass ] \
   && ok "a medium phase with one flash CLEAN review stores review gaps (reviewed below its tier), and its review node is not pass" \
   || bad "flash-only review node: '$N1'";; *) bad "flash-only review_gaps: $G1 (node '$N1')";; esac
 $DP --review "$X15" --packet --repo "$CV" > "$T/pk.txt" 2>&1 || { echo "setup failed: packet"; cat "$T/pk.txt"; exit 1; }
+# a model review runs beside reviewer-opus55, as at high risk: it reads meta.json before the opus answer is recorded
+# and records its own answer after it
+K15=$(wc -l < "$T/qwen_calls")
+FAKE_ACTIONS="while [ ! -f '$T/go15' ]; do sleep 0.1; done; cat '$T/clean.txt'" \
+  $DP --review "$X15" --via qwen --model fake/m --repo "$CV" > "$T/bg15.txt" 2>&1 & BG15=$!
+w=0; while [ "$(wc -l < "$T/qwen_calls")" -le "$K15" ] && [ $w -lt 300 ]; do sleep 0.1; w=$((w+1)); done
 cp "$T/clean.txt" "$T/c15.txt"; record "$X15" concord:reviewer-opus55 "$T/c15.txt" "$CV" > "$T/rec.txt" 2>&1 || { echo "setup failed: record"; cat "$T/rec.txt"; exit 1; }
+touch "$T/go15"; wait $BG15 || { echo "setup failed: the model review beside it"; cat "$T/bg15.txt"; exit 1; }
 G2=$(mj "$CV/.git/concord/$X15/meta.json" "(m.get('review_gaps') or {}).get('gaps')"); N2=$(node15)
-[ "$G2" = "[]" ] && [ "$N2" = pass ] && ok "after a reviewer-opus55 CLEAN review its stored gaps are empty and the review node is pass" \
-  || bad "opus55 review: gaps $G2, node '$N2'"
+[ "$G2" = "[]" ] && [ "$N2" = pass ] \
+  && ok "after a reviewer-opus55 CLEAN review, recorded while a model review ran beside it, the stored gaps are empty and the review node is pass" \
+  || bad "opus55 review beside a model review: gaps $G2, node '$N2'"
 
 echo "passed $pass, failed $fail"
 [ $fail -eq 0 ]

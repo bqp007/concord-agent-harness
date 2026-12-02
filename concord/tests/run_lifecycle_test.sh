@@ -439,9 +439,10 @@ $DP --end "$P1" --repo "$R" > "$T/out.txt" 2>&1; RC=$?
 newrepo p3 "$(phase 1 'Acceptance:\n- `true`')"
 run 1; RC=$?; P3=$(sed -n 's/^NOT RUN \([^:]*\):.*/\1/p' "$T/out.txt" | head -1)
 $DP --show "$P3" --repo "$R" > "$T/show.txt" 2>&1; RS=$?; $DP --abort "$P3" --repo "$R" > "$T/out.txt" 2>&1; RA=$?
-[ $RC -eq 6 ] && [ $RS -eq 0 ] && grep -q "^NOT RUN $P3:" "$T/show.txt" && [ $RA -eq 2 ] \
-  && ok "P a run refused before launch is closed, not cut: --show prints its report and --abort refuses it" \
-  || { bad "P refusal: run rc=$RC, --show rc=$RS, --abort rc=$RA"; cat "$T/show.txt" "$T/out.txt"; }
+verdict "$P3" FAIL; RV=$?
+[ $RC -eq 6 ] && [ $RS -eq 0 ] && grep -q "^NOT RUN $P3:" "$T/show.txt" && [ $RA -eq 2 ] && [ $RV -eq 2 ] \
+  && ok "P a run refused before launch is closed, not cut: --show prints its report; --abort and --verdict refuse it" \
+  || { bad "P refusal: run rc=$RC, --show rc=$RS, --abort rc=$RA, --verdict rc=$RV"; cat "$T/show.txt" "$T/out.txt"; }
 fi
 
 echo
