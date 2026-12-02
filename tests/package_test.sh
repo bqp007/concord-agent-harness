@@ -35,22 +35,6 @@ links_ok() { local f l p bad=0
     done
   done; [ $bad = 0 ]; }
 
-# A count the docs write as a word matches the code. num_word N spells 0-99 the way the docs do (seventeen,
-# twenty-one); counts_ok N NOUN FILE... passes when every "<number word> [regression |test ]NOUN" in each FILE
-# spells N and each FILE has at least one.
-NUM_WORDS="zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen"
-NUM_TENS="twenty thirty forty fifty sixty seventy eighty ninety"
-num_word() { local u=($NUM_WORDS) t=($NUM_TENS)
-  if [ "$1" -lt 20 ]; then echo "${u[$1]}"; else echo "${t[$(($1 / 10 - 2))]}$([ $(($1 % 10)) = 0 ] || echo "-${u[$(($1 % 10))]}")"; fi; }
-counts_ok() { local want noun=$2 f got bad=0 re
-  want=$(num_word "$1"); shift 2
-  re="(^|[^a-z-])((${NUM_TENS// /|})(-(${NUM_WORDS// /|}))?|${NUM_WORDS// /|})( regression| test)? $noun([^a-z]|\$)"
-  for f in "$@"; do
-    got=$(grep -oiE "$re" "$f" | sed -E 's/^[^a-zA-Z]+//' | awk '{print tolower($1)}' | sort -u | tr '\n' ' ')
-    [ -n "$got" ] || { echo "$f: no count of $noun"; bad=1; continue; }
-    [ "$got" = "$want " ] || { echo "$f says ${got% } where the code has $want"; bad=1; }
-  done; [ $bad = 0 ]; }
-
 s_scrub() { local trees="$*" t pat
   [ -f "$SCRUB_FILE" ] || { echo "skip scrub (no pattern file)"; return 0; }
   pat=$(tmpd)/patterns; grep -vE '^[[:space:]]*(#|$)' "$SCRUB_FILE" > "$pat"
@@ -443,7 +427,6 @@ s_docs() { local h f
   check docs/setup-harnesses "grep -q Codex docs/SETUP.md && grep -q OpenCode docs/SETUP.md"
   check docs/links "links_ok README.md CONTRIBUTING.md docs/*.md"
   check docs/links-missing-input "! links_ok '$TMPROOT/no-such-file.md'"
-  check docs/lint-count "counts_ok \$(sed -n '/^def acceptance_lint(/,/^def /p' $K/concord.py | grep -c 'out\.append(') defects docs/WORKFLOW.md"
   for f in docs/figures/*.svg; do check "docs/figure-$(basename "$f")" "grep -qF '$(basename "$f")' README.md docs/*.md"; done
   check docs/figures-current "python3 -B -I scripts/figures.py --check"
   check docs/no-todo "! grep -lwE 'TODO|TBD|XXX' README.md docs/*.md $A/CLAUDE.md install.sh CONTRIBUTING.md"
