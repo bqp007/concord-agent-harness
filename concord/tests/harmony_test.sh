@@ -184,9 +184,9 @@ setup5; printf 'changed\n' > "$C/commands/delegate.md"; printf 'n\n' > "$S/agent
 setup5; printf '# other\n' >> "$M/concord/concord.py"; chk
 [ $RC -eq 0 ] && has "release   dispatcher: differs from $M/concord/concord.py; install both from one checkout (bash $M/install.sh, then update the plugin)" \
   && ok "5 the dispatcher differs from the plugin's source checkout" || { bad "5 dispatcher drift rc=$RC"; grep release "$T/out.txt"; }
-setup5; printf '# other\n' >> "$M/concord/concordlib/__init__.py"; chk
+setup5; mkdir -p "$M/concord/concordlib/view/assets"; printf 'a {}\n' > "$M/concord/concordlib/view/assets/x.css"; chk
 [ $RC -eq 0 ] && has "release   dispatcher: differs from $M/concord/concord.py; install both from one checkout (bash $M/install.sh, then update the plugin)" \
-  && ok "5 a package module differs from the plugin's source checkout: the dispatcher line says so" || { bad "5 package drift rc=$RC"; grep release "$T/out.txt"; }
+  && ok "5 a file below the package's first folder differs from the plugin's source checkout: the dispatcher line says so" || { bad "5 package drift rc=$RC"; grep release "$T/out.txt"; }
 setup5; rm "$P/installed_plugins.json"; chk
 [ $RC -eq 0 ] && has "release   not checked: no concord@concord in $P/installed_plugins.json" && [ "$(grep -c '^release' "$T/out.txt")" = 1 ] \
   && ok "5 no plugin installed: one 'not checked' line, exit 0" || { bad "5 no install rc=$RC"; grep release "$T/out.txt"; }
