@@ -127,7 +127,7 @@ The live pages update themselves. Start `serve` in your own terminal: inside Cla
 | `concord/concord.py` | The dispatcher's command line |
 | `concord/wt.py` | One git worktree per ticket |
 | `concord/govern.py` | The command line of the governance view: the records as static or live pages, and the owner's decision control |
-| `concord/concordlib/` | The modules of all three: plans, records and rules at the bottom, then runs, grading, reviews, the PR gate and the view |
+| `concord/concordlib/` | The modules of all three: plans, records and rules, runs and their grading, reviews and the PR gate, the test report and the view |
 | `concord/*.md`, `*.conf` | Executor contract, review task, plan format, model registry, settings |
 | `adapters/claude-code/` | The plugin: command, skills, agents, hook rules |
 | `concord/tests/`, `tests/` | Suites and repository checks |

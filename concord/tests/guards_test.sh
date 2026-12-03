@@ -160,8 +160,9 @@ mkv v7; { printf '# Plan\nSize: ~4 lines\n\n'; phase 1 '' 'grep -q 2 a.py'; } > 
 vbegin 1; RC=$?; [ $RC -eq 0 ] && vabort
 approve PLAN_V.md "$V"; vbegin 1 --no-baseline; RC2=$?; [ $RC2 -eq 0 ] && vabort
 [ $RC -eq 11 ] && [ $RC2 -eq 0 ] && ok "a plan with no Tier: line needs an APPROVE (exit 11, then 0 once approved)" || bad "plan without Tier:: rc=$RC then $RC2"
-mkv v8; vbegin 1 --user-approved "go on after the drift"; RC=$?; [ $RC -eq 0 ] && vabort
-[ $RC -eq 11 ] && ok "no owner words open the verifier gate: --begin --user-approved on an unverified plan exits 11" || bad "--user-approved on an unverified plan: rc=$RC"
+mkv v8; approve PLAN_V.md "$V"; printf '\nedited after the APPROVE\n' >> "$V/PLAN_V.md"
+vbegin 1 --user-approved "go on after the drift"; RC=$?; [ $RC -eq 0 ] && vabort
+[ $RC -eq 11 ] && ok "no owner words open the verifier gate: --begin --user-approved on a plan edited after its APPROVE exits 11" || bad "--user-approved on an edited plan: rc=$RC"
 fi
 
 if sel R; then

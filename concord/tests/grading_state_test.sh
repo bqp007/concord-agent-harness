@@ -77,9 +77,10 @@ endedrepo
 chmod 600 "$R/README.md"; verdict; RC=$?
 [ $RC -eq 7 ] && grep -qF "README.md" "$T/v.txt" && ok "a permission change of a tracked file after the run refuses PASS (exit 7), naming it" \
   || { bad "chmod 600 README.md after --end: PASS rc=$RC"; cat "$T/v.txt"; }
-chmod 644 "$R/README.md"; git -C "$R" add a.py; verdict; RC=$?
-[ $RC -eq 7 ] && grep -qF "a.py (staged)" "$T/v.txt" && ok "an index change after the run refuses PASS (exit 7), naming the path" \
-  || { bad "git add a.py after --end: PASS rc=$RC"; cat "$T/v.txt"; }
+chmod 644 "$R/README.md"; git -C "$R" add a.py; verdict; RC=$?; grade; RC2=$?
+[ $RC -eq 7 ] && grep -qF "a.py (staged)" "$T/v.txt" && [ $RC2 -eq 7 ] && grep -qF "a.py (staged)" "$T/g.txt" \
+  && ok "an index change after the run refuses PASS and --grade (exit 7), naming the path" \
+  || { bad "git add a.py after --end: PASS rc=$RC, --grade rc=$RC2"; cat "$T/v.txt" "$T/g.txt"; }
 newrepo r12b 'grep -q 2 a.py' 'a.py, local.cfg'; printf 'local.cfg\n' >> "$R/.gitignore"; git -C "$R" commit -qam ignore
 begin; echo 'x = 2' > "$R/a.py"; echo 'k = 1' > "$R/local.cfg"; end
 echo 'k = 2' > "$R/local.cfg"; verdict; RC=$?

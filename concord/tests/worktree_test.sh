@@ -57,11 +57,11 @@ $DP --begin 1 --label implementer --plan PLAN_T.md --repo "$W1" > "$T/s3.txt" 2>
   || { bad "sibling tickets: T1 before its approval rc=$RS1, T2 after T1's approval rc=$RS2, T1 after its own approval rc=$RS3"; tail -2 "$T/s2.txt"; }
 approve PLAN_T.md "$W2"
 echo "== parallel runs: T1 and T2 at once, main too"
-# T1 holds its lock until $T/release exists (at most 30 s), so the same-checkout block does not depend on runner speed.
-FAKE_ACTIONS="i=0; while [ ! -e '$T/release' ] && [ \$i -lt 300 ]; do sleep 0.1; i=\$((i+1)); done; echo y >> a.py" \
+# T1 holds its lock until $T/release exists (at most 2 min), so the same-checkout block does not depend on runner speed.
+FAKE_ACTIONS="i=0; while [ ! -e '$T/release' ] && [ \$i -lt 1200 ]; do sleep 0.1; i=\$((i+1)); done; echo y >> a.py" \
   $DP 1 --plan PLAN_T.md --via qwen --model fake/m --no-baseline --repo "$W1" > "$T/r1.txt" 2>&1 & P1=$!
 L1="$(git -C "$W1" rev-parse --path-format=absolute --git-dir)/concord.lock"
-i=0; until [ -e "$L1" ] || [ $i -ge 100 ]; do sleep 0.1; i=$((i+1)); done
+i=0; until [ -e "$L1" ] || [ $i -ge 600 ]; do sleep 0.1; i=$((i+1)); done
 FAKE_ACTIONS='echo y >> a.py' $DP 1 --plan PLAN_T.md --via qwen --model fake/m --no-baseline --repo "$W2" > "$T/r2.txt" 2>&1; R2=$?
 FAKE_ACTIONS='echo y >> a.py' $DP 1 --plan PLAN_T.md --via qwen --model fake/m --no-baseline --repo "$M" > "$T/r3.txt" 2>&1; R3=$?
 FAKE_ACTIONS='true' $DP 1 --plan PLAN_T.md --via qwen --model fake/m --no-baseline --repo "$W1" > "$T/r4.txt" 2>&1; R4=$?
@@ -75,9 +75,9 @@ grep "OUT OF SCOPE" "$T/r3.txt" | grep -qv ": none" && bad "main run flagged out
 echo "== lock per set of files: disjoint runs share a checkout (2026-11-15, kit-flow)"
 printf '# Plan\n## Test plan\n| Behavior | Existing tests | Action | Home |\n|---|---|---|---|\n| b | none | ADD | b.py |\n| c | none | ADD | c.py |\n\n## Phase 1 - change a\nExecutor: deepseek-flash\nFiles: a.py\nFollow-through: docs/**\nAcceptance:\n- `grep -q y a.py b.py c.py`\n\n## Phase 2 - make b\nExecutor: deepseek-flash\nFiles: b.py, z.py, c.py\nAcceptance:\n- `grep -q y b.py`\n\n## Phase 3 - no Files\nExecutor: deepseek-flash\nAcceptance:\n- `true`\n\n## Phase 4 - document d\nExecutor: deepseek-flash\nFiles: d.py\nFollow-through: docs/a.md\nAcceptance:\n- `grep -q y d.py`\n' > "$W1/PLAN_F.md"; printf 'c\n' > "$W1/c.py"
 approve PLAN_F.md "$W1"
-FAKE_ACTIONS="i=0; while [ ! -e '$T/release2' ] && [ \$i -lt 300 ]; do sleep 0.1; i=\$((i+1)); done; echo y >> a.py" \
+FAKE_ACTIONS="i=0; while [ ! -e '$T/release2' ] && [ \$i -lt 1200 ]; do sleep 0.1; i=\$((i+1)); done; echo y >> a.py" \
   $DP 1 --plan PLAN_F.md --via qwen --model fake/m --no-baseline --repo "$W1" > "$T/f1.txt" 2>&1 & PF=$!
-i=0; until [ -e "$L1" ] || [ $i -ge 100 ]; do sleep 0.1; i=$((i+1)); done
+i=0; until [ -e "$L1" ] || [ $i -ge 600 ]; do sleep 0.1; i=$((i+1)); done
 printf 'z\n' > "$W1/z.py"; FAKE_ACTIONS='echo y > b.py; rm z.py; echo y >> c.py' $DP 2 --plan PLAN_F.md --via qwen --model fake/m --no-baseline --repo "$W1" > "$T/f2.txt" 2>&1; F2=$?
 FAKE_ACTIONS='true' $DP 3 --plan PLAN_F.md --via qwen --model fake/m --no-baseline --repo "$W1" > "$T/f3.txt" 2>&1; F3=$?
 FAKE_ACTIONS='true' $DP 4 --plan PLAN_F.md --via qwen --model fake/m --no-baseline --repo "$W1" > "$T/f5.txt" 2>&1; F5=$?
