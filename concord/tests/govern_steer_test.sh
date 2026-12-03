@@ -69,6 +69,7 @@ nrid(){ sed -n 's/^NOT RUN \([^ :]*\).*/\1/p' "${1:-$T/out.txt}" | head -1; }
 srid(){ sed -n 's/^delegate: started \([^:]*\):.*/\1/p' "${1:-$T/out.txt}" | head -1; }
 conf(){ cp -p "$SRC/executors.conf" "$T/concord/executors.conf"; fake_env; for l in "$@"; do printf '%s\n' "$l" >> "$T/concord/executors.conf"; done; }
 conf
+python3 -m compileall -q "$T/concord"              # nothing caches bytecode here: compiled once, every command starts faster
 # js FILE EXPR: EXPR of the JSON in FILE (bound to m); jl FILE EXPR: the same for a JSON-lines file (m: the list of
 # its readable lines)
 js(){ python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); print(eval(sys.argv[2], {"m": m}))' "$1" "$2" 2>&1; }
@@ -155,9 +156,7 @@ Acceptance:
 - `test -s g1.txt`
 EOF
 }
-M="$T/main"; mkdir -p "$M"
-( cd "$M" && git init -q && printf 'readme\n' > README.md \
-  && printf '.claude/\n' > .gitignore && git add -A && git commit -qm init ) || setup_failed "main repository"
+M="$T/main"; gitrepo "$M" 'printf "readme\n" > README.md'
 RUNS="$M/.git/concord"
 DECF="$RUNS/governance/decisions.jsonl"; ASGF="$RUNS/governance/assignments.jsonl"
 # ticket NAME: a ticket worktree of the main repository at $M/.claude/worktrees/NAME holding PLAN_G.md, approved
@@ -302,7 +301,7 @@ der "$W"
   && [ "$(dv "[(a, m[a]['holds']) for a in ('a2', 'a4')]")" = "[('a2', ['$H2']), ('a4', ['$H2'])]" ] \
   && ok "once phase 3 passes, a release naming the pause clears it; the owner-only hold survives the same request (channel reason: cmux)" \
   || { bad "release: verdict rc=$RV $S13 $RELD / $S14 $CH"; }
-printf '{"id": "d99", "task": "%s", "seq": 6, "kind": "rel' "$TK" >> "$DECF"      # an append torn by a crash
+printf '{"id": "d99", "task": "%s", "seq": 6, "kind": "rel' "$TK" >> "$DECF"      # made by hand: an append torn by a crash
 S15=$(decide "$W" "$(rq release a2 'release the pause' 4 k12 "\"hold\": \"$H1\"")"); SEQ15=$(dec "m['decision']['seq']")
 der "$W"; AFTER=$(dv "[(a, m[a]['rev'], m[a]['holds']) for a in ('a2', 'a3', 'a4')]")
 gb 2 --label implementer; RB2=$?; [ $RB2 -eq 0 ] && $DP --abort "$(bid)" --repo "$W" > /dev/null 2>&1
@@ -546,9 +545,7 @@ if sel P; then echo "== P. the view reads an approved plan's phases as the dispa
 # Phase 2 quotes an example plan in a fence, and Phase 3 writes After and Files as lists. The dispatcher's reading:
 # phases 1 to 3 (a heading inside a fence is no phase), Phase 3 waits for 1 and 2 (est_after: a bullet line ends an
 # item, and "Phase 2" names phase 2), and Phase 3's Files are both items (parse_scope).
-PR="$T/prepo"; mkdir -p "$PR"
-( cd "$PR" && git init -q && printf 'readme\n' > README.md \
-  && git add -A && git commit -qm init ) || setup_failed "P repository"
+PR="$T/prepo"; gitrepo "$PR" 'printf "readme\n" > README.md'
 cat > "$PR/PLAN_P.md" <<'EOF'
 # Plan P
 
@@ -638,9 +635,7 @@ if sel V; then echo "== V. the view's phase states and try numbers are the dispa
 # Phase 2 runs and gets FAIL --cause EXECUTOR, Phase 3 (the planner's) passes in a session and a second --begin stays
 # open. The dispatcher says NOT RUN, FAIL and OPEN (phase_states); the refusal is no try and the open retry is try 2
 # (counted_run).
-VR="$T/vrepo"; mkdir -p "$VR"
-( cd "$VR" && git init -q && printf 'readme\n' > README.md \
-  && git add -A && git commit -qm init ) || setup_failed "V repository"
+VR="$T/vrepo"; gitrepo "$VR" 'printf "readme\n" > README.md'
 cat > "$VR/PLAN_V.md" <<'EOF'
 # Plan V
 
