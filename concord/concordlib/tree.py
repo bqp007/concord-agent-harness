@@ -652,6 +652,7 @@ def outside_files(repo):
     home = Path.home()
     for pat in (HERE.glob("*.py"), HERE.glob("*.md"), HERE.glob("*.conf"), HERE.glob("__pycache__/*"),
                 _rel_files(HERE / "concordlib").values(),
+                HERE.glob("concordlib/**/*/*"),                        # also the files behind a symlinked folder of it
                 [NOTES_DIR / f"{repo_name(repo)}.md", home / ".claude" / "CLAUDE.md", home / ".claude" / "settings.json"],
                 (home / ".claude").glob("agents/*"), (home / ".claude").glob("commands/*"),
                 (home / ".claude").glob("hooks/*"), (home / ".config" / "opencode").glob("*.json"),

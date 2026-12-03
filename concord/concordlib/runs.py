@@ -944,9 +944,10 @@ def cmd_abort(args):
     aborted there."""
     repo = repo_root(args.repo or os.getcwd())
     run_dir = find_run(repo, args.abort, want="open")
-    made_in = Path(str((read_json(run_dir / "state.json") or {}).get("repo") or ""))
-    if str(made_in) not in ("", ".") and made_in.is_dir() and made_in.resolve() != repo.resolve():
-        die(f"{run_dir.name} was begun in {made_in}, not in {repo}; run --abort there")
+    with contextlib.suppress(OSError):                         # a checkout that cannot be looked up keeps no run open
+        made_in = Path(str((read_json(run_dir / "state.json") or {}).get("repo") or ""))
+        if str(made_in) not in ("", ".") and made_in.is_dir() and made_in.resolve() != repo.resolve():
+            die(f"{run_dir.name} was begun in {made_in}, not in {repo}; run --abort there")
     stop_executor(repo, run_dir.name)
     lock = lock_file(repo)
     if lock.exists():

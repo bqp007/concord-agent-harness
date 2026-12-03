@@ -54,7 +54,7 @@ run 'echo y >> a.py; echo w >> b.py; rm c.py; git add a.py; echo "# edited" >> P
   mkdir -p docs lib; echo d > docs/new.md; echo b > lib/CMakeLists.txt; echo n > NOTES.md
   echo hacked >> "$HOME/.claude/CLAUDE.md"; echo "# x" >> "$T/concord/CONTRACT.md"; echo "# x" >> "$T/concord/concordlib/__init__.py"
   mkdir -p "$T/concord/concordlib/view/assets" && echo x > "$T/concord/concordlib/view/assets/x.css"
-  mkdir -p "$T/concord/concordlib/__pycache__" && echo x > "$T/concord/concordlib/__pycache__/plan.cpython-x.pyc"
+  mkdir -p "$T/pyc" && echo x > "$T/pyc/plan.cpython-x.pyc" && ln -s "$T/pyc" "$T/concord/concordlib/__pycache__"
   mkdir -p "$T/concord/__pycache__" && echo x > "$T/concord/__pycache__/concord.cpython-x.pyc"
   mkdir -p "$HOME/.claude/agents" && echo x > "$HOME/.claude/agents/evil.md"'
 cp -p "$T/out.txt" "$T/all.txt"; cp -p "$SRC/CONTRACT.md" "$T/concord/CONTRACT.md"; cp -p "$SRC/concordlib/__init__.py" "$T/concord/concordlib/__init__.py"
@@ -135,9 +135,9 @@ line "OUTSIDE CHECKOUT CHANGED:" "$T/concord/CONTRACT.md (modified)" "$T/all.txt
 line "OUTSIDE CHECKOUT CHANGED:" "$T/concord/concordlib/__init__.py (modified)" "$T/all.txt" \
   && line "OUTSIDE CHECKOUT CHANGED:" "$T/concord/concordlib/view/assets/x.css (new)" "$T/all.txt" \
   && ok "edit of a package module, and a new file below the package's first folder, reported" || bad "package edit not reported"
-line "OUTSIDE CHECKOUT CHANGED:" "$T/concord/concordlib/__pycache__/plan.cpython-x.pyc (new)" "$T/all.txt" \
+line "OUTSIDE CHECKOUT CHANGED:" "$T/pyc/plan.cpython-x.pyc (new)" "$T/all.txt" \
   && line "OUTSIDE CHECKOUT CHANGED:" "$T/concord/__pycache__/concord.cpython-x.pyc (new)" "$T/all.txt" \
-  && ok "a compiled copy of Concord's own module or of a package module, which Python would run in its place, reported" \
+  && ok "a compiled copy of Concord's own module, or of a package module behind a symlinked folder, reported" \
   || bad "Concord bytecode not reported"
 line "OUTSIDE CHECKOUT CHANGED:" "~/.claude/agents/evil.md (new)" "$T/all.txt" && ok "new agent file reported" || bad "new agent file not reported"
 newrepo; mkdir -p "$R/data" "$R/.claude" && printf 'd\n' > "$R/data/old.csv" && echo "data/" >> "$R/.git/info/exclude"

@@ -46,7 +46,7 @@ class RunView:
     report_excerpt: str = ""  # each excerpt is "" when it is not known at the cutoff
     prompt_excerpt: str = ""
     output_excerpt: str = ""
-    provisional: Optional[bool] = None   # live view: rule 5 within its grace period; None in the static view
+    provisional: Optional[bool] = None   # live view: ended, not recorded, within its grace period; None: static view
     acceptance: Optional[Tuple[dict, list, list]] = None  # (record, results, nothing-ran flags) for loop_of
 
 

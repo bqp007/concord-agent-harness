@@ -269,11 +269,11 @@ class Monitor:
         self.seen: set = set()                     # target signatures probed in that round or since
         self.records: Optional[Records] = None     # the records of the last cycle
         self.live: Dict[str, LiveState] = {}       # {run id: live state} of the last cycle
-        self.nothing_since: Dict[str, float] = {}  # {run id: wall time the run was first seen as rule 5}
+        self.nothing_since: Dict[str, float] = {}  # {run id: when it was first seen ended, not recorded}
         self.proj: Optional[Projection] = None
         self.proj_gen: Optional[int] = None        # the cache generation the projection was made from
         self.tracked: Dict[str, SilentItem] = {}   # {item id: the silent item, open or resolved}
-        self.signature: Optional[tuple] = None     # the last cycle's version signature (step 8)
+        self.signature: Optional[tuple] = None     # the last cycle's version signature
         self.version = 0
         self.published: Optional[Published] = None
 
