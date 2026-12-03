@@ -179,19 +179,21 @@ $DP --verdict "$RIDO" PASS --repo "$HC" > "$T/v.txt" 2>&1 || { echo "setup faile
 ( cd "$HC" && git add a.py && git commit -qm "pr7 head 1" && git push -q origin HEAD:refs/pull/7/head ); H71=$(git -C "$HC" rev-parse HEAD)
 pj(){ printf '{"baseRefName": "main", "headRefName": "pr7", "headRefOid": "%s", "title": "t", "body": "b"}\n' "$(git -C "$HC" rev-parse HEAD)" > "$T/pr7.json"; }
 pj
-opus7(){ $DP --review-pr 7 --packet --tier medium --repo "$HC" > "$T/out.txt" 2>&1; local pk; pk=$(sed -n 's/^PACKET \([^ ]*\).*/\1/p' "$T/out.txt" | head -1)
+opus7(){ $DP --review-pr 7 --packet --tier medium ${2:-} --repo "$HC" > "$T/out.txt" 2>&1; local pk; pk=$(sed -n 's/^PACKET \([^ ]*\).*/\1/p' "$T/out.txt" | head -1)
   [ -n "$pk" ] || { echo "setup failed: no packet for PR 7"; cat "$T/out.txt"; exit 1; }
   cp "$1" "$T/ans.txt"; sign "$T/ans.txt" "$pk"; RV7=$(basename "$(dirname "$pk")")
   $DP --review-record "$RV7" --reviewer concord:reviewer-opus55 --file "$T/ans.txt" --repo "$HC" > "$T/rec.txt" 2>&1 || { echo "setup failed: record"; cat "$T/rec.txt"; exit 1; }; }
-printf 'REVIEW-JSON\n{"findings": [{"severity": "HIGH", "path": "a.py", "line": 1, "problem": "wrong constant", "fix": "use 3", "repro": {"input": "x", "expected": "3", "actual": "2"}}], "clauses": [], "tests": [], "verdict": "FIX"}\nEND-REVIEW-JSON\n' > "$T/h1.txt"
-printf 'REVIEW-JSON\n{"findings": [], "clauses": [], "tests": [], "verdict": "CLEAN", "resolutions": [{"finding": "F1", "fixed": "yes", "evidence": "a.py:1 it is 3 now"}]}\nEND-REVIEW-JSON\n' > "$T/h2.txt"
+printf 'REVIEW-JSON\n{"findings": [{"severity": "HIGH", "path": "a.py", "line": 1, "problem": "wrong constant", "fix": "use 3", "repro": {"input": "x", "expected": "3", "actual": "2"}}, {"severity": "MEDIUM", "path": "a.py", "line": 1, "problem": "rare input", "fix": "use 3", "repro": {"input": "y", "expected": "3", "actual": "2"}}], "clauses": [], "tests": [], "verdict": "FIX"}\nEND-REVIEW-JSON\n' > "$T/h1.txt"
+printf 'REVIEW-JSON\n{"findings": [], "clauses": [], "tests": [], "verdict": "CLEAN", "resolutions": [{"finding": "F1", "fixed": "yes", "evidence": "a.py:1 it is 3 now"}, {"finding": "F2", "fixed": "yes", "evidence": "a.py:1 it is 3 now"}]}\nEND-REVIEW-JSON\n' > "$T/h2.txt"
 opus7 "$T/h1.txt"; RV71="$RV7"
 ( cd "$HC" && echo "x = 3" > a.py && git commit -qam "pr7 head 2" && git push -q origin HEAD:refs/pull/7/head ); H72=$(git -C "$HC" rev-parse HEAD); pj
-opus7 "$T/h2.txt"; RV72="$RV7"
+opus7 "$T/h2.txt" --delta; RV72="$RV7"
 $DP --report --plan PLAN_o.md --repo "$HC" > "$T/rep.txt" 2>&1; RC=$?; REP5=$(sed -n 's/^report: //p' "$T/rep.txt" | head -1)
 [ $RC -eq 0 ] && [ -f "$REP5" ] && grep -F "F1" "$REP5" | grep -qF "${H71:0:8}" && grep -F "F1" "$REP5" | grep -qF "${H72:0:8}" && grep -F "F1" "$REP5" | grep -qF "$RV72" \
   && ok "5 the outcome of F1 names the head it was found at, the head that fixed it and the review that closed it" \
   || { bad "5 outcome attribution rc=$RC"; sed -n 1,40p "$REP5" 2>/dev/null; }
+sed -n '/^## Open items/,/^## Time/p' "$REP5" > "$T/open5.txt"; [ -s "$T/open5.txt" ] && ! grep -qE 'F1|F2' "$T/open5.txt" \
+  && ok "5 a HIGH and a MEDIUM that the delta resolved are no open items" || { bad "5 open items"; cat "$T/open5.txt"; }
 
 echo "== 6 a forced PASS shows the owner's reason, or 'reason: not recorded', never a failed command as the reason (S47)"
 H6="$T/h6"; mkdir -p "$H6"

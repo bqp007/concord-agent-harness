@@ -186,14 +186,14 @@ window.CONCORD_MAP = {
    "view": "delegate"
   },
   "delta": {
-   "detail": "After a fix, a delta review answers for each open finding (yes with the lines as evidence, else no or unsure) and ties each changed hunk to the finding it fixes, within that finding's files. A hunk that changes anything else stays for a review at its file's tier, and a fix that rewrites a file is refused. Delta reviews run on flash, else on reviewer-delta, never on Opus.",
+   "detail": "After a fix, a delta review answers for each open finding (yes with the lines as evidence, else no or unsure) and ties each changed hunk to the finding it fixes, within that finding's files. A hunk that changes anything else stays for a review at its file's tier, and a file that the fix rewrites takes its own full review. Delta reviews run on flash, else on reviewer-delta, never on Opus.",
    "facts": [
     [
      "concord.py --help",
      [
       [
        "--delta",
-       "with --review-pr: review only the fix commits since the latest reviewed head"
+       "with --review-pr: review only the fix commits since the latest reviewed head; a file they rewrite for the most part stays out and needs a full review"
       ]
      ],
      "flags"
@@ -384,7 +384,7 @@ window.CONCORD_MAP = {
    "title": "gate.md"
   },
   "high": {
-   "detail": "reviewer-opus55 and, started at the same time, a flash review from another model family, whose findings join the same list. The report lists under Overrides each file of the change that no review at the tier read, or that no review from another model family read.",
+   "detail": "reviewer-opus55 and, started at the same time, a flash review from another model family, whose findings join the same list. The report lists under Overrides each file of the change that no review at the tier read, or that no review from another model family read, until a pull request with the run's work is REVIEWED at its current head.",
    "facts": [
     [
      "concord.py --help",
@@ -580,7 +580,7 @@ window.CONCORD_MAP = {
    "title": "low tier"
   },
   "medium": {
-   "detail": "concord.py --review <run> --packet writes a review packet; a fresh reviewer-opus55 agent answers it each round, and --review-record stores the answer. A CLEAN review at medium found no BLOCKER, HIGH or MEDIUM.",
+   "detail": "concord.py --review <run> --packet writes a review packet; a fresh reviewer-opus55 agent answers it each round, and --review-record stores the answer. A CLEAN review found no BLOCKER, HIGH or clause FAIL.",
    "facts": [
     [
      "concord.py --help",
@@ -759,7 +759,7 @@ window.CONCORD_MAP = {
    "title": "planning session"
   },
   "pr-status": {
-   "detail": "Reads the pull request's diff from its merge base to its current head. Each file needs the highest Risk: among the runs whose work is in the PR's commits, or medium when no run's is. It prints REVIEWED, and exits 0, only when no BLOCKER, HIGH or clause FAIL is open and every file is covered at its tier by a review that read it, or excluded by the owner's words naming it.",
+   "detail": "Reads the pull request's diff from its merge base to its current head. Each file needs the highest Risk: among the runs whose work is in the PR's commits, or medium when no run's is. It prints REVIEWED, and exits 0, only when no BLOCKER, HIGH or clause FAIL is open and every file is covered at its tier by a review that read it, a phase review of the pull request's own change included, or excluded by the owner's words naming it.",
    "facts": [
     [
      "Command",
@@ -897,7 +897,7 @@ window.CONCORD_MAP = {
       ],
       [
        "--delta",
-       "with --review-pr: review only the fix commits since the latest reviewed head"
+       "with --review-pr: review only the fix commits since the latest reviewed head; a file they rewrite for the most part stays out and needs a full review"
       ]
      ],
      "flags"

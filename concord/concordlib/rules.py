@@ -98,10 +98,16 @@ def acceptance_tally(rec, after, nothing=None):
     return n, f"{n}/{len(after)} " + ("as expected" if "red" in expect[:len(after)] else "pass")
 
 
+RESOURCE_RC = 125              # run_process: the watchdog stopped the run, or free disk was too low to start it
+
+
 def counted_run(root, state, meta):
-    """Whether a run of the plan is one of its phase runs: not aborted, and no dry run, lint or review."""
+    """Whether a run of the plan is one of its phase runs: not aborted, not refused for lack of free disk (exit code 125
+    after no time at all: the executor never started), and no dry run, lint or review."""
     rid = meta.get("run_id") or state.get("run_id") or "?"
-    return not ((root / rid / "aborted").exists() or rid.split("-", 2)[-1].startswith(("dry-", "lint-", "review-")))
+    refused = meta.get("rc") == RESOURCE_RC and not meta.get("seconds")
+    return not (refused or (root / rid / "aborted").exists()
+                or rid.split("-", 2)[-1].startswith(("dry-", "lint-", "review-")))
 
 
 def run_open(run_dir):

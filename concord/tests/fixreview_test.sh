@@ -1,7 +1,7 @@
 #!/bin/bash
 # concord.py fix-round review cost: a fix commit is reviewed as a delta whatever files it touches, with the touched
-# functions as context instead of each file's full PR change; a fix that rewrites most of an existing file needs a full
-# review. No network: fake gh, bare origin, fake qwen reviewer.
+# functions as context instead of each file's full PR change; a file the fix rewrites for the most part stays out of the
+# delta and needs a full review of its own. No network: fake gh, bare origin, fake qwen reviewer.
 # Run: bash ~/.claude/concord/tests/fixreview_test.sh   (exit 0 = all passed).
 set -u
 SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
@@ -82,12 +82,13 @@ grep -q "^Changed since the last reviewed head ${A0:0:8}" "$P" && grep -q '^+   
 grep -qE "^Full PR change of a file, when the function context is not enough: git diff [0-9a-f]{40}\.\.\.${A1} -- <file>$" "$P" \
   && ok "delta prompt: names the command for a file's full PR change" || bad "no full-change pointer: $(grep -n 'Full PR' "$P")"
 
-echo "== only a fix that rewrites most of an existing file needs a full review"
+echo "== only a file that the fix rewrites for the most part needs a full review"
 newpr 22 "printf 'x = 3\n' > a.py"; B0=$(headn 22); review 22
 pushn 22 "sed -i.bak '1,40s/= 0/= 1/' r.py && rm r.py.bak; python3 $T/gen.py n.py 100 n"
 C0=$(calls); delta 22
-[ $RC -eq 2 ] && has "delta review not sufficient for PR 22: r.py rewritten since ${B0:0:8} (40+/40- of 60 lines); run a full review" \
-  && [ "$(calls)" = "$C0" ] && ok "--delta: 40 of 60 lines rewritten -> exit 2, names the file, no model call" || { bad "rewrite rc=$RC"; tail -3 "$T/out.txt"; }
+[ $RC -eq 0 ] && has "r.py rewritten since ${B0:0:8} (40+/40- of 60 lines)" && [ "$(mj "$RD/meta.json" 'm["delta_files"]')" = "['n.py']" ] \
+  && [ "$(calls)" = $((C0 + 1)) ] && ok "--delta: 40 of 60 lines of r.py rewritten -> the delta leaves r.py out, names it and reads the rest" \
+  || { bad "rewrite rc=$RC: $(mj "$RD/meta.json" 'm["delta_files"]')"; tail -3 "$T/out.txt"; }
 newpr 23 "printf 'x = 5\n' > a.py"; review 23
 pushn 23 "sed -i.bak '1,15s/= 0/= 2/' r.py && rm r.py.bak; printf 'u1 = 1\nu2 = 2\nu3 = 3\n' > t.py; python3 $T/gen.py n.py 100 n"
 delta 23

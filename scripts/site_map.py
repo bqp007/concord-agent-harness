@@ -300,7 +300,8 @@ NODES = [
          detail="Reads the pull request's diff from its merge base to its current head. Each file needs the "
                 "highest Risk: among the runs whose work is in the PR's commits, or medium when no run's is. It "
                 "prints REVIEWED, and exits 0, only when no BLOCKER, HIGH or clause FAIL is open and every file is "
-                "covered at its tier by a review that read it, or excluded by the owner's words naming it."),
+                "covered at its tier by a review that read it, a phase review of the pull request's own change "
+                "included, or excluded by the owner's words naming it."),
     dict(id="tier", kind="step", title="tier", sub="Risk: and the floor",
          source=f"{ADAPTER}/skills/review-change/gate.md", flags=["--tier"],
          detail="A phase's tier is its Risk: line, medium when it has none, raised for matching non-test files by "
@@ -314,19 +315,20 @@ NODES = [
     dict(id="medium", kind="step", title="medium tier", sub="reviewer-opus55",
          source=f"{ADAPTER}/skills/review-change/gate.md", flags=["--packet", "--review-record"],
          detail="concord.py --review <run> --packet writes a review packet; a fresh reviewer-opus55 agent answers "
-                "it each round, and --review-record stores the answer. A CLEAN review at medium found no "
-                "BLOCKER, HIGH or MEDIUM."),
+                "it each round, and --review-record stores the answer. A CLEAN review found no BLOCKER, HIGH or "
+                "clause FAIL."),
     dict(id="high", kind="step", title="high tier", sub="Both, at the same time",
          source=f"{ADAPTER}/skills/review-change/gate.md", flags=["--review", "--packet"],
          detail="reviewer-opus55 and, started at the same time, a flash review from another model family, whose "
                 "findings join the same list. The report lists under Overrides each file of the change that "
-                "no review at the tier read, or that no review from another model family read."),
+                "no review at the tier read, or that no review from another model family read, until a pull request "
+                "with the run's work is REVIEWED at its current head."),
     dict(id="delta", kind="step", title="delta review", sub="Reads only the fix",
          source=f"{ADAPTER}/skills/review-change/gate.md", flags=["--delta"],
          detail="After a fix, a delta review answers for each open finding (yes with the lines as evidence, else "
                 "no or unsure) and ties each changed hunk to the finding it fixes, within that finding's files. A hunk that changes "
-                "anything else stays for a review at its file's tier, and a fix that rewrites a file is refused. Delta reviews run on flash, else on reviewer-delta, "
-                "never on Opus."),
+                "anything else stays for a review at its file's tier, and a file that the fix rewrites takes its own "
+                "full review. Delta reviews run on flash, else on reviewer-delta, never on Opus."),
 
     # --- files and records ---------------------------------------------------------------------------------------
     dict(id="plan-file", kind="file", title="PLAN_<ticket>.md", sub="The plan you approve",
