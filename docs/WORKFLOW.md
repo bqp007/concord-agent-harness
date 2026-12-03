@@ -90,4 +90,5 @@ DeepSeek Flash runs at effort `high`. In five runs per variant on one hard probl
 - The grading copy holds the candidate, the linked folders and the grading files outside the tree, nothing else: an acceptance command that reads another ignored file fails there until its folder is in `<repo>.links`, and build output starts empty, so the acceptance must build what it tests. A change inside a linked folder is seen only by its time: a file there whose modification or change time falls within the run rejects the run, whoever wrote it, and the scan stops after 200,000 entries and says so. After the run, the PASS check and the grading copies compare no linked folder, apart from the pinned grading files.
 - Failure causes are assigned by the orchestrator that wrote the plans.
 - A paired comparison of the full loop with a lighter path, on matched tickets, is designed in [PILOT.md](PILOT.md).
+- What an executor gains from a method or diagnostics of its own is not measured. [TRIAL.md](TRIAL.md) is the procedure of a four-arm trial.
 - The line budgets of `/concord:rules-review` keep the rules small; [COMPARISON.md](COMPARISON.md) maps what Concord lacks.
