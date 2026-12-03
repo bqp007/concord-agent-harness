@@ -36,7 +36,7 @@ STYLE = HERE / "style.conf"          # prose = terse (default) or a sentence of 
 # --review: a cheap model reads the finished diff against the prompt in REVIEW.md (read-only).
 REVIEW_FILE = HERE / "REVIEW.md"
 
-# The default prose line (pinned by tests); `prose = <sentence>` in style.conf replaces it.
+# The default prose line; `prose = <sentence>` in style.conf replaces it.
 PROSE_LEAN = "Write all prose in lean STE: short active sentences with articles, one instruction per sentence, no filler, hedging or praise. Clarity comes first; brevity never removes context."
 
 

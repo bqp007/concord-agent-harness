@@ -98,7 +98,7 @@ Restart Claude Code afterwards; agent files load only at session start. The inst
 - Reasoning effort for OpenCode models is the `#high` suffix on the model id.
 - `pi` runs the default executor and the other Go models. The native `qwen`, `dsh` and `kimi` harness adapters ship but are untested in this release. An executor name always means its own harness: `concord.py qwen <phase>` and `concord.py kimi <phase>` run the native adapters, never a Go model.
 - Executors receive only allow-listed environment variables: a base list (`PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `TERM`, `LANG`, `LC_*`, `TZ`, `XDG_*`) and the names `executors.conf` lists for the harness as `<harness>.env`. Add a name there when a harness needs one; `--dry-run` prints the names a run passes. Names that begin with `ANTHROPIC_` or `CLAUDE_`, and `CLAUDECODE`, never reach an executor, even when `<harness>.env` lists them.
-- Review tiers are fixed in `concord.py` (`TIER_RANK`, `REVIEWER_RANK`): low = a cheap `--review` run, medium = the `reviewer-opus55` agent, high = that agent and a cheap `--review` run, a model from another family; the dispatcher drops a plugin agent's `concord:` prefix before it compares. A review's rank and model family follow from the reviewer name the caller passes to `--review-record`; the dispatcher does not check which model produced the text. At the PR gate a review counts at most at its reviewer's rank, and `--pr-status` names the reviewer a pull request still needs. To retarget a tier, change the agent file's `model:` line and the `REVIEWER_RANK` entry together; `concord/tests/lean_test.sh` pins the names.
+- Review tiers are fixed in `concordlib/tiers.py` (`TIER_RANK`, `REVIEWER_RANK`): low = a cheap `--review` run, medium = the `reviewer-opus55` agent, high = that agent and a cheap `--review` run, a model from another family; the dispatcher drops a plugin agent's `concord:` prefix before it compares. A review's rank and model family follow from the reviewer name the caller passes to `--review-record`; the dispatcher does not check which model produced the text. At the PR gate a review counts at most at its reviewer's rank, and `--pr-status` names the reviewer a pull request still needs. To retarget a tier, change the agent file's `model:` line and the `REVIEWER_RANK` entry together, and the name in the suites that review with it (`grep -rl reviewer-opus55 concord/tests`).
 
 ## Other harnesses
 
@@ -112,7 +112,7 @@ The dispatcher does not depend on Claude Code. What the Claude Code adapter prov
 | `reviewer-opus*` agents | medium and high review tiers | a second Codex session fed the packet from `concord.py --review <run> --packet`, its REVIEW-JSON recorded with `--review-record` | same, with any strong model; keep the reviewer's context fresh |
 | hookify rules | block destructive commands before they run | Codex's own sandbox and approval policy | your shell's discipline |
 
-Reports, ledgers, the plan approval, red runs, the PASS rule, scope enforcement on OpenCode and the PR-gate check live in `concord.py` and work the same everywhere.
+Reports, ledgers, the plan approval, red runs, the PASS rule, scope enforcement on OpenCode and the PR-gate check live in the dispatcher and work the same everywhere.
 
 ## Sandbox
 
