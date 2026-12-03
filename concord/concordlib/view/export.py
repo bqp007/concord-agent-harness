@@ -13,12 +13,10 @@ MANIFEST = ".govern-view"
 
 
 def write_export(out: str, files: Dict[str, str]) -> None:
-    """Write `files` ({relative path: text}) into `out` as UTF-8, then the manifest MANIFEST: a first line
-    "# govern.py view: the files this export holds", then each written path, sorted, one per line. Before writing,
-    read the manifest an earlier export left (if any): every path it lists that `files` does not hold is removed
-    (only paths inside `out`), then each folder that became empty, deepest first, but never `out` itself. A file
-    the manifest does not list is never touched. Each page, and the manifest last, is written whole through a new
-    file in its own folder, so a symlink planted at a page or the manifest is replaced, never followed."""
+    """Write `files` ({relative path: text}) into `out`, then the manifest MANIFEST, which lists them. What an earlier
+    export's manifest lists and `files` does not hold is removed first, with the folders that this empties; a file that
+    no manifest lists is never touched. Each file is written whole through a new file in its own folder, so a symlink
+    planted at a page or the manifest is replaced, never followed."""
     real_out = os.path.realpath(out)
     prefix = real_out.rstrip(os.sep) + os.sep
 
@@ -34,9 +32,8 @@ def write_export(out: str, files: Dict[str, str]) -> None:
     os.umask(mask)
 
     def write_whole(full: str, text: str) -> None:
-        """Write `text` to `full` as UTF-8 with "\n" line ends through a temporary file in its own folder, then
-        replace `full` with it. The file keeps the mode a plain open() left it: an existing regular file's own mode,
-        else 0666 less the umask (not mkstemp's 0600). Remove the temporary file on any error and re-raise."""
+        """The file gets the mode that a plain open() would leave it: an existing regular file's own mode, else 0666
+        less the umask (not mkstemp's 0600)."""
         try:
             st = os.lstat(full)
             mode = stat.S_IMODE(st.st_mode) if stat.S_ISREG(st.st_mode) else 0o666 & ~mask

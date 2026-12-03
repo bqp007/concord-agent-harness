@@ -181,12 +181,10 @@ def _derived(decisions: List[dict], aids) -> Dict[str, dict]:
 
 def phase_state(root: str, key: str, approved: str, rev_n: Optional[int],
                 runs: List[Tuple[RunFolder, RunAtCutoff]], gov: Dict[str, dict]) -> str:
-    """The dispatcher's word for phase `key` of the approved text at the cutoff: rules.phase_states over its run
-    records placed at the cutoff, with `gov` (_derived over the task's decisions placed at the cutoff) as its
-    governance. The newest counted run decides, a superseded run that ended without a verdict is history, and a
-    deciding run that is superseded and has its verdict makes the phase SUPERSEDED; a newer run whose counted status
-    is unknown, or a deciding record that cannot be placed (its start, verdict or closing record is unknown), makes
-    the state `unknown`. With no counted run the phase is NOT RUN. A PASS deciding run without a phase.md (a
+    """The dispatcher's word for phase `key` of the approved text at the cutoff: rules.phase_states over its runs placed
+    at the cutoff, with `gov` (_derived over the task's decisions placed at the cutoff) as its governance. The newest
+    counted run decides; a superseded run that ended without a verdict is history. A newer run whose counted status is
+    unknown, or a deciding record that cannot be placed, makes the state `unknown`. A deciding run without a phase.md (a
     hand-made record) has no phase text to compare, so its recorded verdict stands."""
     last, unknown = None, False
     ordered = sorted(((run, f) for run, f in runs
@@ -209,7 +207,7 @@ def phase_state(root: str, key: str, approved: str, rev_n: Optional[int],
         return "SUPERSEDED"
     if (f.open_run is True or (f.report is not None and f.meta_file is not None
                                and not (f.report is True and f.meta_file is True))):
-        return "OPEN"               # D9: a run is open until both records are on file
+        return "OPEN"               # a run is open until both records are on file
     if f.report is None or f.meta_file is None:
         return "unknown"
     if not f.meta_ok or f.verdict is None:
@@ -264,7 +262,7 @@ class TaskView:
     runs: List[RunView] = field(default_factory=list)   # its runs started by the cutoff, oldest first
     items: List[Item] = field(default_factory=list)
     gaps: List[str] = field(default_factory=list)       # what its records cannot show, plain text
-    latest: Optional[float] = None                      # its last observation at or before the cutoff (step 4)
+    latest: Optional[float] = None                      # its last observation at or before the cutoff
 
 
 @dataclass
@@ -308,13 +306,8 @@ def plan_title(text: str) -> str:
 
 
 def parse_phases(text: str) -> List[PhaseView]:
-    """The phases of a plan text, in order, read through concordlib.plan: one PhaseView per phase span, with a heading
-    inside a closed code fence skipped, the first of duplicate keys taken and the span ending where the dispatcher ends
-    it. key is the phase number as a string; title the rest of the heading line after the number with leading spaces,
-    "-", "–", "—" and ":" stripped. planned holds Executor, Risk, Size, Files and Follow-through when the phase names
-    them: Executor from plan.parse_executor, Files and Follow-through from plan.parse_scope joined with ", ", Risk from
-    plan.parse_word and Size from the inline value of plan.field_block. after: the phase numbers plan.est_after reads
-    from the first After value, deduplicated in order and written as strings."""
+    """The phases of a plan text, in order, read through concordlib.plan: a heading inside a closed code fence is
+    skipped, the first of duplicate keys counts and a phase ends where the dispatcher ends it."""
     text = text or ""
     phases, seen = [], set()
     for key, start, end in plan.phase_spans(text):
@@ -349,11 +342,8 @@ def parse_phases(text: str) -> List[PhaseView]:
 
 
 def parse_split(text: str) -> Optional[List[str]]:
-    """The children a plan's split table names, or None when the plan has no split table. The table is the first run
-    of lines starting with "|" after the first SPLIT_HEAD line (blank lines before it allowed), ending at the first
-    line that does not start with "|". Its first row is the header, and a row whose cells hold only "-", ":" and
-    spaces is the separator; every other row names a child in its first cell, stripped of spaces, "`" and "*".
-    Empty names are skipped; no names at all: None."""
+    """The children that a plan's split table names, or None when it has no such table: the first run of lines starting
+    with "|" after the Split heading, with only blank lines before it."""
     text = text or ""
     head = SPLIT_HEAD.search(text)
     if head is None:
@@ -697,7 +687,7 @@ def _count(n: int, word: str) -> str:
 @dataclass
 class Published:
     """What one monitor cycle publishes. The routes read the latest one and never the monitor's working state."""
-    version: int                  # grows by one whenever a page would change (Monitor.cycle step 8)
+    version: int                  # grows by one whenever a page would change (Monitor.sign)
     observed: float               # wall time (time.time()) at the start of the cycle
     probed: Optional[float]       # wall time of the last scheduled probe round
     poll: float
@@ -716,9 +706,7 @@ PASS_LINE = re.compile(r"Phase\s+(\d+(?:\.\d+)*)\s+\S+\s+(\d+(?:\.\d+)?)\s*min")
 
 
 def pass_estimates(text: str) -> Dict[str, float]:
-    """{phase key: estimated minutes} from the plan's Passes block: the text after the first PASSES_HEAD line up to
-    the next HEADING line, or the end; each PASS_LINE match gives the key group(1) and float(group(2)); the first
-    match of a key wins. No Passes heading: {}."""
+    """{phase key: estimated minutes} from the plan's Passes block; the first line that names a phase counts."""
     head = PASSES_HEAD.search(text)
     if head is None:
         return {}
@@ -732,10 +720,7 @@ def pass_estimates(text: str) -> Dict[str, float]:
 
 
 def elapsed_text(seconds: float, estimate: Optional[float]) -> str:
-    """"elapsed M min SS s of E min estimated": M the whole minutes, SS the remaining whole seconds as two digits,
-    E format(estimate, "g"); with estimate None, "elapsed M min SS s, no estimate in the plan's Passes block".
-    Negative seconds (a clock that went back) count as 0. Example: elapsed_text(95.7, 20.0) == "elapsed 1 min 35 s of
-    20 min estimated"."""
+    """"elapsed 1 min 35 s of 20 min estimated". Negative seconds (a clock that went back) count as 0."""
     whole = int(max(0.0, seconds))
     minutes, secs = divmod(whole, 60)
     text = "elapsed %d min %02d s" % (minutes, secs)
@@ -745,10 +730,8 @@ def elapsed_text(seconds: float, estimate: Optional[float]) -> str:
 
 
 def run_usage(run: RunFolder, f: RunAtCutoff, slug: str, key: str) -> Tuple[str, Optional[float]]:
-    """One run's share of a usage total, for key "executor_cost" or "executor_tokens": ("none", None) for a run
-    that was not launched (slug "not-launched": no executor ran); ("known", value) when f.meta_ok and
-    num(run.meta[key]) is not None; ("pending", None) when f.meta_file is not True and slug is in PENDING (the run
-    may still close); else ("unknown", None)."""
+    """One run's share of a usage total, for key "executor_cost" or "executor_tokens": ("known", value), ("none", None)
+    when no executor ran, ("pending", None) while the run may still close, else ("unknown", None)."""
     if slug == "not-launched":
         return "none", None
     meta = run.meta if f.meta_ok and isinstance(run.meta, dict) else {}
@@ -761,11 +744,8 @@ def run_usage(run: RunFolder, f: RunAtCutoff, slug: str, key: str) -> Tuple[str,
 
 
 def usage_value(entries: List[Tuple[str, Optional[float]]], shown) -> Tuple[str, str]:
-    """(value, when) of a usage total over run_usage entries. With known values: shown(their sum), and when names
-    the rest, "<_count(n, 'run')> not yet recorded" and "<_count(n, 'run')> unknown" joined by "; " ("" when there
-    is no other entry; "none" entries are never named). With none known: "not yet recorded" when an entry is
-    pending (when: the unknown part as above, or ""); else "unknown: no closing record of these runs records it"
-    when an entry is unknown; else "unknown: no run that started an executor is on record"."""
+    """(value, when) of a usage total over run_usage entries: the sum of the known ones, and how many the sum leaves
+    out."""
     pending = sum(1 for tag, _ in entries if tag == "pending")
     unknown = sum(1 for tag, _ in entries if tag == "unknown")
     known = [value for tag, value in entries if tag == "known"]
@@ -782,29 +762,10 @@ def usage_value(entries: List[Tuple[str, Optional[float]]], shown) -> Tuple[str,
 
 
 def add_progress(proj: Projection, pub: Published) -> None:
-    """Called by overlay() on its copy, after the live states are applied; changes that copy. For each task:
-    Every fact it changes or creates has observed=True (§6: every live fact shows when it was observed).
-    - Run usage: each RunView whose run is in pub.runs and whose run_usage(run, f, rv.slug, key)[0] is "pending"
-      gets the value "not yet recorded" (and when "") on its fact named key, for key "executor_cost" and
-      "executor_tokens".
-    - Elapsed: estimates = pass_estimates(<plan text>), the text read as UTF-8 with errors="replace" from the plan
-      file in the checkout, os.path.join(t.checkout, t.plan) (the file impact() reads), when the task names both and
-      _file() finds that file (as step 6 of project() requires); otherwise, or when it cannot be read, from
-      t.mandate_source when it is not ""; {} when no text is read. A plan read leaves the Passes block out
-      (concord.py's approval_text: schedule prose that may change without a new approval), so a ticket with an
-      approved revision takes its phases from the revision and its estimates from the checkout's plan file. For
-      each phase with runs whose newest
-      RunView (anchor ph.runs[-1]) has a slug in RUNNING and a started time, append to ph.facts Fact("elapsed",
-      "Elapsed", "", <that run's state.json path, run.files["state.json"], else its first file, else run.path>,
-      "started", observed=True, elapsed=(started, estimates.get(ph.key))).
-    - Phase usage: for each phase with runs, over the run_usage entries of the RunViews whose anchor is in ph.runs
-      (runs not in pub.runs are left out): append Fact("phase_cost", "Phase cost", value, source, "executor_cost",
-      when) with value and when from usage_value(entries, lambda v: "$" + format(v, ".6g")), and Fact("phase_tokens",
-      "Phase tokens", ..., "executor_tokens", ...) with lambda v: str(int(v)). source: the meta.json of the newest
-      of those runs whose RunFolder files hold one, else the newest one's state.json, else its first file, else its
-      folder.
-    - Task usage: Fact("task_cost", "Task cost", ...) and Fact("task_tokens", "Task tokens", ...) the same way over
-      every RunView of the task (any kind), appended to t.facts. A task with no run gets neither."""
+    """What the live view adds to overlay()'s copy: "not yet recorded" for the usage of a run that may still close, the
+    elapsed time of each running phase against its estimate, and the usage of each phase and of the task. The estimates
+    come from the plan file in the checkout, since a plan read leaves the Passes block out (it may change without a new
+    approval)."""
     def folder_source(folder: Optional[RunFolder]) -> str:
         if folder is None:
             return pub.root
@@ -829,7 +790,7 @@ def add_progress(proj: Projection, pub: Published) -> None:
 
     for t in proj.tasks:
         by_anchor = {rv.anchor: rv for rv in t.runs}
-        for rv in t.runs:                                     # run usage: "not yet recorded" while pending
+        for rv in t.runs:
             if rv.run_id not in pub.runs:
                 continue
             folder, f = pub.runs[rv.run_id]
@@ -841,7 +802,7 @@ def add_progress(proj: Projection, pub: Published) -> None:
                         fact.value, fact.when, fact.observed = "not yet recorded", "", True
         plan_file = _file(os.path.join(t.checkout, t.plan)) if t.checkout and t.plan else ""
         plan_text = _read_text(plan_file) if plan_file else None
-        if plan_text is None and t.mandate_source:     # fallback: the mandate; a plan read has no Passes block
+        if plan_text is None and t.mandate_source:
             plan_text = _read_text(t.mandate_source)
         estimates = pass_estimates(plan_text) if plan_text is not None else {}
         for ph in t.phases:
