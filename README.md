@@ -80,7 +80,7 @@ bash install.sh --dry-run   # previews; writes nothing
 bash install.sh
 ```
 
-The install backs up and edits `~/.claude/CLAUDE.md` and `~/.claude/settings.json`, letting `gh`, `git push`, `git fetch`, `git pull` and `git clone` run outside Claude Code's sandbox in every project. It needs bash, git, Python 3.9+ and Claude Code; `--plugin` uses the marketplace instead. To update: `git pull`, then `bash install.sh` (or `bash install.sh --plugin` and the two `claude plugin` update commands for a marketplace install), then restart Claude Code ([setup](docs/SETUP.md#upgrade)).
+The install backs up and edits `~/.claude/CLAUDE.md` and `~/.claude/settings.json`; a default install runs nothing outside Claude Code's sandbox, and `--allow-git-network` lets `gh`, `git push`, `git fetch`, `git pull` and `git clone` run outside it in every project. It needs bash, git, Python 3.9+ and Claude Code; `--plugin` uses the marketplace instead. To update: `git pull`, then `bash install.sh` (or `bash install.sh --plugin` and the two `claude plugin` update commands for a marketplace install), then restart Claude Code ([setup](docs/SETUP.md#upgrade)).
 
 ## Try it without credentials
 
@@ -106,7 +106,7 @@ The governance view shows Concord's records in your browser: every ticket drawn 
 
 ```bash
 python3 ~/.claude/concord/govern.py serve                          # live: prints a pairing link that works once
-python3 ~/.claude/concord/govern.py view --out /tmp/concord-view   # static pages: open /tmp/concord-view/index.html
+python3 ~/.claude/concord/govern.py view --out ~/concord-view      # static pages: open ~/concord-view/index.html
 ```
 
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="site/assets/govern-dark.png"><img src="site/assets/govern-light.png" alt="The Flow tab of one ticket, drawn from demo records on four lanes: you, Concord, the executors and the reviewers. The plan verifier approved the plan; phase 1 passed and its review is clean; phases 2, 3 and 4 run in parallel after a fork. Phase 2's question was answered and its second try passed, phase 3's question waits on you and is quoted in the banner above the map, and phase 4 failed once and its second try has not closed. Phase 5, the PR gate and the merge come after the join."></picture></p>

@@ -103,6 +103,29 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+if sys.path[:1] != [str(HERE)]:
+    sys.path.insert(0, str(HERE))
+# Concord caches no bytecode of its own: a file in __pycache__/ or concordlib/__pycache__/, which Python would run in
+# place of the module (govern.py loads this file as a module), is never its own, and the tamper watch
+# (outside_files) hashes it.
+sys.dont_write_bytecode = True
+import concordlib
+from concordlib.plan import (PHASE_HEAD, PHASE_WORD, FIELD_NAMES, FIELD, MARKED, ACC_ITEM, VERIFY_SKIP, ATX_HEAD,
+                             FENCE, AFTER_LEAD, SCHEDULE_FIELDS, LIST_ITEM, GOVERN_LINE, PlanError, fenced_lines,
+                             phase_key, heading_spans, fenced_starts, phase_spans, field_names, field_block,
+                             clean_path, clean_entry, clean_executor_name, parse_executor, parse_files, parse_scope,
+                             parse_paths, acceptance_lines, command_spans, acceptance_tails, parse_acceptance,
+                             parse_acceptance_marked, parse_backticked, parse_word, parse_notes_pointers, est_after,
+                             plan_number, plan_section, test_plan_files, phase_requirements, approval_text,
+                             verified_hash, text_hash, governed, current_revision,
+                             extract_phase as _plan_extract_phase)
+from concordlib import records
+from concordlib.records import (RecordError, read_json, read_meta, read_state, read_jsonl, read_checkout_id,
+                                read_fork_record, pr_key)
+from concordlib.rules import (NOTHING_RAN_RE, failing_test, nothing_ran, red_result, nothing_flags, acceptance_expect,
+                              acceptance_problems, baseline_failing, acceptance_tally, counted_run, run_open, committed,
+                              superseded, stale_reason, scope_line, verdict_word, phase_states, _coerce_str, _FLAT_MAP,
+                              _flat, derive as _derive)
 CONTRACT = HERE / "CONTRACT.md"
 CONF = HERE / "executors.conf"
 MODELS = HERE / "models.conf"
@@ -150,7 +173,7 @@ GUARDS_NOTE = ("guards: the contract and bash deny rules are advisory; the write
 # Git metadata an executor must never touch (hooks run as the user on the next commit).
 GIT_INTERNAL_FILES = ("config", "info/exclude", "info/attributes")
 CHECK_TIMEOUT_S = 300          # per baseline / characterization command (executors.conf: check_timeout)
-CHECK_DRAIN_S = 5              # after a check times out and its group is killed: the wait for its output, then for its exit
+CHECK_DRAIN_S = 5              # after a check times out and its group is killed: the wait for its exit
 MEM_CAP_MIB = 8192             # run watchdog: memory of the run's process tree and free disk on its volume
 DISK_FLOOR_GIB = 5             # (executors.conf: mem_cap_mib, disk_floor_gib; 0 turns a check off)
 RESOURCE_RC = 125              # run_process: the watchdog stopped the run, or free disk was too low to start it
@@ -391,13 +414,6 @@ def billing(executor, model):
     return f"{executor}'s own login/key"
 
 
-def clean_executor_name(value):
-    """'sonnet (Claude subscription)' -> 'sonnet'; 'deepseek-pro - cheap' -> 'deepseek-pro'."""
-    value = re.sub(r"\([^)]*\)", " ", value or "")
-    value = re.split(r"\s+[—–]\s*|\s+-\s|\s{2,}", value.strip(), maxsplit=1)[0]
-    return clean_path(value)
-
-
 def try_resolve(target, entries):
     """Map a spoken model name to {name, executor, model, how}; (exit code, message) when unknown or ambiguous."""
     text = clean_executor_name(target)
@@ -572,14 +588,7 @@ def git_dir(repo):
 
 def fork_record(repo):
     """{"snapshot", "origin", "branch", "head"} from the .wt-fork file of a fork made by wt.py; {} elsewhere."""
-    rec = {}
-    try:
-        for line in (git_dir(repo) / ".wt-fork").read_text(errors="replace").splitlines():
-            key, _, value = line.partition(" ")
-            rec[key] = value.strip()
-    except OSError:
-        pass
-    return rec
+    return read_fork_record(git_dir(repo))
 
 
 def checkout_id(repo):
@@ -589,8 +598,9 @@ def checkout_id(repo):
     creator's file wins."""
     gitdir = git_dir(repo)
     path = gitdir / "concord-id"
-    with contextlib.suppress(OSError):
-        return path.read_text().strip()
+    existing = read_checkout_id(gitdir)
+    if existing is not None:
+        return existing
     origin = fork_record(repo).get("origin")
     if origin and Path(origin).is_dir():
         return checkout_id(origin)
@@ -670,23 +680,6 @@ def file_identity(path):
 
 # ---------- plan parsing ----------
 
-PHASE_HEAD = re.compile(r"^(#{1,6})\s*Phase\s+(\d+(?:\.\d+)*)\b.*$", re.I | re.M)
-PHASE_WORD = re.compile(r"(\d+)(?:\.([1-9]\d*))?")
-FIELD_NAMES = ("Executor|Purpose|Risk|Files|Follow-through|Context|Interfaces|Notes|Inputs|Steps|Examples?|Edge cases|"
-               "Decisions|"
-               "Budget|Baseline|Characterize|Acceptance|Out of scope|Size|After")
-FIELD = re.compile(r"^\s*(?:[-*]\s*)?\**\s*(" + FIELD_NAMES + r")(?:(?<=inputs)\s+(?:and\s[^:*\n]{1,40}|"
-                   r"\([^():*\n]{1,40}\)))?\s*\**\s*:", re.I)
-
-
-def phase_key(value):
-    """2 for a whole phase ("02" gives 2), "N.k" for a sub-phase, None for anything else."""
-    text = str(value).strip()
-    m = PHASE_WORD.fullmatch(text)
-    if not m:
-        return None
-    return int(m.group(1)) if m.group(2) is None else f"{int(m.group(1))}.{int(m.group(2))}"
-
 
 def phase_arg(text):
     """argparse type for --lint and --begin."""
@@ -696,213 +689,15 @@ def phase_arg(text):
     return key
 
 
-def heading_spans(plan_text, fenced=frozenset()):
-    """(key, start, end) of each phase heading whose line does not start at an offset in `fenced`: its text runs to the
-    next heading of the same or a higher level, or to the next phase heading, whichever comes first; a heading on a
-    line in `fenced` neither starts nor ends one. approval_text calls it with no fenced lines (the hash of a plan
-    read stays what it was); every other reader goes through phase_spans."""
-    heads = [h for h in PHASE_HEAD.finditer(plan_text) if phase_key(h.group(2)) is not None and h.start() not in fenced]
-    spans = []
-    for head in heads:
-        level = re.compile(r"^#{1,%d}\s" % len(head.group(1)), re.M)
-        nxt = next((m.start() for m in level.finditer(plan_text, head.end()) if m.start() not in fenced), None)
-        later = next((h for h in heads if h.start() > head.end()), None)
-        stops = [p for p in (nxt, later.start() if later else None) if p]
-        spans.append((phase_key(head.group(2)), head.start(), min(stops) if stops else len(plan_text)))
-    return spans
-
-
-def fenced_starts(text):
-    """Offsets of the lines (split at newlines, as `^` in a re.M pattern sees them) inside a closed code fence."""
-    lines, starts, pos = text.split("\n"), [], 0
-    for line in lines:
-        starts.append(pos)
-        pos += len(line) + 1
-    return frozenset(starts[i] for i in fenced_lines(lines))
-
-
-def phase_spans(plan_text):
-    """(key, start, end) of each phase's text (heading_spans): a heading inside a closed code fence, such as an example
-    of a phase, neither starts nor ends a phase. Two spans with one key are a duplicate phase: readers take the first
-    and --lint names it."""
-    return heading_spans(plan_text, fenced_starts(plan_text))
-
-
 def extract_phase(plan_text, number):
-    spans = phase_spans(plan_text)
-    wanted = phase_key(number)
-    for key, start, end in spans:
-        if key == wanted:
-            return plan_text[start:end].strip()
-    found = ", ".join(str(key) for key, _, _ in spans) or "none"
-    die(f"phase {number} not found in plan (phases found: {found})")
-
-
-def field_names(phase_text):
-    """The field names of a phase as written, one per line that names a field outside a closed code fence."""
-    lines = phase_text.splitlines()
-    fenced = fenced_lines(lines)
-    return [m.group(1) for i, line in enumerate(lines) if i not in fenced and (m := FIELD.match(line))]
-
-
-def field_block(phase_text, name):
-    """Return (inline_value, following_lines) for a `Name:` field: the first line outside a closed code fence that names
-    it, and the lines after it up to the next field, a heading or a blank line after content. A line inside a closed
-    code fence is neither a field, a boundary nor a following line, so an example in a fence is never read as the
-    phase's own field."""
-    lines = phase_text.splitlines()
-    fenced = fenced_lines(lines)
-    for i, line in enumerate(lines):
-        m = None if i in fenced else FIELD.match(line)
-        if m and m.group(1).lower() == name.lower():
-            inline = line[m.end():].strip()
-            body = []
-            for j in range(i + 1, len(lines)):
-                nxt = lines[j]
-                if j in fenced:
-                    continue
-                if FIELD.match(nxt) or nxt.lstrip().startswith("#"):
-                    break
-                if not nxt.strip():
-                    if body:
-                        break
-                    continue
-                body.append(nxt)
-            return inline, body
-    return "", []
-
-
-def clean_path(token):
-    token = token.strip().strip("`'\"*").strip()
-    if token.startswith("./"):
-        token = token[2:]
-    return token
-
-
-def parse_executor(phase_text):
-    inline, body = field_block(phase_text, "Executor")
-    value = inline or (re.sub(r"^\s*[-*]\s*", "", body[0]) if body else "")
-    return clean_executor_name(value)
-
-
-def parse_files(phase_text):
-    """The phase's write scope: its `Files:` entries, then the `Follow-through:` entries that Files does not list."""
-    own, follow = parse_scope(phase_text)
-    return own + follow
-
-
-def parse_scope(phase_text):
-    """(`Files:` entries, `Follow-through:` entries that Files does not list). Follow-through names the files that
-    change only because the phase's change requires it, such as docs and build lists; it never makes a file of the
-    Test plan writable (acceptance_list reads Files alone)."""
-    own = parse_paths(phase_text, "Files")
-    return own, [p for p in parse_paths(phase_text, "Follow-through") if p not in own]
-
-
-def parse_paths(phase_text, name):
-    inline, body = field_block(phase_text, name)
-    spans = []
-
-    def hide(s):
-        """A backticked span is one path, its spaces, commas and parentheses included: it is set aside as a
-        placeholder before notes are dropped and the entry is split, and put back after."""
-        def keep(m):
-            spans.append(m.group(1))
-            return f"\0{len(spans) - 1}\0"
-        return re.sub(r"`([^`\n]*)`", keep, s)
-
-    show = lambda t: re.sub(r"\0(\d+)\0", lambda m: spans[int(m.group(1))], t)
-    strip_notes = lambda s: re.sub(r"\([^)]*\)", " ", s)
-    inline = strip_notes(hide(inline)).strip()
-    # Comma-separated when commas are present (paths may contain spaces), else whitespace-separated.
-    toks = re.split(r"\s*,\s*", inline) if "," in inline else inline.split()
-    for line in body:
-        line = re.sub(r"^\s*(?:[-*+]|\d+[.)])\s+", "", strip_notes(hide(line)))   # a list marker, never a glob's `*`
-        toks.append(re.split(r"\s+[-:]", line.strip(), maxsplit=1)[0])
-    out = []
-    for t in (clean_entry(show(t)) for t in toks):
-        if t and t.lower() != "none" and re.search(r"[A-Za-z0-9]", t):
-            out.append(t)
-    return out
-
-
-def clean_entry(token):
-    """A path or glob of a `Files:` or `Follow-through:` entry (`docs/**`, `**/CMakeLists.txt`, `*.cmake`): quotes and
-    backticks go, every `*` of the glob stays, and markdown bold around a path (`**a.py**`) goes."""
-    token = token.strip().strip("`'\"").strip()
-    inner = token[2:-2]
-    if len(token) > 4 and token.startswith("**") and token.endswith("**") and inner[:1] != "/" and inner[-1:] != "/":
-        token = inner.strip().strip("`'\"")
-    return token[2:] if token.startswith("./") else token
-
-
-def parse_acceptance(phase_text):
-    return [cmd for cmd, _tail in acceptance_tails(phase_text)]
-
-
-def parse_backticked(phase_text, name):
-    inline, body = field_block(phase_text, name)
-    out = []
-    for line in ([inline] if inline else []) + body:
-        out += re.findall(r"`([^`]+)`", line)
-    return out
-
-
-MARKED = re.compile(r"\(characterization\b[^)]*\)", re.I)
+    """The phase text; a missing phase stops the command as before."""
+    try:
+        return _plan_extract_phase(plan_text, number)
+    except PlanError as e:
+        die(str(e), e.code)
 
 
 FAILS_UNTIL = re.compile(r"\(fails until")
-
-
-def text_hash(text):
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
-ACC_ITEM = re.compile(r"(?:[-*]|\d+\.)")
-
-
-def acceptance_lines(phase_text):
-    """[(line, item)] of the `Acceptance:` field: its inline value (an item), then each following line, an item when it
-    starts with a list marker (`-`, `*`, `1.`). Any other line continues the item before it: it is prose."""
-    inline, body = field_block(phase_text, "Acceptance")
-    return ([(inline, True)] if inline else []) + [(line, bool(ACC_ITEM.match(line.strip()))) for line in body]
-
-
-def command_spans(line):
-    """(commands, notes): the matches of the backticked spans of one item line. A span after a `(` that no `)` has
-    closed yet (parentheses counted outside the spans) sits in a parenthesised note, such as `(fails until `f()`
-    exists)`: it is the note's inline code, not a command."""
-    cmds, notes, depth, pos = [], [], 0, 0
-    for m in re.finditer(r"`([^`]+)`", line):
-        for ch in line[pos:m.start()]:
-            depth = depth + 1 if ch == "(" else max(depth - 1, 0) if ch == ")" else depth
-        (notes if depth else cmds).append(m)
-        pos = m.end()
-    return cmds, notes
-
-
-def acceptance_tails(phase_text):
-    """[(command, tail)]: the acceptance commands, in order, are the backticked spans of the inline value and of each
-    item line, minus the spans inside a parenthesised note (command_spans). `tail` is the text after the command's
-    closing backtick up to the next command on its line or the line end, notes included. A continuation line is
-    prose: its stripped text is appended, after one space, to the tail of the last command produced so far."""
-    out = []
-    for line, item in acceptance_lines(phase_text):
-        if not item:
-            if out:
-                cmd, tail = out[-1]
-                out[-1] = (cmd, tail + " " + line.strip())
-            continue
-        cmds, _notes = command_spans(line)
-        for m, nxt in zip(cmds, cmds[1:] + [None]):
-            out.append((m.group(1), line[m.end():nxt.start() if nxt else len(line)]))
-    return out
-
-
-def parse_acceptance_marked(phase_text):
-    """Like parse_acceptance, but each command carries whether its tail holds the marker `(characterization...)`
-    (case-insensitive). Same commands and order as parse_acceptance."""
-    return [(cmd, bool(MARKED.search(tail))) for cmd, tail in acceptance_tails(phase_text)]
 
 
 LINT_VACUOUS = re.compile(r"grep\s+-[A-Za-z]*c[A-Za-z]*\b[^|&;]*\|\s*grep\s+-[qx]+\s+0\b")
@@ -951,14 +746,6 @@ def acceptance_lint(repo, phase_text, files):
             out.append("git inside $( ) is refused by the Claude Code worktree guard; use git diff --quiet HEAD -- "
                        "<paths> (exit 1 on a diff): " + cmd)
     return out
-
-
-def parse_word(phase_text, name, choices, default):
-    """First word of a one-word field such as `Risk: high (untrusted input)`."""
-    inline, body = field_block(phase_text, name)
-    value = (inline or (body[0] if body else "")).strip().lower()
-    word = re.split(r"[\s(,;:.]", value, maxsplit=1)[0] if value else ""
-    return word if word in choices else default
 
 
 def path_matches(path, patterns):
@@ -1103,18 +890,6 @@ def ticket_notes(repo, plan_rel):
     if len(text) > POINTER_CAP_CHARS:
         text = text[:POINTER_CAP_CHARS] + f"\n[notes truncated at {POINTER_CAP_CHARS} characters]"
     return text
-
-
-def parse_notes_pointers(phase_text):
-    """[(spec, line)] for the phase's `Notes:` pointers: `path:name` or `path:a-b` plus a few words each."""
-    inline, body = field_block(phase_text, "Notes")
-    out = []
-    for line in ([inline] if inline else []) + body:
-        raw = re.sub(r"^\s*[-*]\s*", "", line).strip()
-        spec = raw.split()[0].strip("`'\"") if raw else ""
-        if spec and ":" in spec and not spec.startswith(("http:", "https:")):
-            out.append((spec, raw))
-    return out
 
 
 def pointer_definition(path, text, lines, name):
@@ -1663,55 +1438,6 @@ def graded_copy(repo, run_dir, rec, tree):
         yield work, TreeWatch(work, graded_tree(work, rec), lambda: graded_tree(work, rec), beside(rec), pins)
 
 
-def failing_test(rc):
-    """Whether a non-zero exit code is a failing test (a red result): not a timeout (124), a command that cannot run
-    (126, 127) or one a signal other than an abort ended (a negative code, or 128 + N, the status a shell gives a child
-    signal N ended). An abort (SIGABRT) is how a failed C or C++ assertion ends, so it is a failing test. Commands run
-    under /bin/sh -c without pipefail: a pipeline's status is its last command's."""
-    if rc in (-signal.SIGABRT, 128 + signal.SIGABRT):
-        return True
-    return rc > 0 and rc not in (124, 126, 127) and not 128 < rc <= 128 + 64
-
-
-def acceptance_expect(rec):
-    """The expected result of each acceptance command of a run (`rec`, its state or meta): green, or red for a command
-    marked `(fails until`."""
-    cmds = rec.get("acceptance") or []
-    expect = list(rec.get("acceptance_expect") or [])
-    return expect + ["green"] * (len(cmds) - len(expect))
-
-
-def acceptance_problems(rec, after):
-    """The acceptance results (`after`: exit codes in command order) that are not the expected ones for the run
-    (`rec`, its state or meta): exit 0 for a green command; for a command marked `(fails until`, a failing test
-    (failing_test)."""
-    cmds, expect = rec.get("acceptance") or [], acceptance_expect(rec)
-    out = []
-    for k, cmd in enumerate(cmds):
-        if k >= len(after):
-            out.append(f"no result from after the run: {cmd}")
-        elif expect[k] == "green" and after[k] != 0:
-            out.append(f"exit {after[k]}, expected green: {cmd}")
-        elif expect[k] == "red" and not failing_test(after[k]):
-            out.append(f"exit {after[k]}, not red as expected (a timeout, a command that cannot run or one a signal "
-                       f"other than an abort ended is not a failing test): {cmd}")
-    return out
-
-
-def baseline_failing(st):
-    """How many red-run commands failed before the change: failing tests under `Baseline: fail` (a timeout, a command
-    that cannot run or a signal other than an abort is no red result), any non-zero exit under `Baseline: pass`."""
-    return sum(failing_test(b["rc"]) if st.get("baseline_mode") == "fail" else b["rc"] != 0 for b in st.get("baseline") or [])
-
-
-def acceptance_tally(rec, after):
-    """(n, text): how many acceptance results `after` are the expected ones, `n/m pass`, or `n/m as expected` when the
-    run has an expected-red command (a red result counts, not exit 0)."""
-    expect = acceptance_expect(rec)
-    n = sum(1 for k, rc in enumerate(after) if (failing_test(rc) if k < len(expect) and expect[k] == "red" else rc == 0))
-    return n, f"{n}/{len(after)} " + ("as expected" if "red" in expect[:len(after)] else "pass")
-
-
 def changed_keys(before, after):
     """`key (new|removed|modified)` for each key whose value differs between two {key: hash} maps, sorted."""
     return sorted(f"{k} ({'new' if k not in before else 'removed' if k not in after else 'modified'})"
@@ -1810,7 +1536,8 @@ def outside_files(repo):
             return
 
     home = Path.home()
-    for pat in (HERE.glob("*.py"), HERE.glob("*.md"), HERE.glob("*.conf"),
+    for pat in (HERE.glob("*.py"), HERE.glob("*.md"), HERE.glob("*.conf"), HERE.glob("concordlib/*.py"),
+                HERE.glob("__pycache__/*"), HERE.glob("concordlib/__pycache__/*"),
                 [NOTES_DIR / f"{repo_name(repo)}.md", home / ".claude" / "CLAUDE.md", home / ".claude" / "settings.json"],
                 (home / ".claude").glob("agents/*"), (home / ".claude").glob("commands/*"),
                 (home / ".claude").glob("hooks/*"), (home / ".config" / "opencode").glob("*.json"),
@@ -2208,34 +1935,36 @@ def _kill_group(proc):
         pass
 
 
-def run_check(cmd, cwd, timeout_s):
-    """Run one plan command (acceptance or characterization) in the repo; returns (rc, output)."""
-    proc = subprocess.Popen(cmd, shell=True, cwd=str(cwd), env={**clean_env(), "PWD": str(cwd)}, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
-    try:
-        out, _ = proc.communicate(timeout=timeout_s)
-        rc = proc.returncode
-    except subprocess.TimeoutExpired:
-        _kill_group(proc)
+def run_check(cmd, cwd, timeout_s, full=False):
+    """Run one plan command (acceptance or characterization) in the repo; returns (rc, output). The output goes to a
+    temporary file, and only its last TAIL_BYTES bytes are read unless `full` asks for all of it, so a process outside
+    the command's group that keeps an output handle open does not delay the return."""
+    with tempfile.TemporaryFile() as out:
+        proc = subprocess.Popen(cmd, shell=True, cwd=str(cwd), env={**clean_env(), "PWD": str(cwd)}, stdout=out,
+                                stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
         try:
-            out, _ = proc.communicate(timeout=CHECK_DRAIN_S)
-        except subprocess.TimeoutExpired as exc:   # a process outside the group still holds the pipe: keep what came
-            out = exc.output
-            proc.stdout.close()
+            proc.wait(timeout=timeout_s)
+            rc = proc.returncode
+        except subprocess.TimeoutExpired:
+            _kill_group(proc)
             with contextlib.suppress(subprocess.TimeoutExpired):
-                proc.wait(timeout=CHECK_DRAIN_S)
-        rc = 124
-    except BaseException:
-        # An interrupted acceptance command must not keep running after the caller restores the files.
-        _kill_group(proc)
-        try:
-            proc.wait(timeout=5)                   # reap; never let a zombie or a second error mask the interrupt
-        except Exception:
-            pass
-        raise
-    finally:
-        forget_git_layout()                        # the command may have made, moved or removed a worktree
-    return rc, ANSI.sub("", (out or b"").decode("utf-8", "replace"))
+                proc.wait(timeout=CHECK_DRAIN_S)       # the wait for the exit after the group is killed
+            rc = 124
+        except BaseException:
+            # An interrupted acceptance command must not keep running after the caller restores the files.
+            _kill_group(proc)
+            try:
+                proc.wait(timeout=5)                   # reap; never let a zombie or a second error mask the interrupt
+            except Exception:
+                pass
+            raise
+        finally:
+            forget_git_layout()                        # the command may have made, moved or removed a worktree
+        out.seek(0, os.SEEK_END)
+        size = out.tell()
+        out.seek(0 if full else max(0, size - TAIL_BYTES))
+        data = out.read()
+    return rc, ANSI.sub("", data.decode("utf-8", "replace"))
 
 
 def ruff_runner(conf):
@@ -2283,7 +2012,7 @@ def static_findings(repo, files, runner, timeout_s):
 def characterize(cmds, cwd, timeout_s):
     parts = []
     for c in cmds:
-        rc, out = run_check(c, cwd, timeout_s)
+        rc, out = run_check(c, cwd, timeout_s, full=True)
         parts.append(f"$ {c}\n[exit {rc}]\n{out}")
     return "\n".join(parts)
 
@@ -2301,24 +2030,12 @@ def pid_alive(pid, group=False):
 
 
 def lock_holders(lock):
-    """The holders of <git-dir>/concord.lock. A file written before 2026-11-15 holds one holder and reads as one
-    holder with no files (so that run can still be finished or aborted); acquire_lock refuses to start beside it. No
-    file is no holder; a file that cannot be read as a lock exits 2, so a damaged lock never reads as free."""
+    """The holders of <git-dir>/concord.lock (records.lock_holders); a damaged lock exits 2, so it never reads as
+    free."""
     try:
-        data = json.loads(lock.read_text())
-    except FileNotFoundError:
-        return []
-    except (OSError, ValueError) as exc:
-        die(f"{lock} cannot be read as a lock ({exc.__class__.__name__}): it may hold live runs, so nothing starts or "
-            "ends beside it; delete it once no run of this checkout is active")
-    if not isinstance(data, dict):
-        die(f"{lock} cannot be read as a lock (not a JSON object): delete it once no run of this checkout is active")
-    if isinstance(data.get("holders"), list):
-        return [h for h in data["holders"] if isinstance(h, dict)]
-    if not data.get("run"):
-        return []
-    return [{"pid": data.get("pid"), "child": data.get("child"), "run": data.get("run"),
-             "manual": bool(data.get("manual")), "repo": data.get("repo"), "files": [], "shared": []}]
+        return records.lock_holders(lock)
+    except RecordError as exc:
+        die(str(exc))
 
 
 @contextlib.contextmanager
@@ -2596,35 +2313,6 @@ def new_run_dir(root, label, phase, prefix=""):
             run_id = f"{base_id}-{n}"
 
 
-def test_plan_files(plan_text):
-    """The paths in the Home column of the plan's `## Test plan` table. These files grade each phase, so an
-    implementer must not edit them: start_state hashes them before the run and finish_run compares them after.
-    Backticks are stripped, a comma-separated cell splits into its paths, and a `-` or `<...>` placeholder names no
-    file. A table without a `Home` header names no file."""
-    header, out = None, []
-    for line in plan_section(plan_text, "Test plan"):
-        if not line.strip().startswith("|"):
-            if header is not None:
-                break
-            continue
-        cells = [c.strip() for c in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
-        if header is None:
-            header = [c.casefold() for c in cells]
-            continue
-        if all(re.fullmatch(r":?-+:?", c) for c in cells if c):
-            continue                                     # the header separator row
-        if "home" not in header:
-            continue
-        col = header.index("home")
-        if col >= len(cells):
-            continue
-        for tok in cells[col].split(","):
-            tok = clean_path(tok)
-            if tok and tok != "-" and not re.search(r"[<>]", tok):
-                out.append(tok)
-    return list(dict.fromkeys(out))
-
-
 def acceptance_list(repo, plan_text, files):
     """The acceptance files of a run: the plan's Test plan Home paths minus the paths the phase's Files: lists (a
     file the phase may change does not grade it), plus the repository notes' `Cases:` file, which stays even when
@@ -2694,7 +2382,8 @@ def start_state(run_dir, repo, plan, plan_rel, phase, phase_text, who, mode, tra
             with grading_copy(repo, start_tree, run_dir, pins) as work:
                 for c in acceptance if red_run else []:
                     rc, out = run_check(c, work, timeout_s)
-                    baseline.append({"cmd": c, "rc": rc, "tail": "\n".join(out.strip().splitlines()[-12:])})
+                    baseline.append({"cmd": c, "rc": rc, "nothing_ran": nothing_ran(c, rc, out),
+                                     "tail": "\n".join(out.strip().splitlines()[-12:])})
                 if char_cmds:
                     (run_dir / "characterize.before.txt").write_text(characterize(char_cmds, work, timeout_s))
                 if runner:
@@ -2709,8 +2398,9 @@ def start_state(run_dir, repo, plan, plan_rel, phase, phase_text, who, mode, tra
             "\n\n".join(f"$ {b['cmd']}\n[exit {b['rc']}]\n{b['tail']}" for b in baseline) + "\n")
     # Per-command red run (D1): an unmarked acceptance command that already passes before an implementing change
     # makes the dispatcher refuse (done in cmd_run, exit 6); a marked command that fails before the change is only
-    # noted. An unmarked command that times out, cannot run or ends by a signal other than an abort is no red result
-    # (failing_test): the report and the start line say so. `Baseline: pass` and `skip` are unchanged.
+    # noted. An unmarked command that times out, cannot run, ends by a signal other than an abort (failing_test) or
+    # shows that nothing ran (nothing_ran) is no red result: the report and the start line say so. `Baseline: pass` and
+    # `skip` are unchanged.
     marks = [marked for _, marked in parse_acceptance_marked(phase_text)]
     green_unmarked, char_failed, not_red = [], [], []
     if baseline_mode == "fail":
@@ -2720,8 +2410,8 @@ def start_state(run_dir, repo, plan, plan_rel, phase, phase_text, who, mode, tra
                 green_unmarked.append(b["cmd"])
             elif b["rc"] != 0 and marked:
                 char_failed.append(b["cmd"])
-            elif not marked and not failing_test(b["rc"]):
-                not_red.append(f"{b['cmd']} (exit {b['rc']})")
+            elif not marked and not red_result(b["rc"], b.get("nothing_ran")):
+                not_red.append(f"{b['cmd']} (exit {b['rc']}" + (", nothing ran)" if b.get("nothing_ran") else ")"))
     if char_failed:
         notes.append("characterization command failed before the change: " + "; ".join(char_failed))
     expect = ["red" if FAILS_UNTIL.search(tail) else "green" for _cmd, tail in acceptance_tails(phase_text)]
@@ -2956,13 +2646,13 @@ def post_run_checks(run_dir, st, rule, candidate, touched, generated, rc):
     changes the copy's tree is recorded): static checks on the touched files (only findings absent before the run are
     new), the Characterize: commands and the acceptance commands (skipped for a run stopped by the wall limit or the
     watchdog, rc 124 and 125). The copy is made only when one of them runs. Returns (static line, new static findings,
-    characterization line, acceptance exit codes, acceptance line, the changes post-run commands made); a copy that
-    cannot be made is such a change."""
+    characterization line, acceptance exit codes, acceptance line, the changes post-run commands made, which
+    acceptance results show that nothing ran); a copy that cannot be made is such a change."""
     repo, conf, timeout_s = Path(st["repo"]), load_conf(), st.get("check_timeout", CHECK_TIMEOUT_S)
     checked = [p for p in touched if p not in generated and (repo / p).is_file()] if st.get("static_on") else []
     runner = static_runner(repo, checked, conf) if checked else None
     accept = bool(conf_flag(conf, "acceptance_after", True) and st.get("acceptance") and rc not in (124, RESOURCE_RC))
-    static_line, static_new, char_line, after_rc, after_line, changed = "", {}, "", [], "", []
+    static_line, static_new, char_line, after_rc, after_nothing, after_line, changed = "", {}, "", [], [], "", []
     if runner or st.get("characterize") or accept:
         try:
             with graded_copy(repo, run_dir, rule, candidate) as (work, watch):
@@ -2973,13 +2663,15 @@ def post_run_checks(run_dir, st, rule, candidate, touched, generated, rc):
                 if accept:
                     results = run_acceptance(work, st["acceptance"], timeout_s, watch)
                     after_rc = [r for _, r, _ in results]
+                    after_nothing = nothing_flags(results)
                     (run_dir / "acceptance.after.txt").write_text(acceptance_text(results))
-                    passed, tally = acceptance_tally(st, after_rc)
+                    passed, tally = acceptance_tally(st, after_rc, after_nothing)
                     after_line = f"acceptance after run: {tally}" if passed else f"ACCEPTANCE AFTER RUN: {tally}"
                 changed = watch.changed
         except TreeError as exc:
             changed = [{"path": f"(the grading copy could not be made: {exc})", "command": "grading copy"}]
-    return checker_hint(static_line, checked), static_new, char_line, after_rc, after_line, changed
+    return (checker_hint(static_line, checked), static_new, char_line, after_rc, after_line, changed,
+            after_nothing)
 
 
 def acceptance_text(results):
@@ -3090,8 +2782,10 @@ def finish_run(run_dir, rc, secs=None, st=None):
     added, removed = sum(a or 0 for a, _r in numbers.values()), sum(r or 0 for _a, r in numbers.values())
     diff_lines = added + removed if end_tree else None
     graded = graded_state(repo, st, post)        # what a verdict holds the checkout to besides the tree and the plan
-    static_line, static_new, char_line, acceptance_after_rc, acceptance_after_line, grading_changed = \
-        post_run_checks(run_dir, st, rule, candidate, touched, generated, rc) if candidate else ("", {}, "", [], "", [])
+    static_line, static_new, char_line, acceptance_after_rc, acceptance_after_line, grading_changed, \
+        acceptance_after_nothing_ran = \
+        post_run_checks(run_dir, st, rule, candidate, touched, generated, rc) if candidate else \
+        ("", {}, "", [], "", [], [])
     # Tokens and cost: exact from OpenCode's store or pi's session files, else a heuristic read of the harness output.
     usage = opencode_usage(st["run_id"]) if st.get("executor") == "opencode" else pi_usage(run_dir)
     # Tool calls and denied webfetch hosts, from the same store (OpenCode runs only).
@@ -3199,8 +2893,9 @@ def finish_run(run_dir, rc, secs=None, st=None):
             if passed:
                 lines.append("BASELINE: these acceptance commands already passed before the change: " + "; ".join(passed))
             if not_red:
-                lines.append("BASELINE WARNING: no failing test before the change (a timeout, a command that cannot run "
-                             f"or one a signal other than an abort ended is no red run): {'; '.join(not_red)}; output: "
+                lines.append("BASELINE WARNING: no failing test before the change (a timeout, a command that cannot run, "
+                             "one a signal other than an abort ended or a check where nothing ran is no red run): "
+                             f"{'; '.join(not_red)}; output: "
                              f"{run_dir / 'baseline.txt'}")
             if not passed and not not_red:
                 lines.append("baseline: all acceptance commands failed before the change, as expected "
@@ -3228,7 +2923,8 @@ def finish_run(run_dir, rc, secs=None, st=None):
             lines.insert(1, tail(log_path, 1))
     # Only a failed run can be a provider refusal, and the refusal ends the log: read its tail, not the source
     # text the executor printed earlier.
-    failed = rc != 0 or bool(acceptance_after_rc and acceptance_problems(st, acceptance_after_rc))
+    failed = rc != 0 or bool(acceptance_after_rc
+                             and acceptance_problems(st, acceptance_after_rc, acceptance_after_nothing_ran))
     refusals = provider_refusals(tail(log_path, 60)) if failed and log_path.exists() else []
     for label, advice in refusals:
         lines.insert(1, f"{label}: {advice} (record a FAIL with --cause PROVIDER; not an executor attempt)")
@@ -3249,6 +2945,7 @@ def finish_run(run_dir, rc, secs=None, st=None):
         "grading_changed": grading_changed, "tree_keep": rule["tree_keep"],
         "generated_globs": list(st.get("generated_globs") or GENERATED_GLOBS), "concurrent_files": concurrent,
         "acceptance_after_rc": acceptance_after_rc,
+        "acceptance_after_nothing_ran": acceptance_after_nothing_ran,
         "tool_calls": tool_calls["tool_calls"] if tool_calls else None,
         "webfetch_attempts": tool_calls["webfetch_attempts"] if tool_calls else [],
         "deleted": deleted, "out_of_scope": source_oos, "generated": generated, "backed_up": st["backed_up"],
@@ -3323,7 +3020,6 @@ def pick_executor(args, target, phase, conf, entries):
 DRIFT_WARN, DRIFT_BLOCK = 1.2, 1.5
 DRIFT_IDLE = 600                                       # a longer gap between checks counts only where a run covered it
 DRIFT_KEYS = ("tickets", "verdicts", "estimates", "reports")   # not a 3.0.x checkout entry; 3.1 reads the last three only
-VERIFY_SKIP = ("open questions", "handoff", "passes")   # headings of prose written after the plan-verifier approved
 
 # --estimate: phase minutes from the run ledger (the median, or the p75 for high risk, of PASS runs per executor name)
 # scaled by the phase's Size: against that name's median changed lines, plus the session's check of an executor
@@ -3333,66 +3029,6 @@ EST_CHECK_MIN = 2.5            # the session's check of one executor result (mea
 EST_DEFAULT_S = 600            # phase seconds assumed for a name with fewer than EST_MIN_RUNS PASS runs
 EST_MIN_RUNS = 5
 EST_FINAL_MIN = {"S": 10, "M": 20, "L": 30}            # every suite, one review of the whole diff, its fix round
-
-
-def plan_number(text, label):
-    m = re.search(rf"^{label}:\s*~?(\d[\d,_]*)", text, re.M)          # `Size: ~1,200 lines` is 1200
-    return int(re.sub(r"[,_]", "", m.group(1))) if m else None
-
-
-ATX_HEAD = re.compile(r"^ {0,3}(#{1,2})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$")    # an ATX heading of level 1 or 2
-FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
-
-
-def fenced_lines(lines):
-    """Indices of the lines of each closed code fence, its fence lines included. A fence that never closes is no fence,
-    so it can never hide a heading."""
-    inside, start, mark = set(), None, ""
-    for i, line in enumerate(lines):
-        m = FENCE.match(line)
-        if not m:
-            continue
-        if start is None:
-            start, mark = i, m.group(1)
-        elif m.group(1)[0] == mark[0] and len(m.group(1)) >= len(mark) and not line.strip().strip(mark[0]):
-            inside.update(range(start, i + 1))
-            start = None
-    return inside
-
-
-def approval_text(text):
-    """The approval-relevant text of a plan: everything except the prose of `## Open questions`, `## Handoff` and
-    `## Passes`. A skipped section ends at the next ATX heading of level 1 or 2 (up to three leading spaces) and at a
-    phase heading of any level, so a phase is included wherever it sits. A heading is matched by its whole text,
-    ignoring case and spacing, so `## Handoff contract` is read. A heading inside a closed code fence never starts a
-    skipped section, and every heading ends one, fenced or not: a fence never hides a heading, because a fence that
-    pairs with the wrong closing line could otherwise hide a whole section from the approval. A phase's own text, as
-    heading_spans cuts it with every heading counted, is always read: a skip heading inside a phase hides nothing,
-    because what makes a phase pass must not change without a new approval. That cut reaches at least as far as the
-    fence-aware one (phase_spans) that every reader of a phase applies to this text, so a phase is read whole."""
-    lines = text.splitlines()
-    starts, pos = [], 0
-    for raw in text.splitlines(keepends=True):
-        starts.append(pos)
-        pos += len(raw)
-    spans = [(start, end) for _, start, end in heading_spans(text)]
-    fenced = fenced_lines(lines)
-    keep, skip = [], False
-    for i, line in enumerate(lines):
-        head = ATX_HEAD.match(line)
-        if PHASE_HEAD.match(line) or any(start <= starts[i] < end for start, end in spans):
-            skip = False
-        elif head:
-            skip = (i not in fenced and head.group(1) == "##"
-                    and " ".join((head.group(2) or "").split()).lower() in VERIFY_SKIP)
-        if not skip:
-            keep.append(line)
-    return "\n".join(keep)
-
-
-def verified_hash(text):
-    """16-hex hash of the approval-relevant text of a plan; the name of its plan read."""
-    return hashlib.sha256(approval_text(text).encode()).hexdigest()[:16]
 
 
 def write_plan_read(root, text):
@@ -3467,18 +3103,6 @@ def adopt_verdict(data, entry, text):
     at = (data.get("verdicts") or {}).get(h)
     if entry.get("migrated") and not entry["revisions"] and at is not None:
         entry["revisions"].append({"n": 1, "hash": h, "at": at})
-
-
-def current_revision(root, entry, text):
-    """The ticket's revision that the plan text on disk (`text`) holds, as {"n", "hash", "path"} (path: its plan read):
-    the newest revision with that approval text, else (edits nobody approved, or no text) the newest revision; None
-    for a ticket with no revision. The gate admits only the first kind, so a run and every reader of the revision
-    (drift, the hook, the report, the review packet) agree on it, also after the plan is put back to an earlier
-    approved text."""
-    revs = (entry or {}).get("revisions") or []
-    h = verified_hash(text) if text else None
-    rev = next((r for r in reversed(revs) if r["hash"] == h), revs[-1] if revs else None)
-    return rev and {"n": rev["n"], "hash": rev["hash"], "path": root / "plan-reads" / f"{rev['hash']}.md"}
 
 
 def revision_text(revision, live):
@@ -3697,20 +3321,12 @@ def unregister_run(run_dir):
 # The start, credit, apply and close fences refuse a superseded run or a held assignment with exit 12 and name the
 # decisions; --end, --abort and inspection stay allowed. Tickets without the line behave exactly as before.
 GOVERN_REFUSED = 12
-GOVERN_LINE = re.compile(r"Governance:[ \t]*on")
 GOVERN_KINDS = ("amend", "hold", "release")
 GOVERN_SOURCES = ("owner-page", "relayed")
 GOVERN_SCOPE_KEYS = ("files", "minutes", "budget", "irreversible")
 GOVERN_ACK_EXECUTORS = ("opencode", "pi")      # adapters whose report line is the worker's own claim (a worker claim)
 GOVERN_OPT_IN = ("--parent applies to governed tickets only: the approved plan has no `Governance: on` line outside a "
                  "code fence, so its runs record no assignments")
-
-
-def governed(text):
-    """Whether a plan text opts in to task governance: a line `Governance: on` outside every closed code fence."""
-    lines = (text or "").splitlines()
-    fenced = fenced_lines(lines)
-    return any(i not in fenced and GOVERN_LINE.fullmatch(line.strip()) for i, line in enumerate(lines))
 
 
 def ticket_governed(root, task, text):
@@ -3736,18 +3352,6 @@ def decision_lock(root):
 def governance_file(root, name):
     """<runs root>/governance/<name>: assignments.jsonl and decisions.jsonl, outside every hashed or watched path."""
     return Path(root) / "governance" / name
-
-
-def read_records(path):
-    """The JSON objects of a JSON-lines file, in order; an unreadable line (an append torn by a crash) is skipped."""
-    out = []
-    with contextlib.suppress(OSError), open(path, "rb") as fh:
-        for raw in fh:
-            with contextlib.suppress(ValueError, UnicodeDecodeError):
-                rec = json.loads(raw)
-                if isinstance(rec, dict):
-                    out.append(rec)
-    return out
 
 
 def append_record(path, rec):
@@ -3780,24 +3384,19 @@ def append_record(path, rec):
 
 def task_assignments(root, task):
     """{assignment id: record} of the task, in record order (a parent is always recorded before its children)."""
-    return {r["id"]: r for r in read_records(governance_file(root, "assignments.jsonl"))
+    return {r["id"]: r for r in read_jsonl(governance_file(root, "assignments.jsonl"))
             if r.get("task") == task and isinstance(r.get("id"), str)}
 
 
 def task_decisions(root, task):
     """The task's decision records, refusals included, in record order."""
-    return [r for r in read_records(governance_file(root, "decisions.jsonl"))
+    return [r for r in read_jsonl(governance_file(root, "decisions.jsonl"))
             if r.get("task") == task and isinstance(r.get("id"), str)]
 
 
 def next_id(prefix, ids):
     """`<prefix><N>`, N one above the highest number among `ids` with that prefix."""
     return f"{prefix}{max((int(i[1:]) for i in ids if i[:1] == prefix and i[1:].isdigit()), default=0) + 1}"
-
-
-def committed(decisions):
-    """The committed decisions (those with a seq), in sequence order; refusals have no seq."""
-    return sorted((r for r in decisions if type(r.get("seq")) is int), key=lambda r: r["seq"])
 
 
 def latest_seq(decisions):
@@ -3818,30 +3417,11 @@ def phase_assignment(assignments, phase):
     return next((r for r in assignments.values() if phase in ((r.get("scope") or {}).get("phases") or [])), None)
 
 
-def scope_line(rec):
-    scope = rec.get("scope") or {}
-    return (f"Delegated scope: phase {', '.join(str(p) for p in scope.get('phases') or []) or '-'}; files "
-            f"{', '.join(scope.get('files') or []) or 'none listed'}.")
-
-
 def derive(root, task, assignments=None, decisions=None):
-    """{assignment id: {"rev", "instruction", "decisions", "holds", "parent", "phases", "label"}}, derived from the
-    records: rev counts the committed amends whose `affected` holds the assignment, the instruction is its scope line
-    followed by those amends' texts in sequence order, decisions are their ids, and holds are the committed holds that
-    affect it and that no committed release names."""
+    """{assignment id: ...}, derived by rules.derive from the task's assignment and decision records (a caller may pass
+    either in)."""
     assignments = task_assignments(root, task) if assignments is None else assignments
-    done = committed(task_decisions(root, task) if decisions is None else decisions)
-    released = {r.get("hold") for r in done if r.get("kind") == "release"}
-    out = {}
-    for aid, rec in assignments.items():
-        amends = [r for r in done if r.get("kind") == "amend" and aid in (r.get("affected") or [])]
-        out[aid] = {"rev": len(amends), "decisions": [r["id"] for r in amends],
-                    "instruction": "\n".join([scope_line(rec)] + [str(r.get("text") or "") for r in amends]),
-                    "holds": [r["id"] for r in done if r.get("kind") == "hold" and aid in (r.get("affected") or [])
-                              and r["id"] not in released],
-                    "parent": rec.get("parent"), "phases": (rec.get("scope") or {}).get("phases") or [],
-                    "label": rec.get("label")}
-    return out
+    return _derive(assignments, task_decisions(root, task) if decisions is None else decisions)
 
 
 def channel():
@@ -3852,28 +3432,6 @@ def channel():
     if os.environ.get("CMUX_WORKSPACE_ID"):
         ch["cmux_workspace"] = os.environ["CMUX_WORKSPACE_ID"]
     return ch
-
-
-def superseded(state, der):
-    """Whether a run's start state names an assignment whose instruction revision is now above the run's."""
-    info = der.get(state.get("assignment")) if state.get("assignment") else None
-    return bool(info) and (state.get("instruction_rev") or 0) < info["rev"]
-
-
-def stale_reason(state, der):
-    """Why a governed run earns no credit and joins nothing, naming the decisions: a later amend superseded it, or its
-    assignment is held. None for a current run and for an ungoverned one."""
-    aid = state.get("assignment")
-    info = der.get(aid) if aid else None
-    if not info:
-        return None
-    rev, out = state.get("instruction_rev") or 0, []
-    if rev < info["rev"]:
-        out.append(f"run {state.get('run_id') or '?'} is superseded: {', '.join(info['decisions'][rev:])} amended "
-                   f"assignment {aid} after the run started at instruction revision {rev} (now {info['rev']})")
-    if info["holds"]:
-        out.append(f"assignment {aid} is held by {', '.join(info['holds'])}")
-    return "; ".join(out) or None
 
 
 def run_stale_reason(root, run_dir):
@@ -4598,42 +4156,6 @@ def est_stats(name, index):
     return med, est_p75(secs), (est_median(lines) if len(lines) >= EST_MIN_RUNS else EST_REF_LINES), len(secs), True
 
 
-AFTER_LEAD = re.compile(r"\s*(?:and\s+)?(?:(?:phases?\s*|p\s*)?\d+(?:\.\d+)*"
-                        r"(?:\s*(?:&|\band\b)\s*|\s+)?)*", re.I)
-
-
-def est_after(phase_text):
-    """([(phase number, reason)], [items naming no phase]) from `After: 1 waits for 2 files, Phase 3 and 4 (reason)`:
-    only the leading number run of an item counts (an optional Phase, Phases or P before each number, numbers joined
-    by `and`, `&` or spaces), so a digit later in the item is never a wait. A comma, a semicolon, a bullet line or
-    the `)` that closes a reason ends an item (a comma inside parentheses does not); its parenthesized text is the
-    reason, else the rest of the item after the run is. An item with no leading number (other than `none`, `-` or
-    `and`) is linted."""
-    inline, body = field_block(phase_text, "After")
-    value = " ".join([re.sub(r"^[-*+]\s+", "", inline)]
-                     + [re.sub(r"^[-*+]\s+", "; ", ln.strip()) for ln in body]) + ","
-    out, bad, depth, item = [], [], 0, ""
-    for ch in value:
-        depth += (ch == "(") - (ch == ")")
-        if depth > 0 or ch not in ",;":
-            item += ch
-        if depth > 0 or ch not in ",;)":
-            continue
-        text = item.strip()
-        if text:
-            head, _sep, rest = text.partition("(")
-            run = AFTER_LEAD.match(head).group(0)
-            nums = [phase_key(x) for x in re.findall(r"\d+(?:\.\d+)*", run)]
-            reason = rest.rsplit(")", 1)[0].strip() if rest else head[len(run):].strip()
-            out += [(x, reason) for x in nums if x is not None]
-            if not any(x is not None for x in nums) and head.strip().lower() not in ("none", "-", "and"):
-                bad.append(text)
-        depth, item = 0, ""
-    if item.strip():
-        bad.append(item.strip())             # a `(` still open at the end of the value
-    return out, bad
-
-
 def est_shared(files_a, files_b):
     """Entries of either Files list that can name a file of the other (files_overlap: globs included)."""
     return sorted({f for f in files_a if any(files_overlap(f, g) for g in files_b)}
@@ -5293,10 +4815,6 @@ GATE_SEVERITIES = ("BLOCKER", "HIGH", "CLAUSE")
 _NO_REPRO_LABEL = "no reproduction, was "
 
 
-def _coerce_str(value):
-    return value if isinstance(value, str) else ("" if value is None else str(value))
-
-
 def parse_review_json(text):
     """One REVIEW-JSON ... END-REVIEW-JSON block (the LAST one), or without markers the first JSON object scanned
     from the end that has a "findings" key. Fence lines inside the block are dropped. Returns (validated dict, [])
@@ -5530,15 +5048,6 @@ def review_verdict(findings, clauses=None):
     if sevs & {"HIGH", "MEDIUM"} or any(c.get("status") == "FAIL" for c in clauses or []):
         return "FIX"
     return "CLEAN"
-
-
-_FLAT_MAP = {ord(c): " " for c in "\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029\t"}
-
-
-def _flat(text):
-    """Neutralise an untrusted free-text field for the rendered report or the ledger section: brackets to
-    parentheses, and every character str.splitlines treats as a line break (plus tabs) to one space (R2)."""
-    return _coerce_str(text).replace("[", "(").replace("]", ")").translate(_FLAT_MAP)
 
 
 def _trim(text):
@@ -6037,6 +5546,17 @@ def phase_review_gaps(repo, meta):
     return []
 
 
+def review_gaps_record(repo, meta):
+    """The meta.json `review_gaps` record of a phase run's meta: the graded candidate, the number of counted reviews
+    of it, the needed tier's name and phase_review_gaps' lines."""
+    graded = meta.get("verdict_candidate") or meta.get("candidate")
+    counted = [r for r in meta.get("reviews") or [] if isinstance(r, dict) and review_counts(r)]
+    current = [r for r in counted if r.get("candidate", graded) == graded]
+    return {"at": datetime.now(timezone.utc).isoformat(timespec="microseconds"), "candidate": graded,
+            "reviews": len(current), "need": TIER_NAME[required_tier_rank(repo, meta)],
+            "gaps": phase_review_gaps(repo, meta)}
+
+
 def review_input(repo, meta, files, cap=REVIEW_DIFF_CAP):
     """(diff, binary, truncated): the run's graded change of `files` as review_diff gives it, cut at `cap` characters
     (None: never), the files it shows by name only (binary) and the files the cut leaves partly or wholly unshown. The
@@ -6169,13 +5689,17 @@ def review_context(args, repo, root, with_diff=True, packet=False):
     return run_dir, meta_path, meta, files, task, {"binary": binary, "truncated": truncated}
 
 
-def record_review(meta_path, meta, entry, fields=None):
+def record_review(meta_path, meta, entry, fields=None, repo=None):
     """Add `entry` to the run's reviews (and set `fields` on meta.json) under the run's meta lock, on the file as it
-    is now: a verdict, an entry or a mutation written since the caller read meta is kept. `meta` is refreshed."""
+    is now: a verdict, an entry or a mutation written since the caller read meta is kept. With `repo`, a phase run's
+    review_gaps is computed there from that file, so a review recorded while this one ran still counts. `meta` is
+    refreshed."""
     entry.setdefault("at", datetime.now(timezone.utc).isoformat(timespec="microseconds"))
     with meta_lock(meta_path, meta) as current:
         current.setdefault("reviews", []).append(entry)
         current.update(fields or {})
+        if repo is not None and current.get("kind") != "pr-review":
+            current["review_gaps"] = review_gaps_record(repo, current)
         write_meta(meta_path, current)
 
 
@@ -6375,7 +5899,7 @@ def cmd_review_record(args):
             pr_apply_answer(repo, root, meta, run_dir.name, args.reviewer, result, entry)
         elif packet.name in (meta.get("packets") or {}):    # the files the quoted packet showed (an older packet: none)
             entry.update({k: list(v) for k, v in meta["packets"][packet.name].items()})
-        record_review(meta_path, meta, entry)
+        record_review(meta_path, meta, entry, repo=repo)
     dg = sum(result["downgraded"].values())
     print(f"{run_dir.name}: review by {args.reviewer} recorded: verdict {result['verdict']}, "
           f"blockers {counts['blockers']}, high {counts['highs']}"
@@ -6520,7 +6044,7 @@ def run_model_review(args, repo, conf, res, executor, model, binary, task, run_d
         entry.update(entry_extra)
     if result["ok"] and meta.get("kind") == "pr-review":
         pr_apply_answer(repo, run_dir.parent, meta, run_dir.name, reviewer, result, entry)
-    record_review(meta_path, meta, entry, fields)
+    record_review(meta_path, meta, entry, fields, repo=repo)
     held.close()
     print(result_line({"run": run_dir.name, "name": res["name"], "executor": executor, "model": model,
                        "rc": rc, "secs": int(secs), "verdict": verdict, "blockers": counts["blockers"],
@@ -7212,13 +6736,6 @@ def pr_files_at(repo, mb, head):
     return sorted(diff_names(repo, [mb, head], no_renames=True))
 
 
-def pr_key(n, slug):
-    """The ledger key of PR n of the repository `slug` (owner/name; GitHub ignores case, so this does too): one PR
-    number in two repositories keeps two ledgers. A PR with no slug (origin is no GitHub URL) keeps `pr<N>`."""
-    s = (slug or "").lower().replace("/", "~")
-    return f"pr{n}@{s}" if s else f"pr{n}"
-
-
 def pr_entries(root, n, slug):
     """Every recorded review of PR n of the repository `slug` that counts (review_counts), oldest first, each with its
     run's diff identity and scope."""
@@ -7695,9 +7212,26 @@ def graded_line(repo, root, head):
             f"(phase {newest.get('phase')}), in {differ}")
 
 
+def pr_evaluation(n, slug, head, base, mb, tier, code, word, line, files=None, open_findings=(), waived=()):
+    """One record of an evaluation that judged a PR head: its diff identity, the tier, the exit code and word, the
+    headline as printed, each file's printed coverage and the open finding ids."""
+    return {"v": 1, "at": datetime.now(timezone.utc).isoformat(timespec="microseconds"), "pr": n, "slug": slug or "",
+            "head": head, "base": base, "merge_base": mb, "tier": tier, "exit": code, "word": word, "line": line,
+            "files": dict(files or {}), "open_findings": list(open_findings), "waived": list(waived)}
+
+
+def save_pr_evaluation(root, n, slug, evaluation):
+    """Append one PR evaluation to <root>/ledger/<pr_key>.status.jsonl, beside the PR's ledger file, under the
+    ledger's lock, held only for the append (the same lock a review recording holds)."""
+    key = pr_key(n, slug)
+    with ledger_lock(root, key):
+        append_record(Path(root) / "ledger" / f"{key}.status.jsonl", evaluation)
+
+
 def print_pr_state(repo, root, n, slug, head, base, mb, files, need, entries):
     """The gate text: one headline (REVIEWED at T, UNREVIEWED, FINDINGS OPEN), the open findings, one line per file of
-    the diff saying which review covers it or that the owner waived it. Returns the exit code: 0 only for REVIEWED."""
+    the diff saying which review covers it or that the owner waived it. Returns (the exit code, the evaluation record):
+    the exit code is 0 only for REVIEWED."""
     valid = pr_valid_entries(repo, entries, base, mb, head)
     cover = pr_coverage(repo, entries, base, mb, head)
     high = TIER_RANK["high"]
@@ -7721,11 +7255,14 @@ def print_pr_state(repo, root, n, slug, head, base, mb, files, need, entries):
             kinds[f.get("severity")] = kinds.get(f.get("severity"), 0) + 1
         head_line = (f"FINDINGS OPEN ({', '.join(f['id'] for f in open_)}: "
                      + ", ".join(f"{k} {sev}" for sev, k in kinds.items()) + ")")
+        word = "FINDINGS OPEN"
     elif uncovered:
         head_line = "UNREVIEWED (" + ", ".join(f"{f} is binary and needs an owner waiver" if f in binary
                                                 else f"{f} needs {wants(f)}" for f in uncovered) + ")"
+        word = "UNREVIEWED"
     else:
         head_line = f"REVIEWED at {tier}" + (f" WITH OWNER WAIVER: {', '.join(waived)} excluded" if waived else "")
+        word = "REVIEWED"
     print(f"CURRENT HEAD {head[:8]}: {head_line}")
     if stale and not valid:
         print(f"  {stale} earlier review(s) are at another base branch, merge base or head and are not credited (base "
@@ -7736,18 +7273,23 @@ def print_pr_state(repo, root, n, slug, head, base, mb, files, need, entries):
                    if not is_ancestor(repo, f.get("head"), head) else "")
         print(f"  {f['id']} [{f.get('severity')}]{where} {_trim(f.get('problem'))} (found at {str(f.get('head'))[:8]} by "
               f"{f.get('reviewer')}{carried})")
+    file_lines = {}
     for f in files:
         if f in waived:
-            print(f"  {f}: waived by owner")
+            file_lines[f] = "waived by owner"
         elif f in binary:
-            print(f"  {f}: binary, needs an owner waiver")
+            file_lines[f] = "binary, needs an owner waiver"
         elif not wants(f):
-            print(f"  {f}: {TIER_NAME[cover[f][0]]} by {cover[f][1]}"
-                  + (f" and {other[f][1]}" if need[f] == high else ""))
+            file_lines[f] = f"{TIER_NAME[cover[f][0]]} by {cover[f][1]}" + (
+                f" and {other[f][1]}" if need[f] == high else "")
         else:
-            print(f"  {f}: needs {wants(f)}")
+            file_lines[f] = f"needs {wants(f)}"
+        print(f"  {f}: {file_lines[f]}")
     print(graded_line(repo, root, head))
-    return 0 if not open_ and not uncovered else 1
+    code = 0 if not open_ and not uncovered else 1
+    evaluation = pr_evaluation(n, slug, head, base, mb, tier, code, word, head_line,
+                               files=file_lines, open_findings=[f["id"] for f in open_], waived=waived)
+    return code, evaluation
 
 
 def pr_waiver_metas(root, n, slug, base, mb, head):
@@ -7796,23 +7338,33 @@ def cmd_pr_status(args):
             print(f"HEAD {why.upper()}: {head_sources(n, gh_head, fetched)}; no head judged: run again in a moment")
             return HEAD_UNSETTLED
         if pr_state(info) != "OPEN":
-            print(f"CURRENT HEAD {current[:8]}: NOT OPEN (the PR is {pr_state(info)}; the gate judges an open PR)")
+            line = f"NOT OPEN (the PR is {pr_state(info)}; the gate judges an open PR)"
+            print(f"CURRENT HEAD {current[:8]}: {line}")
+            save_pr_evaluation(root, n, slug, pr_evaluation(n, slug, current, base_branch, "", "", 1, "NOT OPEN", line))
             return 1
         mb = ""
         if base_branch and fetch_quiet(repo, f"refs/heads/{base_branch}", base_ref, remote):
             res = run_git(["merge-base", base_ref, current], repo, timeout=PR_TIMEOUT)
             mb = res.stdout.strip() if res.returncode == 0 else ""
         if not mb:
-            print(f"CURRENT HEAD {current[:8]}: UNREVIEWED (the diff identity cannot be computed: the PR head or the "
-                  f"base branch {base_branch or '?'} is not available here)")
+            line = (f"UNREVIEWED (the diff identity cannot be computed: the PR head or the base branch "
+                    f"{base_branch or '?'} is not available here)")
+            print(f"CURRENT HEAD {current[:8]}: {line}")
+            save_pr_evaluation(root, n, slug, pr_evaluation(n, slug, current, base_branch, "", "", 1, "UNREVIEWED",
+                                                           line))
             return 1
         files = pr_files_at(repo, mb, current)
         if not files:
-            print(f"CURRENT HEAD {current[:8]}: NO CHANGES (no file differs from the merge base {mb[:8]}: nothing to review)")
+            line = f"NO CHANGES (no file differs from the merge base {mb[:8]}: nothing to review)"
+            print(f"CURRENT HEAD {current[:8]}: {line}")
+            save_pr_evaluation(root, n, slug, pr_evaluation(n, slug, current, base_branch, mb, "", 1, "NO CHANGES",
+                                                           line))
             return 1
         ranks, _runs = pr_attributable_runs(repo, root, mb, current)
-        return print_pr_state(repo, root, n, slug, current, base_branch, mb, files, pr_needed_tiers(repo, files, ranks),
-                              entries)
+        code, evaluation = print_pr_state(repo, root, n, slug, current, base_branch, mb, files,
+                                          pr_needed_tiers(repo, files, ranks), entries)
+        save_pr_evaluation(root, n, slug, evaluation)
+        return code
     finally:
         delete_ref(repo, base_ref)
 
@@ -7929,8 +7481,9 @@ def cmd_begin(args, phase, conf):
                    f"change (expected: {'all fail' if st['baseline_mode'] == 'fail' else 'all pass'}); "
                    f"reasons in {run_dir / 'baseline.txt'}")
         if st.get("baseline_not_red"):
-            bl_line += ("\nBASELINE WARNING: no failing test before the change (a timeout, a command that cannot run "
-                        "or one a signal other than an abort ended): " + "; ".join(st["baseline_not_red"]))
+            bl_line += ("\nBASELINE WARNING: no failing test before the change (a timeout, a command that cannot run, "
+                        "one a signal other than an abort ended or a check where nothing ran): "
+                        + "; ".join(st["baseline_not_red"]))
     print(f"BEGIN {run_dir.name}\nexecutor: {who}\nrisk: {st['risk']}\nfiles in scope: {st['files'] or '-'}\n"
           f"acceptance: {st['acceptance'] or '-'}\n{bl_line}\nbacked up: {len(st['backed_up'])} file(s)\n"
           + "".join(f"note: {n}\n" for n in st["notes"])
@@ -7965,7 +7518,8 @@ def cmd_end(args, conf):
 
 
 def cmd_abort(args):
-    """Close an open run without a report: a session run's lock is released; a live executor run is stopped first
+    """Close an open run (run_open), one whose close was cut between its meta.json and its report.md included: a
+    session run's lock is released; a live executor run is stopped first
     (stop_executor), so its writer never outlives its lock. A run begun in another checkout that still exists is
     aborted there."""
     repo = repo_root(args.repo or os.getcwd())
@@ -8073,12 +7627,18 @@ def record_verdict(repo, run_dir, meta_path, meta, verdict, cause=None, note=Non
                      if meta.get("start_tree") and trees_stored(repo, meta["start_tree"]) else "")
                   + ". --force records the verdict anyway as PASS (forced).")
             return 7
+        if meta.get("verdict"):
+            # The verdict this one replaces is kept in verdict_history, so the report can list it under Overrides.
+            meta.setdefault("verdict_history", []).append({
+                "verdict": meta.get("verdict"), "cause": meta.get("cause"),
+                "forced": bool(meta.get("verdict_forced")), "note": meta.get("verdict_note") or "",
+                "at": meta.get("verdict_at"), "candidate": meta.get("verdict_candidate")})
         meta["verdict"] = verdict
         meta["cause"] = cause
         note = note or ""
         # A verdict replaces every field of the one before it: what a forced PASS failed, the candidate a PASS names and
         # what a PASS stood without. It keeps the acceptance results of the grade it judged (a later --grade replaces
-        # acceptance_after_rc, not these).
+        # acceptance_after_rc, not these), and the replaced verdict itself in verdict_history.
         for key in ("verdict_forced", "verdict_candidate", "verdict_unchecked"):
             meta.pop(key, None)
         if forced:
@@ -8087,6 +7647,7 @@ def record_verdict(repo, run_dir, meta_path, meta, verdict, cause=None, note=Non
         meta["verdict_note"] = note
         meta["verdict_at"] = time.time()
         meta["verdict_after_rc"] = list(meta.get("acceptance_after_rc") or [])
+        meta["verdict_after_nothing_ran"] = list(meta.get("acceptance_after_nothing_ran") or [])
         if verdict == "PASS" and meta.get("start_tree"):
             meta["verdict_candidate"] = meta.get("candidate")
         # A PASS no acceptance command checked, or a session PASS whose candidate is its start tree (nothing changed),
@@ -8115,6 +7676,8 @@ def record_verdict(repo, run_dir, meta_path, meta, verdict, cause=None, note=Non
                 meta["frontier_tokens_mode"] = "manual"
             else:
                 die("--tokens takes a number or 'auto'")
+        if meta.get("kind") != "pr-review":
+            meta["review_gaps"] = review_gaps_record(repo, meta)
         write_meta(meta_path, meta)
     index_append({k: meta.get(k) for k in ("run_id", "repo", "executor", "model", "name", "mode", "rc",
                                            "seconds", "plan", "phase", "plan_modified", "started", "verdict",
@@ -8161,12 +7724,12 @@ def cmd_verdict(args):
 
 
 def fork_open_runs(repo, since):
-    """The runs of the checkout `repo` started since `since` that are not finished (a start state with neither a report
-    nor the aborted mark), and the run of each live holder of the checkout's lock. The caller holds the lock's mutex
-    (wt.py join does), so no run starts or ends while this reads."""
+    """The runs of the checkout `repo` started since `since` that run_open calls open, and the run of each live holder
+    of the checkout's lock. The caller holds the lock's mutex (wt.py join does), so no run starts or ends while this
+    reads."""
     out = []
     for path in sorted(runs_root(repo).glob("*/state.json")):
-        if (path.parent / "report.md").exists() or (path.parent / "aborted").exists():
+        if not run_open(path.parent):
             continue
         with contextlib.suppress(OSError, ValueError):
             st = json.loads(path.read_text())
@@ -8222,7 +7785,7 @@ def joined_result(fork, dest, meta, matched):
                 changed = watch.changed
         except TreeError as exc:
             die(f"cannot grade a copy of the joined result: {exc}")
-        problems = (acceptance_problems(meta, [r for _, r, _ in results])
+        problems = (acceptance_problems(meta, [r for _, r, _ in results], nothing_flags(results))
                     + [f"post-run command changed {t['path']} (`{t['command']}`)" for t in changed])
         where = f"the joined result (the fork's change on {dest} as it is now)"
         if problems:
@@ -8416,6 +7979,7 @@ def grade_checkout(args):
             print(credit_refusal(why))
             return GOVERN_REFUSED
         meta.update(candidate=current, acceptance_after_rc=[r for _, r, _ in results], grading_changed=changed,
+                    acceptance_after_nothing_ran=nothing_flags(results),
                     rejected=[], static_new=static_new, plan_hash_after=plan_now,
                     plan_modified=plan_now != st["plan_hash"], **graded,
                     **({"characterization": char_line} if char_line else {}))
@@ -8427,7 +7991,7 @@ def grade_checkout(args):
             after.rename(run_dir / f"acceptance.after-{len(list(run_dir.glob('acceptance.after-*.txt'))) + 1}.txt")
         write_text_atomic(after, acceptance_text(results))
     print(f"GRADED {run_dir.name}: candidate {current[:12]}; acceptance after run: "
-          f"{acceptance_tally(meta, [r for _, r, _ in results])[1]}")
+          f"{acceptance_tally(meta, [r for _, r, _ in results], nothing_flags(results))[1]}")
     for c, r, _out in results:
         print(f"  exit {r}: {c}")
     if static_line:
@@ -8442,25 +8006,6 @@ def grade_checkout(args):
               f"{str(meta.get('verdict_candidate') or '?')[:12]}")
     print(f"next: concord.py --verdict {run_dir.name} PASS|FAIL")
     return 0
-
-
-def plan_section(text, name, fences=False):
-    """Body lines of the plan's `## <name>` section: the heading's first words, up to the next `## ` heading. With
-    `fences`, a heading inside a closed code fence (an example) neither starts nor ends a section."""
-    lines = text.splitlines()
-    fenced = fenced_lines(lines) if fences else set()
-    body, keep = [], False
-    for i, line in enumerate(lines):
-        if line.startswith("## ") and i not in fenced:
-            keep = line.casefold().startswith(f"## {name}".casefold())
-            continue
-        if keep:
-            body.append(line)
-    while body and not body[-1].strip():
-        body.pop()
-    while body and not body[0].strip():
-        body.pop(0)
-    return body
 
 
 def unreadable_runs(root):
@@ -8483,20 +8028,9 @@ def unreadable_runs(root):
 
 
 def plan_run_records(root, tid, plan_rel):
-    """[(state, meta)] of the ticket's runs in this runs root, oldest first: each run whose state names the ticket
-    (a 3.0.x run, which names none, counts when its repo and plan make this ticket's id)."""
-    out, ids = [], {}
-    for path in root.glob("*/state.json"):
-        try:
-            state = json.loads(path.read_text())
-            meta = path.with_name("meta.json")
-            meta = json.loads(meta.read_text()) if meta.exists() else {}
-        except (OSError, ValueError):
-            continue
-        if (isinstance(state, dict) and state.get("plan") == plan_rel and isinstance(meta, dict)
-                and run_ticket(state, ids) == tid):
-            out.append((state, meta))
-    return sorted(out, key=lambda sm: sm[0].get("started") or 0)
+    """[(state, meta)] of the ticket's runs in this runs root, oldest first (records.plan_run_records, with the
+    dispatcher's run_ticket so a 3.0.x run, which names no ticket, still counts)."""
+    return records.plan_run_records(root, tid, plan_rel, run_ticket)
 
 
 def test_line_deltas(repo, base, plan_rel):
@@ -8542,74 +8076,6 @@ def report_prs(repo, root, base):
     return sorted(prs)
 
 
-SCHEDULE_FIELDS = ("executor", "size", "after", "notes")
-LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s")
-
-
-def phase_requirements(phase_text):
-    """What a PASS of the phase stands for: its text without its Executor:, Size:, After: and Notes: fields (who writes
-    it, how large it is, when it runs and where its code is, not what it must do or how it is checked), trailing spaces
-    and blank lines dropped. Each such field is the first line that names it outside a code fence and without
-    indentation; a field with no value on that line also covers the list below it, up to a line that is no list item,
-    indented line or blank line, or that names a field."""
-    lines = phase_text.splitlines()
-    fenced, drop = fenced_lines(lines), set()
-    for name in SCHEDULE_FIELDS:
-        at = next((i for i, line in enumerate(lines) if i not in fenced and not line[:1].isspace()
-                   and (m := FIELD.match(line)) and m.group(1).lower() == name), None)
-        if at is None:
-            continue
-        drop.add(at)
-        if lines[at][FIELD.match(lines[at]).end():].strip():
-            continue
-        for i in range(at + 1, len(lines)):
-            line = lines[i]
-            if i in fenced or FIELD.match(line) or (line.strip() and not line[:1].isspace() and not LIST_ITEM.match(line)):
-                break
-            drop.add(i)
-    return "\n".join(line.rstrip() for i, line in enumerate(lines) if i not in drop and line.strip())
-
-
-def counted_run(root, state, meta):
-    """Whether a run of the plan is one of its phase runs: not aborted, and no dry run, lint or review."""
-    rid = meta.get("run_id") or state.get("run_id") or "?"
-    return not ((root / rid / "aborted").exists() or rid.split("-", 2)[-1].startswith(("dry-", "lint-", "review-")))
-
-
-def phase_states(root, approved, rev_n, runs, gov=None):
-    """{phase: (state, detail)} for each phase of the approved text `approved` (revision `rev_n`), from the last of its
-    counted runs among `runs` [(state, meta)], oldest first. PASS: that run passed the requirements this text holds
-    for the phase (phase_requirements of the phase.md it ran). CHANGED: it passed requirements that a later revision
-    changed. Else FAIL, OPEN, NO VERDICT or NOT RUN. A CHANGED, SUPERSEDED, FAIL or NOT RUN phase needs a run; an
-    OPEN run needs --end and a verdict, a NO VERDICT run a verdict. On a governed ticket (`gov`, derive's
-    assignments) a superseded run that ended without a verdict is history and skipped, and a phase whose last run is
-    superseded and has its verdict is SUPERSEDED: it needs a run under the current instruction."""
-    last, out = {}, {}
-    for state, meta in runs:
-        if counted_run(root, state, meta):
-            if gov is not None and meta and not meta.get("verdict") and superseded(state, gov):
-                continue
-            last[state.get("phase")] = (state, meta)
-    for number in dict.fromkeys(key for key, _, _ in phase_spans(approved)):
-        if number not in last:
-            out[number] = ("NOT RUN", "")
-            continue
-        state, meta = last[number]
-        rid = meta.get("run_id") or state.get("run_id")
-        if gov is not None and meta and meta.get("verdict") and superseded(state, gov):
-            out[number] = ("SUPERSEDED", stale_reason({**state, "run_id": rid}, gov))
-        elif not meta or not meta.get("verdict"):
-            out[number] = ("OPEN" if not meta else "NO VERDICT", f"run {rid}")
-        elif meta["verdict"] != "PASS":
-            out[number] = ("FAIL", f"run {rid}, cause {meta.get('cause') or '-'}")
-        elif phase_requirements((root / rid / "phase.md").read_text()) != phase_requirements(extract_phase(approved, number)):
-            out[number] = ("CHANGED", f"run {rid} passed revision {state.get('revision') or '?'}; revision {rev_n or '?'} "
-                                      "changed the phase")
-        else:
-            out[number] = ("PASS", f"run {rid}, revision {state.get('revision') or '?'}")
-    return out
-
-
 def ticket_approved(root, tid, text):
     """(approved text, revision) of the ticket's current approved revision (current_revision): the one the plan text on
     disk (`text`) holds, else the newest; the text on disk and None when the ticket has no revision."""
@@ -8639,12 +8105,14 @@ def cmd_phases(args):
 
 def report_overrides(repo, root, runs, plan_rel, changed):
     """The places where the gate was passed on someone's word: each forced PASS with its failed commands beside its
-    reason, each PASS with no acceptance command or (a session run) no change, each --user-approved text and what it
-    was used for, each exclusion waiver, each red run skipped (--no-baseline, `Baseline: skip`, `baseline = no`) or
-    forced over (--force), each unsandboxed executor run, each PASS over out-of-scope changes, each phase whose PASS a
-    later revision changed (`changed`: {phase: detail}), and each phase reviewed below its Risk: or not reviewed."""
+    reason, each PASS with no acceptance command or (a session run) no change, each verdict that replaced an earlier
+    verdict of the same run (verdict_history), each --user-approved text and what it was used for, each exclusion
+    waiver, each red run skipped (--no-baseline, `Baseline: skip`, `baseline = no`) or forced over (--force), each
+    unsandboxed executor run, each PASS over out-of-scope changes, each phase whose PASS a later revision changed
+    (`changed`: {phase: detail}), and each phase reviewed below its Risk: or not reviewed."""
     out = []
     last_by_phase = {}
+
     plan_runs = {meta.get("run_id") or state.get("run_id") for state, meta in runs}
     for state, meta in runs:
         run = _flat(meta.get("run_id") or state.get("run_id"))
@@ -8657,6 +8125,12 @@ def report_overrides(repo, root, runs, plan_rel, changed):
                        f"reason: {_flat(meta.get('verdict_note')) if (meta.get('verdict_note') or '').strip() else 'not recorded'}")
         for why in (meta.get("verdict_unchecked") or []) if meta.get("verdict") == "PASS" else []:
             out.append(f"- PASS with {_flat(why)}: run {run} (phase {phase})")
+        history = meta.get("verdict_history") or []
+        for i, old in enumerate(history):
+            nxt = history[i + 1] if i + 1 < len(history) else {
+                "verdict": meta.get("verdict"), "cause": meta.get("cause"),
+                "forced": bool(meta.get("verdict_forced"))}
+            out.append(f"- replaced verdict: run {run} (phase {phase}): {verdict_word(old)} replaced by {verdict_word(nxt)}")
         for note in meta.get("user_approved") or []:
             out.append(f"- {_flat(note)} (run {run}: it lifted a DRIFT BLOCK, if one stood)")
         skipped = meta.get("red_run_skipped")         # absent before it was recorded: only --no-baseline is known
@@ -8717,7 +8191,7 @@ def cmd_report(args):
                 continue
             if der is not None and meta and not meta.get("verdict") and superseded(state, der):
                 continue
-            if not meta:
+            if run_open(root / rid):
                 out.append(f"{rid} is open (no --end yet)")
             elif not meta.get("verdict"):
                 out.append(f"{rid} has no verdict")
@@ -8751,14 +8225,17 @@ def cmd_report(args):
             current = [meta for state, meta in by_phase[number] if der is None or not superseded(state, der)]
             last = (current or metas)[-1]
             # a verdict's row shows the acceptance results it judged (a later --grade does not replace them)
-            after = (last["verdict_after_rc"] if last.get("verdict") and "verdict_after_rc" in last
+            judged = bool(last.get("verdict") and "verdict_after_rc" in last)
+            after = (last["verdict_after_rc"] if judged
                      else last.get("acceptance_after_rc")) or []
+            after_nothing = (last.get("verdict_after_nothing_ran") if judged
+                             else last.get("acceptance_after_nothing_ran")) or []
             graded = last.get("verdict_candidate") or last.get("candidate")
             seen = [r for r in last.get("reviews") or []
                     if review_counts(r) and graded and r.get("candidate", graded) == graded]
             row = [str(number), _flat(last.get("name") or last.get("executor") or "-"), str(len(metas)),
                    "PASS (phase changed since)" if number in changed else _flat(last.get("verdict") or "-"),
-                   acceptance_tally(last, after)[1] if after else "-",
+                   acceptance_tally(last, after, after_nothing)[1] if after else "-",
                    _flat(last.get("revision") or "-"), (graded or "-")[:12],
                    _flat(f"{seen[-1]['verdict']} ({seen[-1].get('reviewer') or '?'})") if seen else "none"]
         else:
@@ -8996,25 +8473,36 @@ def run_registering(p):
 
 
 def run_unfit(p, want):
-    """Why the run folder `p` does not fit `want`, or "" when it fits: open (state, no report), endable (open, not
-    aborted and started: what --end may finish), reported (has report, or is a PR review record, which has none),
-    started (has state), any. An explicit run id and "last" pass the same rules."""
+    """Why the run folder `p` does not fit `want`, or "" when it fits: open (rules.run_open: a start state, no aborted
+    marker and not both its report and its closing record), endable (open, not aborted and started: what --end may
+    finish; a run with its report and no closing record is refused), reported (has its report and its meta.json, or
+    is a PR review record, which has no report), shown (reported, or the report and aborted marker of a run refused
+    before launch, which has no meta.json: what --show prints), started (has state), any. An explicit run id and
+    "last" pass the same rules."""
     if want == "any":
         return ""
-    if want == "reported":
-        if (p / "report.md").exists():
-            return ""
+    if want in ("reported", "shown"):
         with contextlib.suppress(OSError, ValueError, AttributeError):
             if json.loads((p / "meta.json").read_text()).get("kind") == "pr-review":
                 return ""
-        return f"{p.name} has no report yet (open session run? finish it with --end {p.name})"
+        if not (p / "report.md").exists():
+            return f"{p.name} has no report yet (open session run? finish it with --end {p.name})"
+        if not (p / "meta.json").exists() and not (p / "aborted").exists():
+            return f"{p.name} has its report but no closing record (its close was cut): --abort {p.name} clears it"
+        if not (p / "meta.json").exists() and want == "reported":
+            return f"{p.name} was refused before launch and has no closing record; --show {p.name} prints its report"
+        return ""
     if not (p / "state.json").exists():
         return f"{p.name} has no state.json; was it started with --begin?"
     if want == "endable" and (p / "aborted").exists():
         return f"{p.name} was aborted; an aborted run cannot be ended"
     if want == "endable" and run_registering(p):
         return f"{p.name} is still starting (its start state is not written yet); end it once it has started"
-    if want in ("open", "endable") and (p / "report.md").exists():
+    if want == "endable" and (p / "report.md").exists() and not (p / "meta.json").exists():
+        return (f"{p.name} has its report but no closing record (its close was cut): --abort {p.name} clears it, "
+                "since --end would judge today's checkout, not the run")
+    if want in ("open", "endable") and (p / "report.md").exists() and ((p / "meta.json").exists()
+                                                                        or (p / "aborted").exists()):
         return f"{p.name} already has a report; use --show {p.name}"
     return ""
 
@@ -9056,6 +8544,7 @@ def find_run(root, run_id, want="any"):
     run_dir = latest_run(root, want)
     if run_dir is None:
         die(f"no {want if want != 'any' else ''} delegated run found in this checkout".replace("  ", " ").replace("endable", "open")
+            .replace("shown", "reported")
             + (" (aborted runs are skipped)" if want == "endable" else ""))
     return run_dir
 
@@ -9081,7 +8570,7 @@ def plan_change_check(root, plan, plan_rel):
 
 def cmd_show(args):
     repo = repo_root(args.repo or os.getcwd())
-    run_dir = find_run(runs_root(repo), args.show, want="reported")
+    run_dir = find_run(runs_root(repo), args.show, want="shown")
     report = run_dir / "report.md"
     if not report.exists():
         die(f"{run_dir.name} has no report yet (open session run? finish it with --end {run_dir.name})")
@@ -9678,11 +9167,16 @@ def release_lines():
     D = M / "concord" / "concord.py"
     if not os.path.isfile(D):
         out.append(prefix + f"not checked: no dispatcher source at {D}")
-    elif _same_bytes(D, Path(__file__)):
-        out.append(prefix + f"dispatcher: same as {D}")
     else:
-        out.append(prefix + f"dispatcher: differs from {D}; install both from one checkout "
-                   f"(bash {M}/install.sh, then update the plugin)")
+        mine = {p.name: p for p in (HERE / "concordlib").glob("*.py")}
+        theirs = {p.name: p for p in (M / "concord" / "concordlib").glob("*.py")}
+        same = _same_bytes(D, Path(__file__)) and set(mine) == set(theirs) \
+            and all(_same_bytes(mine[name], theirs[name]) for name in mine)
+        if same:
+            out.append(prefix + f"dispatcher: same as {D}")
+        else:
+            out.append(prefix + f"dispatcher: differs from {D}; install both from one checkout "
+                       f"(bash {M}/install.sh, then update the plugin)")
     return out
 
 

@@ -12,7 +12,7 @@ SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
 T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/grading-state-test.XXXXXX")" && pwd -P)"; export T
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin" "$T/concord" "$T/home/.claude"
-cp -p "$SRC"/concord.py "$SRC"/wt.py "$SRC"/*.md "$SRC"/*.conf "$T/concord/" && cp -Rp "$SRC/repo-notes" "$T/concord/"
+bash "$SRC/tests/copy_concord.sh" "$T/concord"
 # Prefer the developer dir's real git/python3 over the /usr/bin xcrun shims (they print cache errors in the sandbox).
 XDEV="$(xcode-select -p 2>/dev/null)"; [ -n "$XDEV" ] && [ -x "$XDEV/usr/bin/git" ] && [ -x "$XDEV/usr/bin/python3" ] && export PATH="$XDEV/usr/bin:$PATH"
 export PATH="$T/bin:$PATH" HOME="$T/home"

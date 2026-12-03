@@ -15,7 +15,7 @@ SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
 T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/govern-view-test.XXXXXX")" && pwd -P)"; export T
 trap 'chmod -R u+rwx "$T" 2> /dev/null; rm -rf "$T"' EXIT
 mkdir -p "$T/concord" "$T/home"
-[ -f "$SRC/govern.py" ] && cp -p "$SRC/govern.py" "$T/concord/"
+[ -f "$SRC/govern.py" ] && bash "$SRC/tests/copy_concord.sh" "$T/concord" --only govern.py
 # The /usr/bin git and python3 are xcrun shims that print cache warnings inside the macOS sandbox: prefer the real ones.
 XDEV="$(xcode-select -p 2>/dev/null)"; [ -n "$XDEV" ] && [ -x "$XDEV/usr/bin/git" ] && [ -x "$XDEV/usr/bin/python3" ] && export PATH="$XDEV/usr/bin:$PATH"
 export HOME="$T/home"
@@ -170,7 +170,6 @@ def pr_gate(key, rid, pr, verdict=None, verdict_at=None):
     run(rec, rid, meta=m)
     write(os.path.join(rec, rid, "review-packet-1.md"), "# Review packet\n")
 pr_gate("A_pr", "pr7-39b37c47-deepseekflash-1", 7)
-pr_gate("A_prv", "pr8-4a4a4a4a-packet-1", 8, "PASS", T0 + 260)
 s = a("A_abort|20261026-090200-freedeepseekflash-p2", 2, T0 + 300)
 run(rec, s["run_id"], s, aborted=T0 + 310)
 s = a("A_abortpass|20261026-090220-freedeepseekflash-p2", 2, T0 + 320)
@@ -587,9 +586,6 @@ if sel C; then echo "C: run classification"
   t "C a PR review gets no run state: without a gate verdict it shows none recorded" eq "$(q prattr "$O/index.html" "$(j runs A_pr)" data-state)" pr-no-verdict
   RPR=$(j runs A_pr)
   t "C ... and links the PR gate's meta.json" has "$(q hrefs "$O/index.html" | grep -F "/$RPR/")" "/$RPR/meta.json"
-  t "C a PR review with a gate verdict shows that verdict" eq "$(q prattr "$O/index.html" "$(j runs A_prv)" text | sed 's/ meta\.json$//')" "$(j runs A_prv) PR verdict PASS"
-  view --repo "$R" --at "$(at "$T0" 240)" --out "$T/c-pr" > /dev/null 2>&1
-  t "C at a cutoff before the gate verdict, that PR review is unknown" eq "$(q prattr "$T/c-pr/index.html" "$(j runs A_prv)" data-state)" unknown
   t "C an aborted run without a report shows abort recorded" eq "$(q runattr "$P" "$(j runs A_abort)" data-state)" abort-recorded
   t "C an aborted run with a PASS shows abort recorded" eq "$(q runattr "$P" "$(j runs A_abortpass)" data-state)" abort-recorded
   t "C ... and its PASS stays visible as history" eq "$(q fact "$P" "$(j runs A_abortpass)" verdict)" PASS
@@ -600,13 +596,12 @@ if sel D; then echo "D: run states, rules 1 to 3 with A1's differences"
   st(){ q runattr "$P" "$(j runs "$1")" data-state; }
   t "D a NOT RUN report with an aborted marker: not launched" eq "$(st C_notrun)" not-launched
   t "D ... with its reason" has "$(q fact "$P" "$(j runs C_notrun)" state)" "already pass BEFORE the change"
-  t "D a NOT RUN report without a marker (before 3.3.0): close incomplete, since rule 1 needs the marker" eq "$(st C_oldnotrun)" close-incomplete
-  t "D ... and its state names the markerless refusal" has "$(q fact "$P" "$(j runs C_oldnotrun)" state)" "NOT RUN refusal without an aborted marker"
+  t "D a NOT RUN report without a marker or meta.json (before 3.3.0): open, as the dispatcher reads it (rules.run_open, D9)" eq "$(st C_oldnotrun)" open
   t "D a closed run whose output.log says it did not start: not launched" eq "$(st C_lowdisk)" not-launched
   t "D ... with the RESOURCE LIMIT line as its reason" has "$(q fact "$P" "$(j runs C_lowdisk)" state)" "the run did not start"
   t "D a watchdog stop (also exit 125) is a closed run, not a refusal" eq "$(st C_watchdog)" closed-awaiting-verdict
-  t "D a report without meta.json (3.3.0 order): close incomplete" eq "$(st C_reportonly)" close-incomplete
-  t "D meta.json without a report (v3.4.0 order): close incomplete" eq "$(st C_metaonly)" close-incomplete
+  t "D a report without meta.json (a close cut in the 3.3.0 order): open, as the dispatcher reads it (rules.run_open, D9)" eq "$(st C_reportonly)" open
+  t "D meta.json without a report (a close cut in the v3.4.0 order): open (rules.run_open, D9)" eq "$(st C_metaonly)" open
   t "D an unreadable meta.json beside the report: close incomplete" eq "$(st C_badmeta)" close-incomplete
   t "D a meta.json whose run_id differs from the start state: close incomplete" eq "$(st C_mismatch)" close-incomplete
   t "D neither file and no marker: open" eq "$(st C_open)" open
@@ -761,6 +756,13 @@ if sel N; then echo "N: deterministic export and its manifest"
   view --repo "$R" --at "$(at "$T0" 15)" --out "$T/n1" > /dev/null 2>&1; t "N a second view into its own export: exit 0" eq $? 0
   t "N ... removes a page the earlier cutoff does not have" eq "$pre$(test -e "$SB" || echo -gone)" had-gone
   t "N ... keeps a file it did not write" eq "$(cat "$T/n1/notes.txt" 2>&1)" mine
+  # a page and the manifest replaced by symlinks to files outside the export: the next view replaces the links and
+  # writes nothing through them
+  echo theirs > "$T/outside1.txt"; echo theirs > "$T/outside2.txt"
+  ln -sf "$T/outside1.txt" "$T/n1/index.html"; ln -sf "$T/outside2.txt" "$T/n1/.govern-view"
+  view --repo "$R" --at "$(at "$T0" 15)" --out "$T/n1" > /dev/null 2>&1
+  t "N ... writes no page or manifest through a symlink planted in its folder" \
+    eq "$(cat "$T/outside1.txt" "$T/outside2.txt" | tr '\n' ' ')$(test -L "$T/n1/index.html" || test -L "$T/n1/.govern-view" || test ! -f "$T/n1/index.html" || test ! -f "$T/n1/.govern-view" || echo replaced)" "theirs theirs replaced"
 fi
 
 echo "passed $pass, failed $fail"

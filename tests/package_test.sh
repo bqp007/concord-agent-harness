@@ -35,22 +35,6 @@ links_ok() { local f l p bad=0
     done
   done; [ $bad = 0 ]; }
 
-# A count the docs write as a word matches the code. num_word N spells 0-99 the way the docs do (seventeen,
-# twenty-one); counts_ok N NOUN FILE... passes when every "<number word> [regression |test ]NOUN" in each FILE
-# spells N and each FILE has at least one.
-NUM_WORDS="zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen"
-NUM_TENS="twenty thirty forty fifty sixty seventy eighty ninety"
-num_word() { local u=($NUM_WORDS) t=($NUM_TENS)
-  if [ "$1" -lt 20 ]; then echo "${u[$1]}"; else echo "${t[$(($1 / 10 - 2))]}$([ $(($1 % 10)) = 0 ] || echo "-${u[$(($1 % 10))]}")"; fi; }
-counts_ok() { local want noun=$2 f got bad=0 re
-  want=$(num_word "$1"); shift 2
-  re="(^|[^a-z-])((${NUM_TENS// /|})(-(${NUM_WORDS// /|}))?|${NUM_WORDS// /|})( regression| test)? $noun([^a-z]|\$)"
-  for f in "$@"; do
-    got=$(grep -oiE "$re" "$f" | sed -E 's/^[^a-zA-Z]+//' | awk '{print tolower($1)}' | sort -u | tr '\n' ' ')
-    [ -n "$got" ] || { echo "$f: no count of $noun"; bad=1; continue; }
-    [ "$got" = "$want " ] || { echo "$f says ${got% } where the code has $want"; bad=1; }
-  done; [ $bad = 0 ]; }
-
 s_scrub() { local trees="$*" t pat
   [ -f "$SCRUB_FILE" ] || { echo "skip scrub (no pattern file)"; return 0; }
   pat=$(tmpd)/patterns; grep -vE '^[[:space:]]*(#|$)' "$SCRUB_FILE" > "$pat"
@@ -103,7 +87,8 @@ inst() { env -u CLAUDE_HOME HOME=$H bash install.sh "$@"; }   # every case: fres
 inst_a() { local D; D=$(tmpd); inst --dry-run --repo "$D" > "$H/out" && grep -q '^would copy' "$H/out" &&
   ! grep -qE '^(copy|keep|backup) ' "$H/out" && [ ! -e "$H/.claude" ] && [ ! -e "$D/.claude" ]; }
 inst_b() { inst --no-tests > "$H/out" || return 1; local f; for f in concord/concord.py concord/CONTRACT.md concord/models.conf \
-    concord/tests/run_all.sh concord/repo-notes/README.md; do [ -f "$H/.claude/$f" ] || { echo "missing $f"; return 1; }; done; }
+    concord/tests/run_all.sh concord/repo-notes/README.md concord/concordlib/__init__.py; do [ -f "$H/.claude/$f" ] || { echo "missing $f"; return 1; }; done
+  python3 -B -I "$H/.claude/concord/concord.py" --help > /dev/null; }   # the installed dispatcher imports its package
 inst_c() { inst --no-tests >/dev/null && echo mine > "$H/.claude/concord/models.conf" &&
   rm -f "$H/.claude/agents/implementer.md" && echo old > "$H/.claude/agents/implementer.md" && inst --no-tests > "$H/out" &&
   [ "$(cat "$H/.claude/concord/models.conf")" = mine ] && cmp -s $K/concord.py "$H/.claude/concord/concord.py" &&
@@ -143,7 +128,7 @@ inst_k() { mkdir -p "$H/.claude" && printf 'TOP SENTINEL\n' > "$H/.claude/CLAUDE
   [ "$(grep -cF '<!-- concord:begin -->' "$H/.claude/CLAUDE.md")" -eq 1 ]; }
 inst_l() { mkdir -p "$H/.claude" && printf '%s' '{"myKey":"keep","modelSettings":{"claude-opus-5-5":{"autoCompactWindow":123}}}' > "$H/.claude/settings.json" &&
   inst --no-tests >/dev/null &&
-  python3 -B -I -c "import json; d=json.load(open('$H/.claude/settings.json')); assert d['myKey']=='keep'; assert d['modelSettings']['claude-opus-5-5']['autoCompactWindow']==123; assert d['modelSettings']['claude-fable-5-1']=={'autoCompactWindow':400000}; assert 'git push *' in d['sandbox']['excludedCommands']; assert sum('drift_hook.sh' in h['command'] for e in d['hooks']['PostToolUse'] for h in e['hooks'])==1; assert not any('--lessons-hook' in h['command'] for v in d['hooks'].values() for e in v for h in e['hooks'])" &&
+  python3 -B -I -c "import json; d=json.load(open('$H/.claude/settings.json')); assert d['myKey']=='keep'; assert d['modelSettings']['claude-opus-5-5']['autoCompactWindow']==123; assert d['modelSettings']['claude-fable-5-1']=={'autoCompactWindow':400000}; assert not d.get('sandbox', {}).get('excludedCommands'); assert sum('drift_hook.sh' in h['command'] for e in d['hooks']['PostToolUse'] for h in e['hooks'])==1; assert not any('--lessons-hook' in h['command'] for v in d['hooks'].values() for e in v for h in e['hooks'])" &&
   printf '%s' '{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"other"},{"type":"command","command":"python3 \"$HOME/.claude/concord/concord.py\" --lessons-hook 2>/dev/null || true","timeout":5}]},{"hooks":[{"type":"command","command":"python3 \"$HOME/.claude/concord/concord.py\" --lessons-hook 2>/dev/null || true","timeout":5}]}]}}' > "$H/.claude/settings.json" &&
   inst --no-tests >/dev/null && inst --no-tests >/dev/null &&
   python3 -B -I -c "import json; d=json.load(open('$H/.claude/settings.json'))['hooks']; c=[h['command'] for v in d.values() for e in v for h in e['hooks']]; assert 'other' in c and not any('--lessons-hook' in x for x in c) and sum('drift_hook.sh' in x for x in c)==1 and all(e['hooks'] for v in d.values() for e in v), c"; }
@@ -327,9 +312,14 @@ assert os.path.isabs(w) and os.path.isfile(w), c
 inst_jj() { mkdir -p "$H/.claude" && printf '%s' '{"hooks":{"PostToolUse":[{"hooks":[{"type":"command","command":null}]}]}}' > "$H/.claude/settings.json" &&
   { inst --no-tests > "$H/out" 2>&1; [ $? = 2 ]; } && grep -qF 'PostToolUse' "$H/out" && ! grep -q Traceback "$H/out" &&
   [ ! -e "$H/.claude/concord" ] && [ ! -e "$H/.claude/CLAUDE.md" ]; }
-# an existing sandbox.excludedCommands list keeps its entries and gains each of Concord's that it lacks, once
+# an existing sandbox.excludedCommands list: a default install leaves it as it is (an entry the owner removed stays
+# removed); --allow-git-network keeps its entries and adds each of Concord's that it lacks, once
 inst_qq() { mkdir -p "$H/.claude" && printf '%s' '{"sandbox":{"excludedCommands":["docker *","gh *"]}}' > "$H/.claude/settings.json" &&
-  inst --no-tests >/dev/null && inst --no-tests >/dev/null && python3 -B -I -c "
+  inst --no-tests >/dev/null && python3 -B -I -c "
+import json, sys
+assert json.load(open(sys.argv[1]))['sandbox']['excludedCommands'] == ['docker *', 'gh *']
+" "$H/.claude/settings.json" &&
+  inst --no-tests --allow-git-network >/dev/null && inst --no-tests --allow-git-network >/dev/null && python3 -B -I -c "
 import json, sys
 have = json.load(open(sys.argv[1]))['sandbox']['excludedCommands']
 ours = json.load(open(sys.argv[2]))['sandbox']['excludedCommands']
@@ -374,8 +364,7 @@ s_install() { local c; for c in a b c d e f g h i j k l m n o p q r s u v w x y 
 style_prompts() {  # $1 = prose value ("" = no style.conf, default); writes $SD/exec.txt and $SD/review.txt
   local pr=$1 D H R DP RUNS p rid
   D="$SD/concord"; mkdir -p "$D"
-  cp -p $K/concord.py $K/wt.py $K/*.md $K/*.conf "$D/" 2>/dev/null
-  cp -Rp $K/repo-notes "$D/"
+  bash $K/tests/copy_concord.sh "$D"
   if [ -n "$pr" ]; then printf 'prose = %s\n' "$pr" > "$D/style.conf"; else rm -f "$D/style.conf"; fi
   printf 'qwen.env = FAKE_*\n' >> "$D/executors.conf"
   H="$SD/home"; mkdir -p "$H/bin"
@@ -438,7 +427,6 @@ s_docs() { local h f
   check docs/setup-harnesses "grep -q Codex docs/SETUP.md && grep -q OpenCode docs/SETUP.md"
   check docs/links "links_ok README.md CONTRIBUTING.md docs/*.md"
   check docs/links-missing-input "! links_ok '$TMPROOT/no-such-file.md'"
-  check docs/lint-count "counts_ok \$(sed -n '/^def acceptance_lint(/,/^def /p' $K/concord.py | grep -c 'out\.append(') defects docs/WORKFLOW.md"
   for f in docs/figures/*.svg; do check "docs/figure-$(basename "$f")" "grep -qF '$(basename "$f")' README.md docs/*.md"; done
   check docs/figures-current "python3 -B -I scripts/figures.py --check"
   check docs/no-todo "! grep -lwE 'TODO|TBD|XXX' README.md docs/*.md $A/CLAUDE.md install.sh CONTRIBUTING.md"

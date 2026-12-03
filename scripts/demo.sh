@@ -35,9 +35,7 @@ W=$(cd "$W" && pwd -P)
 # 1. A scratch copy of Concord: the dispatcher, a scripted qwen on PATH, an empty fake HOME.
 echo "1. Concord: copy the dispatcher, put a scripted executor on PATH and a throwaway HOME around it."
 mkdir -p "$W/concord" "$W/bin" "$W/home/.claude" || die "cannot set up $W"
-cp -p "$SRC/concord/concord.py" "$SRC/concord/wt.py" "$SRC"/concord/*.md "$SRC"/concord/*.conf "$W/concord/" ||
-  die "cannot copy the dispatcher into $W"
-cp -Rp "$SRC/concord/repo-notes" "$W/concord/" || die "cannot copy repo-notes into $W"
+bash "$SRC/concord/tests/copy_concord.sh" "$W/concord" || die "cannot copy the dispatcher into $W"
 printf 'qwen.env = FAKE_* FIXED\n' >> "$W/concord/executors.conf" || die "cannot extend the demo's executor environment"   # the scripted executor reads them
 cat > "$W/bin/qwen" <<'Q'
 #!/bin/sh

@@ -92,7 +92,8 @@ ETA: <N> min, lands at <hh:mm> local
 - Acceptance: one command per list line, or the inline value after `Acceptance:`; inline code on a continuation line
   or inside a parenthesised note is prose. Commands run under `/bin/sh -c` without pipefail. A command marked
   `(fails until …)` must fail as a test until then: a non-zero exit other than a timeout (124), a command that
-  cannot run (126, 127) or a signal; an abort (134) counts as a failing test. Fast, deterministic offline commands
+  cannot run (126, 127) or a signal; an abort (134) counts as a failing test. A check where nothing ran (no test
+  collected or run, or a test file Python cannot open) is not a failing test. Fast, deterministic offline commands
   that check behaviour, not wiring, tell right from plausible wrong code, and fail on the untouched code (red run) unless marked `(characterization)`. A
   behaviour-preserving phase sets `Baseline: pass`, optionally `Characterize: <command>` (output diffed before and
   after). Acceptance leaves the checkout as it found it (exit 7 otherwise): output goes to ignored paths or to
