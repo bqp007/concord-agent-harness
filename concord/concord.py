@@ -102,13 +102,12 @@ from concordlib.prreview import cmd_pr_status, cmd_review_pr
 from concordlib.runs import cmd_abort, cmd_begin, cmd_end, cmd_lint, cmd_run
 from concordlib.verdicts import CAUSES, cmd_fork_graded, cmd_grade, cmd_verdict
 from concordlib.report import cmd_estimate, cmd_phases, cmd_report
-from concordlib.restore import cmd_restore
-from concordlib.mutation import cmd_mutate
 
 
 def __getattr__(name):
     """A name of one of the package's modules, for a suite that loads this file as a module (the dispatcher's module
     first: it loads after the layer it wraps)."""
+    from concordlib import mutation, restore                    # the two modules a command loads on demand
     for key, module in reversed(list(sys.modules.items())):
         if key.startswith("concordlib.") and name in vars(module):
             return vars(module)[name]
@@ -123,7 +122,7 @@ def cmd_resolve(text):
     return 0
 
 
-def cmd_models(verify, conf):
+def cmd_models(verify):
     entries, settings = load_models()
     listed, checked, notes = set(), (), []
     if verify:
@@ -405,7 +404,7 @@ def main():
     if args.resolve:
         return cmd_resolve(args.resolve)
     if args.models:
-        return cmd_models(args.verify, conf)
+        return cmd_models(args.verify)
     if args.list:
         return cmd_list(conf)
     if args.check:
@@ -413,9 +412,11 @@ def main():
     if args.show:
         return cmd_show(args)
     if args.restore:
+        from concordlib.restore import cmd_restore
         return cmd_restore(args)
     if args.mutate:
-        return cmd_mutate(args, conf)
+        from concordlib.mutation import cmd_mutate
+        return cmd_mutate(args)
     if args.review_record:
         return cmd_review_record(args)
     if args.pr_status:
@@ -427,11 +428,11 @@ def main():
     if args.review:
         return cmd_review(args, " ".join(args.words).strip(), conf)
     if args.lint is not None:
-        return cmd_lint(args, args.lint, " ".join(args.words).strip(), conf)
+        return cmd_lint(args, args.lint)
     if args.begin is not None:
         return cmd_begin(args, args.begin, conf)
     if args.end:
-        return cmd_end(args, conf)
+        return cmd_end(args)
     if args.abort:
         return cmd_abort(args)
     if args.verdict:

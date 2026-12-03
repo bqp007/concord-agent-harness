@@ -9,14 +9,16 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 from .plan import (acceptance_tails, approval_text, clean_executor_name, current_revision, field_names, governed,
                    parse_acceptance, parse_acceptance_marked, parse_backticked, parse_executor, parse_files,
                    parse_notes_pointers, parse_scope, parse_word, phase_spans, plan_number, test_plan_files, text_hash)
-from .rules import RESOURCE_RC, acceptance_problems, baseline_failing, nothing_ran, red_result
+from .records import read_json, run_records
+from .rules import RESOURCE_RC, acceptance_problems, baseline_failing, nothing_ran, phase_run_folder, red_result
 from .base import (CONF, HERE, NOTES_DIR, branch_of, conf_flag, die, extract_phase, file_hash, file_identity,
                    file_mode, fork_origin, git, load_models, load_plan_phase, plan_text, repo_name, repo_root,
-                   runs_root, test_pause, ticket_id, write_text_atomic)
+                   runs_root, test_pause, ticket_id, write_atomic)
 from .executors import (ANSI, SESSION_EXECUTORS, billing, build_command, executor_blocked, executor_tokens, guard,
                         norm, opencode_tool_calls, opencode_usage, parse_wall, pi_usage, provider_refusals, redact_cmd,
                         resolve_bin, resolve_target, run_process, tail, try_resolve, usage_line)
@@ -28,7 +30,7 @@ from .tree import (GENERATED_GLOBS, capture_tree, changed_keys, changed_since, c
 from .checks import (CHECK_TIMEOUT_S, characterize, index_append, post_run_checks, run_check, static_findings,
                      static_runner)
 from .store import (acquire_lock, decision_lock, find_run, latest_run, load_drift, lock_file, lock_guard, lock_shared,
-                    new_run_dir, release_lock, stop_executor, write_holders, write_meta, write_state)
+                    new_run_dir, release_lock, run_registering, stop_executor, write_holders, write_meta, write_state)
 from .gates import (acceptance_lint, closed_refusal, notes_pointer_text, plan_gates, record_found_notes, repo_cases,
                     repo_notes, ticket_notes, write_plan_read)
 from .decisions import (GOVERN_OPT_IN, GOVERN_REFUSED, govern_fields, govern_moved, govern_start, governance_block,
@@ -456,7 +458,7 @@ def finish_run(run_dir, rc, secs=None, st=None):
     # meta.json first, then report.md, each replaced whole: a run is "reported" (report.md) only once its meta.json is
     # complete, and one interrupted before its report stays open, so --end finishes it again.
     write_meta(run_dir / "meta.json", meta)
-    write_text_atomic(run_dir / "report.md", report + "\n")
+    write_atomic(run_dir / "report.md", report + "\n")
     index_append({k: meta[k] for k in ("run_id", "repo", "executor", "model", "name", "mode", "rc",
                                        "seconds", "plan", "phase", "plan_modified", "started", "verdict",
                                        "executor_tokens", "executor_cost", "sandbox", "diff_lines")}
@@ -518,11 +520,9 @@ def register_run(root, run_dir, repo, plan_rel, phase, gov=None):
 
 def unregister_run(run_dir):
     """A start that failed before start_state wrote the real state leaves no open run behind."""
-    try:
-        if json.loads((run_dir / "state.json").read_text()).get("registering"):
+    if run_registering(run_dir):
+        with contextlib.suppress(OSError):
             (run_dir / "aborted").write_text(f"{time.time()}\n")
-    except (OSError, ValueError):
-        pass
 
 
 def build_task(repo, plan_rel, phase, phase_text, extra, revision=None, snapshot=None):
@@ -555,17 +555,9 @@ def build_task(repo, plan_rel, phase, phase_text, extra, revision=None, snapshot
 def phase_runs(root, repo, plan_rel, phase):
     """(started, run_id, meta) for this checkout, plan and phase's runs; dry, lint, review and partial runs skipped."""
     runs = []
-    for meta_path in root.glob("*/meta.json"):
-        if meta_path.parent.name == "ledger":            # the review ledger directory is not a run
-            continue
-        try:
-            rec = json.loads(meta_path.read_text())
-        except (OSError, ValueError):
-            continue
-        if not isinstance(rec, dict):
-            continue
+    for _run, rec in run_records(root):
         run_id = str(rec.get("run_id") or "")
-        if not run_id or run_id.split("-", 2)[-1].startswith(("dry-", "lint-", "review-")):
+        if not run_id or not phase_run_folder(run_id):
             continue
         if rec.get("kind") == "pr-review" or rec.get("repo") != str(repo) or rec.get("plan") != plan_rel:
             continue
@@ -574,6 +566,44 @@ def phase_runs(root, repo, plan_rel, phase):
             runs.append((started if isinstance(started, (int, float)) and not isinstance(started, bool) else 0,
                          run_id, rec))
     return runs
+
+
+def phase_gates(args, repo, plan, plan_rel, phase, phase_text, label, dry_run=False):
+    """The gates a phase passes before it starts, for a run and a session run alike: the plan is not one an executor
+    left, the ticket's governance, the DRIFT and approval gates and the phase's assignment. Prints the refusal and
+    returns (exit code, None), or (None, start): the runs root, the phase text as approved, its revision, the governance
+    fields and the run's first notes. A dry run takes no DRIFT or approval gate: its prompt names the ticket's newest
+    revision, if it has one."""
+    root = runs_root(repo)
+    if refusal := plan_change_check(repo, plan, plan_rel):
+        die(refusal)
+    approval = " ".join((args.user_approved or "").split())     # the owner's words: they lift a DRIFT BLOCK only
+    # the gate below holds the approved text to the plan's; once on, a ticket stays governed (ticket_governed)
+    tid = ticket_id(repo, plan_rel)[0]
+    gov_on = governed(approval_text(plan_text(plan))) or ticket_governed(root, tid, plan_text(plan))
+    if args.parent and not gov_on:
+        die(GOVERN_OPT_IN)
+    relayed, approval = (approval, "") if gov_on else ("", approval)      # governed: relayed words lift nothing
+    if relayed and not dry_run:
+        record_relayed(root, tid, phase, relayed)
+    if dry_run:
+        revision = current_revision(root, (load_drift(root).get("tickets") or {}).get(tid), plan_text(plan))
+    else:
+        code, refusal, revision = plan_gates(repo, plan_rel, plan_text(plan), approval)
+        if code:
+            print(refusal)
+            return code, None
+        phase_text = extract_phase(revision["text"], phase)      # the phase as approved (equal to the plan's own)
+    gov = None
+    if gov_on:
+        gov = govern_start(repo, root, plan_rel, phase, parse_files(phase_text), label, args.parent, dry_run)
+    if gov and gov.get("refusal"):
+        print(gov["refusal"])
+        return GOVERN_REFUSED, None
+    notes = [f"user approved: {approval}"] if approval else []
+    if relayed:
+        notes.append(f"governed ticket: the relayed words ({relayed}) are recorded as a refusal and lift nothing")
+    return None, SimpleNamespace(root=root, phase_text=phase_text, revision=revision, gov=gov, notes=notes)
 
 
 def cmd_run(args, target, phase, conf):
@@ -598,34 +628,12 @@ def cmd_run(args, target, phase, conf):
     track_ignored = not args.no_ignored and conf_flag(conf, "track_ignored", True)
     contract = CONTRACT.read_text().strip()
     who = f"{name} -> {executor} {model} [{billing(executor, model)}] (from {source})"
-    files = parse_files(phase_text)
 
-    root = runs_root(repo)
-    if refusal := plan_change_check(repo, plan, plan_rel):
-        die(refusal)
-    approval = " ".join((args.user_approved or "").split())     # the owner's words: they lift a DRIFT BLOCK only
-    # the gate below holds the approved text to the plan's; once on, a ticket stays governed (ticket_governed)
-    tid = ticket_id(repo, plan_rel)[0]
-    gov_on = governed(approval_text(plan_text(plan))) or ticket_governed(root, tid, plan_text(plan))
-    if args.parent and not gov_on:
-        die(GOVERN_OPT_IN)
-    relayed, approval = (approval, "") if gov_on else ("", approval)     # on a governed ticket relayed words lift nothing
-    if relayed and not args.dry_run:
-        record_relayed(root, tid, phase, relayed)
-    approval_note = f"user approved: {approval}" if approval else None
-    if args.dry_run:                  # no gate: the prompt names the ticket's newest revision, if it has one
-        revision = current_revision(root, (load_drift(root).get("tickets") or {}).get(tid), plan_text(plan))
-    else:
-        code, refusal, revision = plan_gates(repo, plan_rel, plan_text(plan), approval)
-        if code:
-            print(refusal)
-            return code
-        phase_text = extract_phase(revision["text"], phase)      # the phase as approved (equal to the plan's own)
-    gov = govern_start(repo, root, plan_rel, phase, parse_files(phase_text), name or executor, args.parent,
-                       args.dry_run) if gov_on else None
-    if gov and gov.get("refusal"):
-        print(gov["refusal"])
-        return GOVERN_REFUSED
+    code, start = phase_gates(args, repo, plan, plan_rel, phase, phase_text, name or executor, args.dry_run)
+    if start is None:
+        return code
+    root, phase_text, revision, gov, notes = start.root, start.phase_text, start.revision, start.gov, start.notes
+    files = parse_files(phase_text)
     run_dir = new_run_dir(root, name or executor, phase, prefix="dry-" if args.dry_run else "")
     task = build_task(repo, plan_rel, phase, phase_text, args.extra, revision,
                       snapshot=None if args.dry_run else run_dir / "plan.snapshot.md")
@@ -639,11 +647,6 @@ def cmd_run(args, target, phase, conf):
     (run_dir / "prompt.txt").write_text(combined)
     shown = redact_cmd(cmd, contract, combined, task)
     (run_dir / "cmd.json").write_text(json.dumps(shown, indent=1))
-    notes = []
-    if approval_note:
-        notes.append(approval_note)
-    if relayed:
-        notes.append(f"governed ticket: the relayed words ({relayed}) are recorded as a refusal and lift nothing")
     if allow_edit:
         notes.append(f"edit scope enforced: OpenCode may edit only the {len(files)} Files: and Follow-through: entries, "
                      "never the plan or a grading file (edit/write/patch tools; shell redirection is not covered)")
@@ -716,10 +719,10 @@ def cmd_run(args, target, phase, conf):
     return rc
 
 
-def cmd_lint(args, phase, target, conf):
+def cmd_lint(args, phase):
     """Zero-token pre-flight of one phase and the plan head: ACCEPTANCE LINT and PLAN LINT lines, no model call.
     A MODEL word, --via, --model and --dry-run are accepted and ignored (older callers)."""
-    repo, plan, plan_rel, phase_text = load_plan_phase(args, phase)
+    repo, plan, _plan_rel, phase_text = load_plan_phase(args, phase)
     files = parse_files(phase_text)
     for f in acceptance_lint(repo, phase_text, files):
         print(f"ACCEPTANCE LINT: {f}")
@@ -774,29 +777,11 @@ def cmd_begin(args, phase, conf):
     executor = session_executor_for(label, phase)
     track_ignored = not args.no_ignored and conf_flag(conf, "track_ignored", True)
     who = f"{label} -> {executor} [{billing(executor, '')}] (session run)"
-    root = runs_root(repo)
-    if refusal := plan_change_check(repo, plan, plan_rel):
-        die(refusal)
-    approval = " ".join((args.user_approved or "").split())
-    # the gate below holds the approved text to the plan's; once on, a ticket stays governed (ticket_governed)
-    tid = ticket_id(repo, plan_rel)[0]
-    gov_on = governed(approval_text(plan_text(plan))) or ticket_governed(root, tid, plan_text(plan))
-    if args.parent and not gov_on:
-        die(GOVERN_OPT_IN)
-    relayed, approval = (approval, "") if gov_on else ("", approval)     # on a governed ticket relayed words lift nothing
-    if relayed:
-        record_relayed(root, tid, phase, relayed)
-    approval_note = f"user approved: {approval}" if approval else None
-    code, refusal, revision = plan_gates(repo, plan_rel, plan_text(plan), approval)
-    if code:
-        print(refusal)
+    code, start = phase_gates(args, repo, plan, plan_rel, phase, phase_text, label)
+    if start is None:
         return code
-    phase_text = extract_phase(revision["text"], phase)          # the phase as approved (equal to the plan's own)
-    files = parse_files(phase_text)
-    gov = govern_start(repo, root, plan_rel, phase, files, label, args.parent, False) if gov_on else None
-    if gov and gov.get("refusal"):
-        print(gov["refusal"])
-        return GOVERN_REFUSED
+    root, gov = start.root, start.gov
+    files = parse_files(start.phase_text)
     run_dir = new_run_dir(root, label, phase)
     acquire_lock(repo, run_dir.name, manual=True, files=files)
     try:
@@ -805,14 +790,9 @@ def cmd_begin(args, phase, conf):
             release_lock(repo, run_dir.name)
             print(refusal)
             return code
-        notes = []
-        if approval_note:
-            notes.append(approval_note)
-        if relayed:
-            notes.append(f"governed ticket: the relayed words ({relayed}) are recorded as a refusal and lift nothing")
-        st = start_state(run_dir, repo, plan, plan_rel, phase, phase_text, who, "session", track_ignored,
-                         notes, executor=executor, model=label, name=label, conf=conf,
-                         do_baseline=not args.no_baseline, revision=revision, extra=run_extra(gov))
+        st = start_state(run_dir, repo, plan, plan_rel, phase, start.phase_text, who, "session", track_ignored,
+                         start.notes, executor=executor, model=label, name=label, conf=conf,
+                         do_baseline=not args.no_baseline, revision=start.revision, extra=run_extra(gov))
     except BaseException:
         unregister_run(run_dir)
         release_lock(repo, run_dir.name)
@@ -838,7 +818,7 @@ def cmd_begin(args, phase, conf):
     return 0
 
 
-def cmd_end(args, conf):
+def cmd_end(args):
     """Finish a session run: it must be open (find_run, endable), a session run (--begin), begun in this checkout and
     hold this checkout's lock as a session holder; each is checked before any file changes."""
     repo = repo_root(args.repo or os.getcwd())
@@ -870,10 +850,9 @@ def cmd_abort(args):
     aborted there."""
     repo = repo_root(args.repo or os.getcwd())
     run_dir = find_run(repo, args.abort, want="open")
-    with contextlib.suppress(OSError, ValueError):         # an unreadable start state is what --abort clears
-        made_in = Path(str(json.loads((run_dir / "state.json").read_text()).get("repo") or ""))
-        if str(made_in) not in ("", ".") and made_in.is_dir() and made_in.resolve() != repo.resolve():
-            die(f"{run_dir.name} was begun in {made_in}, not in {repo}; run --abort there")
+    made_in = Path(str((read_json(run_dir / "state.json") or {}).get("repo") or ""))
+    if str(made_in) not in ("", ".") and made_in.is_dir() and made_in.resolve() != repo.resolve():
+        die(f"{run_dir.name} was begun in {made_in}, not in {repo}; run --abort there")
     stop_executor(repo, run_dir.name)
     lock = lock_file(repo)
     if lock.exists():
@@ -890,13 +869,9 @@ def plan_change_check(repo, plan, plan_rel):
     same plan (its acceptance commands would run as the user, even once that text is approved), else "". Only a run
     whose state records executor "planner" may edit its plan."""
     last = latest_run(repo, "reported")
-    if last is None or not (last / "state.json").exists():
+    if last is None:
         return ""
-    try:
-        prev = json.loads((last / "state.json").read_text())
-        meta = json.loads((last / "meta.json").read_text()) if (last / "meta.json").exists() else {}
-    except (OSError, ValueError):
-        return ""
+    prev, meta = (read_json(last / name) or {} for name in ("state.json", "meta.json"))
     if prev.get("plan") == plan_rel and meta.get("plan_modified") and prev.get("executor") != "planner" \
             and meta.get("plan_hash_after") == text_hash(plan_text(plan)):
         return (f"the plan on disk is still the version the executor wrote during {last.name}; restore it first (the "

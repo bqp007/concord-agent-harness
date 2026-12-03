@@ -12,7 +12,7 @@ from pathlib import Path
 from .records import pr_key
 from .base import PR_TIMEOUT, die, git, repo_root, run_git, runs_root
 from .executors import norm
-from .store import ledger_text, load_ledger
+from .store import ledger_text, load_ledger, write_meta
 from .tiers import APPROVE_ONLY, TIER_NAME, TIER_RANK, risk_floor
 from .gates import repo_notes
 from .diffs import (OPAQUE_DIFF, REVIEW_DIFF_CAP, binary_diff_note, blob_text, diff_names, extract_head_tree,
@@ -337,7 +337,7 @@ def cmd_review_pr(args, target, conf):
             meta = pr_meta(n, slug, base_branch, head, [], excluded, tier, pr_files=all_files, merge_base=mb,
                            head_ref=head_ref, waived=waived, runs=[m.get("run_id") for m in runs if m.get("run_id")])
             meta["user_approved"], meta["run_id"] = approval, run_dir.name
-            (run_dir / "meta.json").write_text(json.dumps(meta, indent=1))
+            write_meta(run_dir / "meta.json", meta)
             print(f"WAIVER {run_dir.name}: PR {n} head {head[:8]}: {', '.join(waived)} excluded by the owner's words; "
                   "no review ran")
             return 0
@@ -435,7 +435,7 @@ def cmd_review_pr(args, target, conf):
                 meta["since"], meta["delta_files"], meta["hunks"] = since, delta_files, hunks
             meta["run_id"] = run_dir.name
             meta_path = run_dir / "meta.json"
-            meta_path.write_text(json.dumps(meta, indent=1))
+            write_meta(meta_path, meta)
             tree = extract_head_tree(repo, head, run_dir)
             task = pr_tree_notice(head, tree) + task
             entry_extra = {"head": head, "tier": tier}
@@ -480,7 +480,7 @@ def write_pr_packet(root, n, slug, base, head, tier, files, excluded, task, tag=
     if since:
         meta["since"], meta["delta_files"], meta["hunks"] = since, delta_files or [], hunks or {}
     meta["run_id"] = run_dir.name
-    (run_dir / "meta.json").write_text(json.dumps(meta, indent=1))
+    write_meta(run_dir / "meta.json", meta)
     packet, _sha = write_packet(run_dir, task)
     print(f"PACKET {packet}\nrun {run_dir.name}, head {head[:8]}, tier {tier}, "
           f"files {', '.join(files)}, {len(packet.read_text()):,} chars")

@@ -7,7 +7,6 @@ import hashlib
 import os
 import re
 import shutil
-import subprocess
 import tempfile
 from pathlib import Path
 
@@ -152,7 +151,7 @@ def expand_scope(repo, files):
 def nested_worktrees(repo):
     """Other worktrees inside this checkout (.claude/worktrees/<TICKET>/), as relative prefixes. Their files belong to
     other ticket sessions, so they never count as changes of a run here."""
-    res = subprocess.run(["git", "-C", str(repo), "worktree", "list", "--porcelain"], capture_output=True, text=True)
+    res = run_git(["worktree", "list", "--porcelain"], repo)
     here, out = Path(repo).resolve(), []
     for line in res.stdout.splitlines():
         if line.startswith("worktree "):
@@ -163,10 +162,8 @@ def nested_worktrees(repo):
 
 
 def snapshot(repo, track_ignored=True):
-    cmd = ["git", "-C", str(repo), "status", "--porcelain=v1", "-z", "-uall", "--no-renames"]
-    if track_ignored:
-        cmd.append("--ignored=traditional")
-    raw = subprocess.run(cmd, capture_output=True).stdout
+    raw = run_git(["status", "--porcelain=v1", "-z", "-uall", "--no-renames",
+                   *(["--ignored=traditional"] if track_ignored else [])], repo, text=False).stdout
     nested = nested_worktrees(repo)
     entries = {}
     for rec in raw.split(b"\0"):
@@ -226,7 +223,7 @@ def mode_changes(repo, before):
 
 def staged(repo):
     """Paths with changes in the index (a `git add` hides them from plain `git diff`)."""
-    res = subprocess.run(["git", "-C", str(repo), "diff", "--cached", "--name-only", "-z"], capture_output=True)
+    res = run_git(["diff", "--cached", "--name-only", "-z"], repo, text=False)
     return sorted(p.decode("utf-8", "surrogateescape") for p in res.stdout.split(b"\0") if p)
 
 
@@ -276,6 +273,27 @@ class TreeError(Exception):
     """git could not capture the checkout's tree (an unreadable or special file, for example); the text is git's."""
 
 
+@contextlib.contextmanager
+def temporary_index(repo, seed=None):
+    """A function that runs git in `repo` on a temporary index (a copy of the index file `seed`, else an empty one) and
+    returns its output; it raises TreeError when git fails. The real index and every ref stay as they are."""
+    with tempfile.TemporaryDirectory(prefix="concord-tree-") as tmp:
+        env = {**os.environ, "GIT_INDEX_FILE": os.path.join(tmp, "index")}
+        if seed:
+            # copy2 keeps the index's mtime: git re-reads a file whose mtime is not older than the index (racily clean),
+            # and a fresh mtime would pass a file rewritten in the index's second, at the same size, as unchanged
+            shutil.copy2(seed, env["GIT_INDEX_FILE"])
+
+        def run(*args, stdin=None):
+            res = run_git(args, repo, text=not isinstance(stdin, bytes), stdin=stdin, env=env)
+            if res.returncode != 0:
+                err = res.stderr if isinstance(res.stderr, str) else res.stderr.decode(errors="replace")
+                raise TreeError(err.strip() or f"git exited {res.returncode}")
+            return res.stdout
+
+        yield run
+
+
 def capture_tree(repo, globs=GENERATED_GLOBS, keep=frozenset()):
     """The tree grading compares: the checkout's files as `git add -A` sees them (tracked and untracked, ignored ones
     left out), without the top-level PLAN_*.md plans (revisions govern a plan, grading does not) and without untracked
@@ -283,21 +301,10 @@ def capture_tree(repo, globs=GENERATED_GLOBS, keep=frozenset()):
     no protected file and not in `keep` (a run's own and grading files). So `.gitignore` and the `generated` setting
     declare the writable build output. The tree is built in a temporary index seeded from the real one, without its
     assume-unchanged bits and without the skip-worktree bits of files the checkout holds, which would hide a changed
-    file (a skip-worktree path the checkout lacks, as in a sparse checkout, keeps its index entry): the real index and
-    every ref stay as they are, and build output is never read. Raises TreeError when git fails."""
+    file (a skip-worktree path the checkout lacks, as in a sparse checkout, keeps its index entry); build output is
+    never read. Raises TreeError when git fails."""
     index = git(repo, "rev-parse", "--path-format=absolute", "--git-path", "index").strip()
-    with tempfile.TemporaryDirectory(prefix="concord-tree-") as tmp:
-        env = {**os.environ, "GIT_INDEX_FILE": os.path.join(tmp, "index")}
-        # copy2 keeps the index's mtime: git re-reads a file whose mtime is not older than the index (racily clean),
-        # and a fresh mtime would pass a file rewritten in the index's second, at the same size, as unchanged
-        shutil.copy2(index, env["GIT_INDEX_FILE"])
-
-        def run(*args, stdin=None):
-            res = subprocess.run(["git", "-C", str(repo), *args], env=env, input=stdin, capture_output=True, text=True)
-            if res.returncode != 0:
-                raise TreeError(res.stderr.strip() or f"git exited {res.returncode}")
-            return res.stdout
-
+    with temporary_index(repo, index) as run:
         listed = run("ls-files", "-v", "-z").split("\0")
         unwatched = [e[2:] for e in listed if e[:1].islower()]
         if unwatched:
@@ -333,6 +340,28 @@ def tree_paths(repo, old, new, diff_filter=None):
     return sorted(p for p in git(repo, "diff-tree", "-r", "--name-only", "-z", *flags, old, new).split("\0") if p)
 
 
+def read_blobs(repo, shas, timeout=None):
+    """{object id: content} of the blobs, from one `git cat-file --batch`. Raises TreeError when git fails or a blob is
+    not stored."""
+    shas = list(dict.fromkeys(shas))
+    if not shas:
+        return {}
+    res = run_git(["cat-file", "--batch"], repo, timeout=timeout, text=False,
+                  stdin="".join(f"{s}\n" for s in shas).encode())
+    if res.returncode != 0:
+        raise TreeError(res.stderr.decode(errors="replace").strip() or f"git cat-file exited {res.returncode}")
+    blobs, pos = {}, 0
+    for sha in shas:                           # "<sha> blob <size>\n<bytes>\n" per blob
+        eol = res.stdout.index(b"\n", pos)
+        fields = res.stdout[pos:eol].split()
+        if len(fields) != 3 or fields[1] != b"blob":
+            raise TreeError(f"no blob {sha[:8]}")
+        end = eol + 1 + int(fields[2])
+        blobs[sha] = res.stdout[eol + 1:end]
+        pos = end + 1
+    return blobs
+
+
 def tree_states(repo, old, new):
     """{path: [start hash, start mode, end hash, end mode]} for each file that differs between two trees: the SHA-256 of
     its content (a symlink's is its target text, as file_identity hashes a link) and its Git mode, "missing" with no
@@ -349,18 +378,9 @@ def tree_states(repo, old, new):
         old_mode, new_mode, old_sha, new_sha, _status = rec[1:].decode().split()
         entries.append((tokens[i + 1].decode("utf-8", "surrogateescape"), old_mode, old_sha, new_mode, new_sha))
         i += 2
-    blobs = {sha for _p, om, osha, nm, nsha in entries for mode, sha in ((om, osha), (nm, nsha))
-             if mode in ("100644", "100755", "120000")}
-    res = subprocess.run(["git", "-C", str(repo), "cat-file", "--batch"],
-                         input="".join(f"{s}\n" for s in blobs).encode(), capture_output=True)
-    if res.returncode != 0:
-        raise TreeError(res.stderr.decode(errors="replace").strip() or f"git cat-file exited {res.returncode}")
-    digest, pos = {}, 0
-    while pos < len(res.stdout):               # "<sha> blob <size>\n<bytes>\n" per blob
-        nl = res.stdout.index(b"\n", pos)
-        sha, _kind, size = res.stdout[pos:nl].decode().split()
-        digest[sha] = hashlib.sha256(res.stdout[nl + 1:nl + 1 + int(size)]).hexdigest()
-        pos = nl + 1 + int(size) + 1
+    digest = {sha: hashlib.sha256(data).hexdigest() for sha, data in
+              read_blobs(repo, [sha for _p, om, osha, nm, nsha in entries for mode, sha in ((om, osha), (nm, nsha))
+                                if mode in ("100644", "100755", "120000")]).items()}
 
     def state(mode, sha):
         if mode == "000000":

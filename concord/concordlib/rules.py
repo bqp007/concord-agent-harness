@@ -101,13 +101,17 @@ def acceptance_tally(rec, after, nothing=None):
 RESOURCE_RC = 125              # run_process: the watchdog stopped the run, or free disk was too low to start it
 
 
+def phase_run_folder(name):
+    """Whether a run folder holds a phase run: not a dry run, a lint or a review."""
+    return not name.split("-", 2)[-1].startswith(("dry-", "lint-", "review-"))
+
+
 def counted_run(root, state, meta):
     """Whether a run of the plan is one of its phase runs: not aborted, not refused for lack of free disk (exit code 125
     after no time at all: the executor never started), and no dry run, lint or review."""
     rid = meta.get("run_id") or state.get("run_id") or "?"
     refused = meta.get("rc") == RESOURCE_RC and not meta.get("seconds")
-    return not (refused or (root / rid / "aborted").exists()
-                or rid.split("-", 2)[-1].startswith(("dry-", "lint-", "review-")))
+    return phase_run_folder(rid) and not (refused or (root / rid / "aborted").exists())
 
 
 def run_open(run_dir):

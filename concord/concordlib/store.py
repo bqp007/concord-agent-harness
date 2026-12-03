@@ -6,15 +6,14 @@ import json
 import os
 import re
 import signal
-import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 
 from . import records
 from .records import pr_key, RecordError
-from .rules import _flat
-from .base import die, file_lock, git_dir, pid_alive, runs_root, test_pause
+from .rules import _flat, phase_run_folder
+from .base import die, file_lock, git_dir, pid_alive, runs_root, test_pause, write_atomic
 from .executors import norm
 from .tree import in_scope
 
@@ -42,17 +41,9 @@ def lock_guard(lock):
 
 def write_holders(lock, holders):
     """Store the holders (the caller holds the mutex); the file is deleted when the last holder leaves. The file is
-    replaced whole (a temp file and os.replace), so an interrupted write never leaves a lock that reads as free."""
+    replaced whole, so an interrupted write never leaves a lock that reads as free."""
     if holders:
-        fd, tmp = tempfile.mkstemp(dir=str(lock.parent), prefix=lock.name + ".", suffix=".tmp")
-        try:
-            with os.fdopen(fd, "w") as fh:
-                fh.write(json.dumps({"holders": holders}))
-            os.replace(tmp, str(lock))
-        except BaseException:
-            with contextlib.suppress(OSError):
-                os.unlink(tmp)
-            raise
+        write_atomic(lock, json.dumps({"holders": holders}))
     else:
         lock.unlink(missing_ok=True)
 
@@ -284,23 +275,12 @@ def drift_update(root, locked=False):
             data["tickets"] = {t: e for t, e in data["tickets"].items() if Path(e["checkout"]).is_dir()}
         data = {k: v for k, v in data.items() if k in DRIFT_KEYS or Path(k).is_dir()}
         if json.dumps(data) != before:
-            tmp = root / f"drift.json.{os.getpid()}"
-            tmp.write_text(json.dumps(data))
-            tmp.replace(root / "drift.json")
+            write_atomic(root / "drift.json", json.dumps(data))
 
 
 def write_state(run_dir, state):
-    """A run's state.json, written whole through a temp file in the run folder and os.replace: every write of the
-    file is atomic, so a reader (the --report scan) never sees a half-written one."""
-    fd, tmp = tempfile.mkstemp(dir=str(run_dir), prefix=".state-", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w") as fh:
-            fh.write(json.dumps(state))
-        os.replace(tmp, str(run_dir / "state.json"))
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp)
-        raise
+    """A run's state.json, written whole, so a reader (the --report scan) never sees a half-written one."""
+    write_atomic(run_dir / "state.json", json.dumps(state))
 
 
 def decision_lock(root):
@@ -393,25 +373,12 @@ def load_ledger(root, key):
 
 
 def save_ledger(root, ledger):
-    """Write the ledger atomically: a temp file in the same directory, fsync it, then os.replace (R6)."""
-    directory = Path(root) / "ledger"
-    path = directory / f"{ledger['key']}.json"
+    """Write the ledger whole and on disk (R6)."""
+    path = Path(root) / "ledger" / f"{ledger['key']}.json"
     try:
-        directory.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=str(directory), prefix=".ledger-", suffix=".tmp")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_atomic(path, json.dumps(ledger, indent=1), sync=True)
     except OSError as exc:                     # e.g. a regular file named `ledger`, or an unwritable runs root
-        die(f"ledger {path} not written: {exc}", code=3)
-    try:
-        with os.fdopen(fd, "w") as fh:
-            json.dump(ledger, fh, indent=1)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp, path)
-    except OSError as exc:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
         die(f"ledger {path} not written: {exc}", code=3)
 
 
@@ -465,19 +432,8 @@ def meta_lock(meta_path, meta=None):
 
 
 def write_meta(meta_path, meta):
-    """meta.json written whole through a temp file and os.replace, so a reader never sees a half-written file."""
-    meta_path = Path(meta_path)
-    fd, tmp = tempfile.mkstemp(dir=str(meta_path.parent), prefix=".meta-", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w") as fh:
-            fh.write(json.dumps(meta, indent=1))
-        os.replace(tmp, str(meta_path))
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+    """meta.json, written whole, so a reader never sees a half-written file."""
+    write_atomic(meta_path, json.dumps(meta, indent=1))
 
 
 def ledger_add(ledger, findings, reviewer, run_id, extra=None):
@@ -537,10 +493,7 @@ def created_at(path):
 
 def run_registering(p):
     """True while the run's state.json is the placeholder register_run wrote and start_state has not replaced yet."""
-    try:
-        return bool(json.loads((p / "state.json").read_text()).get("registering"))
-    except (OSError, ValueError):
-        return False
+    return bool((records.read_json(p / "state.json") or {}).get("registering"))
 
 
 def run_unfit(p, want):
@@ -553,9 +506,8 @@ def run_unfit(p, want):
     if want == "any":
         return ""
     if want in ("reported", "shown"):
-        with contextlib.suppress(OSError, ValueError, AttributeError):
-            if json.loads((p / "meta.json").read_text()).get("kind") == "pr-review":
-                return ""
+        if (records.read_json(p / "meta.json") or {}).get("kind") == "pr-review":
+            return ""
         if not (p / "report.md").exists():
             return f"{p.name} has no report yet (open session run? finish it with --end {p.name})"
         if not (p / "meta.json").exists() and not (p / "aborted").exists():
@@ -580,19 +532,12 @@ def run_unfit(p, want):
 
 def latest_run(repo, want="any"):
     """Newest run dir of the checkout `repo` (by creation time) that fits `want` (run_unfit), or None."""
-    fits = lambda p: not run_unfit(p, want)
-    skip = ("dry-", "lint-", "review-")
-
-    def this_checkout(p):
+    def fits(p):
         """Run folders are shared by every worktree of the repository; "last" means last in THIS checkout."""
-        try:
-            return json.loads((p / "state.json").read_text()).get("repo") == str(repo)
-        except (OSError, ValueError):
-            return False
+        return (p.is_dir() and phase_run_folder(p.name) and not run_unfit(p, want)
+                and (records.read_json(p / "state.json") or {}).get("repo") == str(repo))
 
-    runs = sorted((p for p in runs_root(repo).iterdir() if p.is_dir() and p.name != "ledger"
-                   and not p.name.split("-", 2)[-1].startswith(skip) and fits(p) and this_checkout(p)),
-                  key=created_at)
+    runs = sorted(filter(fits, runs_root(repo).iterdir()), key=created_at)
     return runs[-1] if runs else None
 
 

@@ -3,17 +3,16 @@ import contextlib
 import json
 import os
 import re
-import subprocess
-import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .rules import _flat, acceptance_problems, acceptance_tally, nothing_flags, run_open
+from .records import read_json, run_records
+from .rules import _flat, acceptance_problems, acceptance_tally, nothing_flags, phase_run_folder, run_open
 from .base import (die, file_hash, fork_record, git, git_dir, load_conf, repo_root, run_git, runs_root, test_pause,
-                   write_text_atomic)
+                   write_atomic)
 from .tree import (beside, graded_copy, graded_state, graded_tree, in_write_scope, pins_moved, snapshot,
-                   state_problems, tree_paths, tree_states, TreeError, trees_stored)
+                   state_problems, temporary_index, tree_paths, tree_states, TreeError, trees_stored)
 from .checks import (CHECK_TIMEOUT_S, acceptance_text, characterization_line, checker_hint, index_append,
                      run_acceptance, static_check, static_runner)
 from .store import checkout_reserved, decision_lock, find_run, lock_alive, lock_holders, meta_lock, write_meta
@@ -236,14 +235,8 @@ def fork_open_runs(repo, since):
     """The runs of the checkout `repo` started since `since` that run_open calls open, and the run of each live holder
     of the checkout's lock. The caller holds the lock's mutex (wt.py join does), so no run starts or ends while this
     reads."""
-    out = []
-    for path in sorted(runs_root(repo).glob("*/state.json")):
-        if not run_open(path.parent):
-            continue
-        with contextlib.suppress(OSError, ValueError):
-            st = json.loads(path.read_text())
-            if st.get("repo") == str(repo) and (st.get("started") or 0) >= since:
-                out.append(path.parent.name)
+    out = [run.name for run, st in run_records(runs_root(repo), "state.json")
+           if st.get("repo") == str(repo) and (st.get("started") or 0) >= since and run_open(run)]
     return out + [h["run"] for h in lock_holders(git_dir(repo) / "concord.lock")
                   if lock_alive(h) and h.get("run") and h["run"] not in out]
 
@@ -274,16 +267,14 @@ def joined_result(fork, dest, meta, matched):
         base = graded_tree(dest, meta)
     except TreeError as exc:
         die(f"cannot capture the tree of {dest}: {exc}")
-    with tempfile.TemporaryDirectory(prefix="concord-join-") as tmp:
-        env = {**os.environ, "GIT_INDEX_FILE": os.path.join(tmp, "index")}
-        for args, stdin in ((["read-tree", base], None), (["apply", "--cached", "--binary", "-"], res.stdout),
-                            (["write-tree"], None)):
-            step = subprocess.run(["git", "-C", str(dest), *args], env=env, input=stdin, capture_output=True)
-            if step.returncode != 0:
-                print(f"the fork's change does not apply to {dest} as it is now: "
-                      f"{step.stderr.decode(errors='replace').strip()}")
-                return 1
-        joined = step.stdout.decode().strip()
+    try:
+        with temporary_index(dest) as run:
+            run("read-tree", base)
+            run("apply", "--cached", "--binary", "-", stdin=res.stdout)
+            joined = run("write-tree").strip()
+    except TreeError as exc:
+        print(f"the fork's change does not apply to {dest} as it is now: {exc}")
+        return 1
     if joined != cand:
         run_dir = runs_root(fork) / run_id
         st = json.loads((run_dir / "state.json").read_text())
@@ -316,7 +307,7 @@ def joined_result(fork, dest, meta, matched):
     names = []
     if res.stdout.strip():
         names = [rec.split("\t", 2)[2] for rec in git(fork, "apply", "--numstat", "-z", str(patch)).split("\0") if rec]
-        step = subprocess.run(["git", "-C", str(dest), "apply", "--binary", "-"], input=res.stdout, capture_output=True)
+        step = run_git(["apply", "--binary", "-"], dest, text=False, stdin=res.stdout)
         if step.returncode != 0:
             print(f"the fork's change does not apply to {dest}: {step.stderr.decode(errors='replace').strip()}")
             return 1
@@ -364,12 +355,8 @@ def cmd_fork_graded(args):
     if governed_fork and (why := fork_stale_reason(repo, since)):
         print(why)
         return GOVERN_REFUSED
-    runs = []
-    for path in sorted(runs_root(repo).glob("*/meta.json")):
-        with contextlib.suppress(OSError, ValueError):
-            meta = json.loads(path.read_text())
-            if isinstance(meta, dict) and meta.get("repo") == str(repo) and (meta.get("started") or 0) >= since:
-                runs.append(meta)
+    runs = [m for _run, m in run_records(runs_root(repo))
+            if m.get("repo") == str(repo) and (m.get("started") or 0) >= since]
     if not runs:
         print("no Concord run graded this fork")
         return 1
@@ -498,7 +485,7 @@ def grade_checkout(args):
         after = run_dir / "acceptance.after.txt"
         if after.exists():
             after.rename(run_dir / f"acceptance.after-{len(list(run_dir.glob('acceptance.after-*.txt'))) + 1}.txt")
-        write_text_atomic(after, acceptance_text(results))
+        write_atomic(after, acceptance_text(results))
     print(f"GRADED {run_dir.name}: candidate {current[:12]}; acceptance after run: "
           f"{acceptance_tally(meta, [r for _, r, _ in results], nothing_flags(results))[1]}")
     for c, r, _out in results:
@@ -520,36 +507,16 @@ def grade_checkout(args):
 def unreadable_runs(root):
     """Names of the run folders whose state.json cannot be read and that have no report: a run that is still
     starting or was torn, which the report treats as open (its plan is unknown, so it blocks every plan)."""
-    out = []
-    for path in sorted(root.glob("*/state.json")):
-        run = path.parent
-        if (run / "report.md").exists() or (run / "aborted").exists():
-            continue
-        if run.name.split("-", 2)[-1].startswith(("dry-", "lint-", "review-")):
-            continue
-        try:
-            ok = isinstance(json.loads(path.read_text()), dict)
-        except (OSError, ValueError):
-            ok = False
-        if not ok:
-            out.append(_flat(run.name))
-    return out
+    return [_flat(p.parent.name) for p in sorted(root.glob("*/state.json"))
+            if phase_run_folder(p.parent.name) and read_json(p) is None
+            and not (p.with_name("report.md").exists() or p.with_name("aborted").exists())]
 
 
 def last_verdict_time(root, meta):
     """Newest verdict_at among earlier reported runs of the same plan, so consecutive phases tile the session."""
-    best = None
-    for p in root.glob("*/meta.json"):
-        try:
-            other = json.loads(p.read_text())
-        except (OSError, ValueError):
-            continue
-        if other.get("run_id") == meta.get("run_id") or other.get("plan") != meta.get("plan"):
-            continue
-        t = other.get("verdict_at")
-        if t and t <= time.time() and (best is None or t > best):
-            best = t
-    return best
+    times = [m.get("verdict_at") for _run, m in run_records(root)
+             if m.get("run_id") != meta.get("run_id") and m.get("plan") == meta.get("plan")]
+    return max((t for t in times if t and t <= time.time()), default=None)
 
 
 def frontier_tokens_since(repo, since):

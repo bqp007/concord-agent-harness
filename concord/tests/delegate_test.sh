@@ -233,7 +233,7 @@ def models(go_up):
             raise OSError("offline")
         return io.BytesIO(cat)
     urllib.request.urlopen, out = urlopen, io.StringIO()
-    with contextlib.redirect_stdout(out): d.cmd_models(True, None)
+    with contextlib.redirect_stdout(out): d.cmd_models(True)
     return {l.split()[0]: l for l in out.getvalue().splitlines() if l.strip()}
 names = ("free-deepseek-flash", "beam")      # a Zen free line on OpenCode, a Go line on pi
 up, down = models(True), models(False)

@@ -7,7 +7,6 @@ import json
 import os
 import re
 import sys
-import tempfile
 import time
 from pathlib import Path
 
@@ -15,7 +14,7 @@ from . import records
 from .plan import (MARKED, acceptance_lines, acceptance_tails, approval_text, command_spans, current_revision,
                    field_block, parse_files, phase_spans, plan_number, verified_hash)
 from .base import (NOTES_DIR, checkout_id, die, extract_phase, file_hash, git, pid_alive, read_plan, repo_name,
-                   repo_root, run_git, runs_root, ticket_checkout, ticket_hash, ticket_id)
+                   repo_root, run_git, runs_root, ticket_checkout, ticket_hash, ticket_id, write_atomic)
 from .executors import ANSI, parse_wall
 from .tree import in_scope
 from .store import drift_update, load_drift
@@ -224,10 +223,7 @@ def write_plan_read(root, text):
     h = verified_hash(text)
     path = root / "plan-reads" / f"{h}.md"
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{h}.")      # a reader never sees a half-written read
-    with os.fdopen(fd, "wb") as f:
-        f.write((approval_text(text) + "\n").encode())
-    os.replace(tmp, path)
+    write_atomic(path, (approval_text(text) + "\n").encode())
     return path, h
 
 
@@ -326,13 +322,14 @@ def run_ticket(state, ids):
 def run_cover(root, tid, plan_rel, t0, t1):
     """Seconds of gap t0..t1 covered by the longest executor run of this ticket; an open run (no report) counts up to 30m."""
     best, ids = 0.0, {}
-    for path in root.glob("*/state.json"):
-        with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
-            st, meta, report = json.loads(path.read_text()), path.with_name("meta.json"), path.with_name("report.md")
-            secs = (json.loads(meta.read_text())["seconds"] if meta.exists() else 0 if report.exists()
+    for run, st in records.run_records(root, "state.json"):
+        if st.get("plan") != plan_rel or run_ticket(st, ids) != tid or st.get("mode") == "session":
+            continue                       # --begin: the session's own work
+        with contextlib.suppress(KeyError, TypeError):
+            meta = records.read_json(run / "meta.json")
+            secs = (meta["seconds"] if meta else 0 if (run / "report.md").exists()
                     else parse_wall("30m") if pid_alive(st["pid"]) else 0)      # a killed run covers nothing
-            if st.get("plan") == plan_rel and run_ticket(st, ids) == tid and st.get("mode") != "session":   # --begin: the session's own work
-                best = max(best, min(st["started"] + secs, t1) - max(st["started"], t0))
+            best = max(best, min(st["started"] + secs, t1) - max(st["started"], t0))
     return best
 
 
