@@ -39,7 +39,7 @@ The dispatcher commands that `/concord:run` calls, and that you can run by hand 
 | `concord.py --grade RUN` | After a cleanup or a fix outside a run, grades the checkout as the run's new candidate with the acceptance, characterization and static checks; it needs the checkout to itself |
 | `concord.py --review RUN [--packet]` | A read-only review of a run's graded change by a low-cost model or, with `--packet`, a prompt for a Claude reviewer agent |
 | `concord.py --review-record RUN --reviewer NAME --file FILE` | Stores a Claude reviewer's answer on the run |
-| `concord.py --review-pr PR [--delta] [--tier TIER]` | A read-only review of an open pull request at its head |
+| `concord.py --review-pr PR [--delta [--findings FILE]] [--tier TIER]` | A read-only review of an open pull request at its head; `--delta` reads only the fix since the last reviewed head, and `--findings` first enters another reviewer's findings in the pull request's ledger |
 | `concord.py --phases`, `--report`, `--drift` | The state of each approved phase, OPEN while a counted run has not closed with both its report and its meta.json; the test report, a status export written once every run of the plan has a verdict, which does not require a PASS for every phase or a review of the final tree; the drift against the plan |
 | `concord.py --restore RUN`, `--abort RUN` | Put back the in-scope files a run changed, where they are still as it left them, links as links, with the checkout to itself (exit 1 on a partial restore, naming what is left, including a recorded path outside the checkout, which it never writes); close an open run, including one whose close was cut between its meta.json and its report.md, stopping a live executor run first |
 | `concord.py --mutate RUN [--mutants FILE]` | Opt-in mutation testing of a reported run's changed lines (Python, C/C++) in a grading copy of its candidate; each mutant runs the acceptance commands until one gives another result than expected. On a command expected green, any non-zero exit kills the mutant except 126 and 127 (invalid) and 124 (a timeout); on a command expected red, a failing test is the expected result, exit 0 kills the mutant and any other exit is invalid |
@@ -122,9 +122,10 @@ Every FAIL verdict takes a cause with `--cause`. A FAIL recorded without one is 
 
 | Path | Installs to | What it is |
 |---|---|---|
-| `concord/concord.py` | `~/.claude/concord/` | The dispatcher: runs one plan phase on one executor, reports the evidence, reviews it, records the verdict |
+| `concord/concord.py` | `~/.claude/concord/` | The dispatcher's command line: runs one plan phase on one executor, reports the evidence, reviews it, records the verdict |
 | `concord/wt.py` | `~/.claude/concord/` | One git worktree per ticket; links large untracked folders from the main checkout |
-| `concord/govern.py` | `~/.claude/concord/` | The governance view: the records as static pages (an inbox of open items, a Flow tab and a Records page per task, a page per session) at a cutoff time, or served live on loopback with process checks and the owner's decision control |
+| `concord/concordlib/` | `~/.claude/concord/concordlib/` | The modules behind the three commands, without a circular import. `plan`, `records`, `rules` and `base` read plans and records and hold the rules derived from them; they import only each other. Above them, by subject: a run (`store`, `tree`, `checks`, `executors`, `gates`, `decisions`, `runs`, `verdicts`, `restore`, `mutation`), the reviews and the PR gate (`schema`, `tiers`, `diffs`, `review`, `prgate`, `prreview`) and the test report (`report`). `view/` holds the governance view, which takes every decision from the modules below it |
+| `concord/govern.py` | `~/.claude/concord/` | The command line of the governance view: the records as static pages (an inbox of open items, a Flow tab and a Records page per task, a page per session) at a cutoff time, or served live on loopback with process checks and the owner's decision control |
 | `concord/CONTRACT.md` | `~/.claude/concord/` | The contract every executor reads first: twelve rules and the report format |
 | `concord/PLAN_TEMPLATE.md` | `~/.claude/concord/` | The plan format |
 | `concord/REVIEW.md` | `~/.claude/concord/` | The review task: three closed questions, severities, the REVIEW-JSON format |
@@ -136,7 +137,7 @@ Every FAIL verdict takes a cause with `--cause`. A FAIL recorded without one is 
 | `site/` | Nowhere; GitHub Pages serves it | The website: `index.html`, the explainer that plays one ticket's loop step by step, and `map/index.html`, the interactive map of every command, skill, agent and record, which reads its data from `map/data.js` |
 | `scripts/site_map.py` | Nowhere | Builds `site/map/data.js` from the map's nodes, views and edges in the script and from the repository: the front matter of the adapter's commands, skills and agents, and the help text of `concord.py` and `wt.py`. `--check` fails when `data.js` differs from a fresh build, a node's source file is missing, or a command, skill or agent has no node. Run `--write` after changing a command, skill or agent, the help text of `concord.py` or `wt.py`, or the map's nodes |
 | `.github/workflows/pages.yml` | Nowhere | Publishes `site/` to GitHub Pages on each push to `main` that changes `site/` or the workflow, and when run by hand |
-| `tests/` | Nowhere | The repository's own checks: `package_test.sh` (scrub, layout, agents, Python, install, style, hygiene, docs, site) and `demo_test.sh` |
+| `tests/` | Nowhere | The repository's own checks: `package_test.sh` (scrub, layout, Python, install, hygiene, docs, site) and `demo_test.sh` |
 | `docs/` | Nowhere | Setup, the workflow, this reference, the comparison, the pilot, figures |
 
 ## The four outcomes

@@ -2,8 +2,7 @@
 # Copy the dispatcher's files into DEST for a suite: concord.py, wt.py, every *.md and *.conf and repo-notes/, then
 # the package folder concordlib/ when it exists, then each NAME given (a file name or a glob within the concord
 # folder, such as govern.py or '*.sb'), last, so a missing NAME leaves the rest of the copy whole. With --only, just
-# the package and the NAMEs. Modes are kept; a failed copy fails the script. Each suite calls it before it sources
-# lib.sh, whose last line acts on the copied executors.conf.
+# the package and the NAMEs. Modes are kept; a failed copy fails the script. lib.sh's fixture calls it.
 # Usage: bash concord/tests/copy_concord.sh DEST [--only] [NAME...]
 set -eu
 SRC=$(cd "$(dirname "$0")/.." && pwd)

@@ -410,6 +410,23 @@ def archive_plans(wt, ticket, plans):
     return out
 
 
+def ignored_work(wt, ours):
+    """The ignored files that `git worktree remove` would delete, without `ours` (what Concord put there) and without
+    disposable ones such as caches."""
+    lost = [p for p in (line[3:] for line in git(wt, "status", "--porcelain", "--ignored", "--untracked-files=all",
+                                                  check=False).splitlines() if line.startswith("!! "))
+            if p.rstrip("/") not in ours and not p.startswith(".claude/")
+            and not DISPOSABLE.intersection(p.rstrip("/").split("/"))]
+    tracked = names_of(wt, "ls-files", "--", ".claude")     # an ignored .claude folder: only the unedited copies go
+    for dirpath_, dirs, names in os.walk(wt / ".claude"):
+        # os.walk lists a symlink to a directory among the dirs and never enters it: it is an entry like any file
+        for name in names + [d for d in dirs if (Path(dirpath_) / d).is_symlink()]:
+            rel = str((Path(dirpath_) / name).relative_to(wt))
+            if name != ".wt-probe" and rel not in tracked and rel not in ours:
+                lost.append(rel)
+    return lost
+
+
 def cmd_done(args):
     repo = main_checkout(args.repo or os.getcwd())
     ticket = safe_name(args.ticket)
@@ -444,17 +461,7 @@ def cmd_done(args):
     if dirty and not args.force:
         die(f"{wt} has uncommitted changes ({len(dirty)}): commit or push them first; nothing removed.\n  "
             + "\n  ".join(dirty[:10]))
-    lost = [p for p in (line[3:] for line in git(wt, "status", "--porcelain", "--ignored", "--untracked-files=all",
-                                                  check=False).splitlines() if line.startswith("!! "))
-            if p.rstrip("/") not in ours and not p.startswith(".claude/")
-            and not DISPOSABLE.intersection(p.rstrip("/").split("/"))]
-    tracked = names_of(wt, "ls-files", "--", ".claude")     # an ignored .claude folder: only the unedited copies go
-    for dirpath_, dirs, names in os.walk(wt / ".claude"):
-        # os.walk lists a symlink to a directory among the dirs and never enters it: it is an entry like any file
-        for name in names + [d for d in dirs if (Path(dirpath_) / d).is_symlink()]:
-            rel = str((Path(dirpath_) / name).relative_to(wt))
-            if name != ".wt-probe" and rel not in unedited and rel not in tracked and rel not in ours:
-                lost.append(rel)
+    lost = ignored_work(wt, ours)
     blocked = protected(wt)
     if blocked:
         die("this session's sandbox write-protects files inside the worktree (Claude Code protects the .claude "

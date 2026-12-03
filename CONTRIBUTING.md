@@ -21,36 +21,41 @@ bash tests/package_test.sh
 bash tests/demo_test.sh
 ```
 
-A suite runs on its own as `bash concord/tests/<name>_test.sh`; several suites can run at once. `prgate`, `papers`, `govern_live`, `govern_steer`, `worktree`, `delta` and `guards` also take section names as arguments to run a part (`--sections` lists them), the way `run_all.sh` splits them.
+A suite runs on its own as `bash concord/tests/<name>_test.sh` (the tables of the plan and rule functions as `python3 concord/tests/layer1_test.py`); several can run at once. A suite with sections takes section names as arguments to run a part (`--sections` lists them), the way `run_all.sh` splits the longest ones.
 
 | The change touches | Run locally |
 |---|---|
 | Only docs, README, site/, examples/, assets/, CITATION, SECURITY or CONTRIBUTING | `bash tests/package_test.sh`, and `bash tests/demo_test.sh` when the README's demo, assets or examples changed |
-| adapters/ (skills, agents, commands, hooks) or `install.sh` | package_test and harmony; pr_review too for skills |
-| `govern.py` only | govern_view, govern_live, govern_steer, then package_test |
-| one area of `concord.py` (below) | that area's suites, then package_test |
-| shared machinery: `run_process`, the run state, meta and ledger formats, locks, the grading copy, `lib.sh`, `run_all.sh`, `wt.py`, or `concord/*.md` and `concord/*.conf` (read into prompts, packets and settings) | the full three checks |
-| one suite file only | that suite, plus `bash tests/package_test.sh layout` when a suite is added or renamed |
+| adapters/ (skills, agents, commands, hooks) or `install.sh` | package_test |
+| one module of `concord/concordlib/`, or `wt.py` | its suites (below), then package_test |
+| shared machinery: `base`, `records`, `store` or `tree`, the run state, meta and ledger formats, `lib.sh`, `run_all.sh`, or `concord/*.md` and `concord/*.conf` (read into prompts, packets and settings) | the full three checks |
+| one suite file only | that suite |
 
-Areas of `concord.py` and the suites that call them (from each suite's own commands; they overlap). 25 of the 27 suites approve plans (`approve` in `concord/tests/lib.sh`: `--lint`, `--plan-verdict`) and 24 start a run with `--via`, so a change to plan approval or to dispatch reaches most of them:
+Each module of `concord/concordlib/` and the suites that hold its promises. Nearly every suite also approves a plan and starts a run, so a change to `plan`, `gates` or `runs` shows in most of them:
 
-| Area | Suites |
+| Module | Suites |
 |---|---|
-| PR gate: `--review-pr`, `--pr-status`, PR packets and ledgers | delta, fixreview, handoff, lean, pr_review, prgate, protocol, review_coverage, reviewfocus, simplify |
-| phase review: `--review`, packets, `--review-record` | acclint, delegate, delta, fixreview, gaps, guards, handoff, harmony, lean, papers, plan_dispatch, pr_review, prgate, protocol, review_coverage, reviewfocus, simplify |
-| grading and verdicts: `--grade`, `--verdict`, acceptance | delegate, delta, gaps, govern_live, govern_steer, grading_state, guards, handoff, harmony, lean, papers, prgate, review_coverage, reviewfocus, run_lifecycle, sandbox, worktree |
-| dispatch, executors, watchdog, sandbox | delegate, sandbox, plan_dispatch, run_lifecycle, papers, cpptools, and every suite that starts a run |
-| plans: `--lint`, `--estimate`, plan parsing | acclint, cpptools, gaps, guards, harmony, plan_dispatch; `--estimate` also delegate, govern_steer, govern_view |
-| mutation checks: `--mutate` | cpptools, harmony, lean, plan_dispatch, testquality |
-| sessions and worktrees: `--begin`, `--end`, `wt.py`, locks | acclint, cpptools, delegate, gaps, govern_live, govern_steer, grading_state, guards, handoff, harmony, lean, papers, plan_dispatch, prgate, run_lifecycle, testquality, worktree, worktree_locks |
-| governance: decisions, fences, `govern.py` | govern_live, govern_steer, govern_view |
+| `plan`, `rules` | layer1, plan_dispatch, gaps |
+| `gates` | guards, plan_dispatch, handoff |
+| `executors` | delegate, sandbox |
+| `checks` | testquality, papers, run_lifecycle |
+| `runs` | run_lifecycle, guards, delegate, gaps |
+| `verdicts` | papers, grading_state, run_lifecycle; worktree for `wt.py join` |
+| `restore` | restore, cpptools |
+| `mutation` | testquality, cpptools |
+| `review`, `schema`, `tiers` | protocol, reviewfocus, review_coverage, simplify |
+| `prgate`, `prreview`, `diffs` | prgate, pr_review, delta |
+| `report` | handoff, review_coverage; delegate for `--estimate` |
+| `decisions`, and the refusals for a held or superseded assignment in `runs`, `verdicts`, `report` and `wt.py join` | govern_steer |
+| `view/` and `govern.py` | govern_view, govern_flow, govern_live, govern_steer |
+| `wt.py` | worktree |
 
 ## Rules
 
 - No internal names. Keep your own private patterns in `~/.config/concord/scrub.txt` (one regular expression per line) and run `bash tests/package_test.sh scrub` before you push.
 - Standard-library Python 3.9+ and bash 3.2+; no new dependencies.
 - Concord never commits to a branch. Maintainers review the diff and commit.
-- A release raises `version` in `adapters/claude-code/.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json` together (the layout check requires them to agree); installed plugins keep their cached copy until the version changes.
+- A release raises `version` in `adapters/claude-code/.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json` together (the package check `hygiene/versions` requires them to agree); installed plugins keep their cached copy until the version changes.
 - Rule budgets: the weekly `/concord:rules-review` keeps the rule files within their line budgets and retires rules that produced no change in a month.
 
 ## License
