@@ -53,7 +53,7 @@ s_scrub() { local trees="$*" t pat
 layout_ok() { local p bad="" old="agent-workflow"; old="$old-kit"   # assembled, so this file does not match itself
   for p in README.md LICENSE SECURITY.md CONTRIBUTING.md CITATION.cff install.sh .gitignore .github/workflows/ci.yml .claude-plugin/marketplace.json \
       docs/WORKFLOW.md docs/SETUP.md docs/COMPARISON.md docs/figures/fig2-loop.svg assets/concord-wordmark.svg site/index.html site/map/index.html \
-      $A/.claude-plugin/plugin.json $A/CLAUDE.md $A/settings.snippet.json \
+      $A/.claude-plugin/plugin.json $A/settings.snippet.json \
       $(printf "$A/agents/%s.md " $AGENTS) $(printf "$A/commands/%s.md " $COMMANDS) $(printf "$A/hookify/%s.md " $HOOKS) \
       $(printf "$K/%s " concord.py concordlib/__init__.py wt.py govern.py drift_hook.sh CONTRACT.md PLAN_TEMPLATE.md REVIEW.md models.conf \
         executors.conf worktrees.conf style.conf repo-notes/README.md tests/run_all.sh tests/lib.sh); do
@@ -108,18 +108,20 @@ links_made() { local n
   { [ -L "$H/.claude/commands/concord" ] && [ "$(cd "$H/.claude/commands/concord" 2>/dev/null && pwd -P)" = "$(cd "$ROOT/$A/commands" && pwd -P)" ]; } || return 1
   for n in $AGENTS; do { [ -L "$H/.claude/agents/$n.md" ] && cmp -s "$H/.claude/agents/$n.md" "$ROOT/$A/agents/$n.md"; } || return 1; done; }
 inst_j() { inst --no-tests > "$H/out" || return 1    # default mode is --link
-  links_made && grep -qF '<!-- concord:begin -->' "$H/.claude/CLAUDE.md" && grep -qF '<!-- concord:end -->' "$H/.claude/CLAUDE.md" &&
-  grep -qF 'reviewer-opus55' "$H/.claude/CLAUDE.md" && ! grep -qF 'concord:reviewer-opus55' "$H/.claude/CLAUDE.md" &&
-  [ -f "$H/.claude/settings.json" ] && inst --no-tests >/dev/null && links_made &&
-  [ "$(grep -cF '<!-- concord:begin -->' "$H/.claude/CLAUDE.md")" -eq 1 ]; }
-inst_k() { mkdir -p "$H/.claude" && printf 'TOP SENTINEL\n' > "$H/.claude/CLAUDE.md" && inst --no-tests >/dev/null &&
-  printf 'BELOW SENTINEL\n' >> "$H/.claude/CLAUDE.md" && inst --no-tests >/dev/null &&
-  [ "$(tail -1 "$H/.claude/CLAUDE.md")" = 'BELOW SENTINEL' ] && [ "$(head -1 "$H/.claude/CLAUDE.md")" = 'TOP SENTINEL' ] &&
-  grep -qxF 'TOP SENTINEL' "$H/.claude/CLAUDE.md" && grep -qF '<!-- concord:begin -->' "$H/.claude/CLAUDE.md" &&
-  grep -qF '<!-- concord:end -->' "$H/.claude/CLAUDE.md" &&
-  [ "$(grep -rslxF 'TOP SENTINEL' "$H/.claude" | wc -l | tr -d ' ')" -ge 2 ] &&
-  inst --no-tests >/dev/null && grep -qxF 'TOP SENTINEL' "$H/.claude/CLAUDE.md" &&
-  [ "$(grep -cF '<!-- concord:begin -->' "$H/.claude/CLAUDE.md")" -eq 1 ]; }
+  links_made && [ -f "$H/.claude/settings.json" ] && inst --no-tests >/dev/null && links_made; }
+# CLAUDE.md is the user's. In both modes an install makes none where there is none, and leaves one byte for byte as it was,
+# with no copy in the backup: the user's own lines, and lines with a block and an unpaired marker that an earlier version left
+inst_k() { local m c d bad="" k=concord   # the markers are assembled, so this file does not hold them
+  for m in --link --plugin; do d="$H/x$m"; mkdir -p "$d"
+    for c in none own block; do
+      case $c in own) printf 'MY RULE\nno newline at the end';;
+        block) printf 'MY RULE\n<!-- %s:begin -->\nold\n<!-- %s:end -->\nBELOW\n<!-- %s:begin -->\n' $k $k $k;; esac > "$H/before"
+      [ $c = none ] || cp "$H/before" "$d/CLAUDE.md"
+      env HOME=$H CLAUDE_HOME="$d" bash install.sh $m --no-tests > /dev/null 2>&1 || bad="$bad; $m stopped ($c)"
+      if [ $c = none ]; then [ ! -e "$d/CLAUDE.md" ] || bad="$bad; $m made one"
+      else cmp -s "$H/before" "$d/CLAUDE.md" || bad="$bad; $m changed it ($c)"; fi; done
+    [ -z "$(find "$d/concord/backup" -name CLAUDE.md)" ] || bad="$bad; $m copied it"; done
+  [ -z "$bad" ] || { echo "CLAUDE.md$bad"; return 1; }; }
 inst_l() { local m; m=$(python3 -B -I -c "import json; print(sorted(json.load(open('$A/settings.snippet.json'))['modelSettings'])[0])")
   mkdir -p "$H/.claude" && printf '{"myKey":"keep","modelSettings":{"%s":{"autoCompactWindow":123}}}' "$m" > "$H/.claude/settings.json" &&
   inst --no-tests >/dev/null &&
@@ -136,24 +138,12 @@ inst_ff() { local n c=0; inst --no-tests >/dev/null && [ -L "$H/.claude/skills/c
   for n in $(shipped_skills); do c=$((c+1)); [ ! -e "$H/.claude/skills/concord:$n" ] && [ ! -L "$H/.claude/skills/concord:$n" ] || return 1; done; [ "$c" -ge 1 ]; }
 inst_m() { inst --no-tests >/dev/null && links_made && inst --plugin --no-tests > "$H/out" &&
   grep -qF '/plugin marketplace add' "$H/out" && grep -qF '/plugin install concord@concord' "$H/out" &&
-  [ ! -e "$H/.claude/commands/concord" ] && [ ! -L "$H/.claude/agents/implementer.md" ] &&
-  grep -qF 'concord:reviewer-opus55' "$H/.claude/CLAUDE.md" && ! grep -qF '`reviewer-opus55`' "$H/.claude/CLAUDE.md" &&
-  ! grep -qF 'symlinks in' "$H/.claude/CLAUDE.md"; }
-inst_n() { mkdir -p "$H/.claude" && printf 'MINE\n<!-- concord:begin -->\nold\nMINE BELOW\n' > "$H/.claude/CLAUDE.md" &&
-  ! inst --no-tests > "$H/out" 2>&1 && grep -qxF 'MINE BELOW' "$H/.claude/CLAUDE.md" && grep -qi 'marker' "$H/out"; }
-inst_o() { mkdir -p "$H/.claude" "$H/dot" && printf 'DOTFILES\n' > "$H/dot/CLAUDE.md" && ln -s "$H/dot/CLAUDE.md" "$H/.claude/CLAUDE.md" &&
-  inst --no-tests >/dev/null && [ -L "$H/.claude/CLAUDE.md" ] && grep -qF "<!-- concord:begin -->" "$H/dot/CLAUDE.md" && grep -qxF DOTFILES "$H/dot/CLAUDE.md" &&
-  b=$(ls "$H"/.claude/concord/backup/*/CLAUDE.md | head -1) && [ ! -L "$b" ] && [ "$(cat "$b")" = DOTFILES ]; }
-inst_p() { mkdir -p "$H/.claude" && { echo MINE; cat "$K/../tests/fixtures/CLAUDE-2.0.md"; echo AFTER; } > "$H/.claude/CLAUDE.md" &&   # the 2.0 block, merged by hand, no markers
-  cp "$H/.claude/CLAUDE.md" "$H/before" && ! inst --no-tests > "$H/out" 2>&1 && cmp -s "$H/before" "$H/.claude/CLAUDE.md" &&
-  grep -qi 'marker' "$H/out" && [ ! -e "$H/.claude/concord" ] && [ ! -e "$H/.claude/settings.json" ]; }
-# a heading of the user's own that only starts like Concord's is no Concord block: the dry run and the install go on;
-# the block Concord ships now, without its markers, is refused like the 2.0 block
-inst_pp() { local md="$H/.claude/CLAUDE.md" own='# Default workflow: plan, then pair program'
-  mkdir -p "$H/.claude" && printf '%s\nMINE\n' "$own" > "$md" && inst --dry-run --no-tests > "$H/out" 2>&1 &&
-  inst --no-tests > "$H/out" 2>&1 && grep -qxF "$own" "$md" && grep -qxF '<!-- concord:begin -->' "$md" &&
-  grep -vF '<!-- concord:' "$ROOT/$A/CLAUDE.md" > "$md" && cp "$md" "$H/before" && ! inst --no-tests > "$H/out" 2>&1 &&
-  cmp -s "$H/before" "$md" && grep -qi marker "$H/out"; }
+  [ ! -e "$H/.claude/commands/concord" ] && [ ! -L "$H/.claude/agents/implementer.md" ]; }
+# a symlinked settings.json keeps its link: the merge goes to its target, and the backup is a plain file with the old content
+inst_o() { local s="$H/.claude/settings.json" b; mkdir -p "$H/.claude" "$H/dot" && printf '{"mine": 1}\n' > "$H/dot/settings.json" &&
+  ln -s "$H/dot/settings.json" "$s" && inst --no-tests >/dev/null && [ -L "$s" ] &&
+  grep -qF '"mine": 1' "$H/dot/settings.json" && grep -qF drift_hook.sh "$H/dot/settings.json" &&
+  b=$(ls "$H"/.claude/concord/backup/*/settings.json | head -1) && [ ! -L "$b" ] && [ "$(cat "$b")" = '{"mine": 1}' ]; }
 inst_q() { mkdir -p "$H/.claude/concord/tests" && echo mine > "$H/.claude/concord/tests/mine_test.sh" &&
   inst --no-tests >/dev/null && { [ -f "$H/.claude/concord/tests/mine_test.sh" ] || ls "$H"/.claude/concord/backup/*/tests/mine_test.sh >/dev/null 2>&1; }; }
 # the concord folder exists without concord.py: the files this install overwrites are backed up first
@@ -235,8 +225,8 @@ for f in glob.glob(os.path.join(a, "agents", "*.md")):
         assert n in names, f"{f}: skills: {n} names no shipped skill ({sorted(names)})"
 assert used >= 1, "no agent preloads a skill"
 known = names | {"concord:" + os.path.basename(f)[:-3] for d in ("agents", "commands") for f in glob.glob(os.path.join(a, d, "*.md"))}
-for f in [os.path.join(a, "CLAUDE.md"), os.path.join(a, ".claude-plugin", "plugin.json")] + glob.glob(os.path.join(a, "*", "**", "*.md"), recursive=True):
-    for n in set(re.findall(r"concord:[a-z][a-z0-9-]*", open(f).read())) - {"concord:begin", "concord:end"}:
+for f in [os.path.join(a, ".claude-plugin", "plugin.json")] + glob.glob(os.path.join(a, "*", "**", "*.md"), recursive=True):
+    for n in set(re.findall(r"concord:[a-z][a-z0-9-]*", open(f).read())):
         assert n in known, f"{f}: {n} names no shipped skill, agent or command"
 PY
 }
@@ -321,39 +311,22 @@ have = json.load(open(sys.argv[1]))['sandbox']['excludedCommands']
 ours = json.load(open(sys.argv[2]))['sandbox']['excludedCommands']
 assert have[:2] == ['docker *', 'gh *'] and 'git push *' in ours and all(have.count(c) == 1 for c in ours) and len(have) == len(set(have + ours)), have
 " "$H/.claude/settings.json" "$ROOT/$A/settings.snippet.json"; }
-# py_shim WHEN PATTERN SCRIPT: a python3 first on PATH that runs SCRIPT before (WHEN=before) or after (after) the real python3
-# whenever its arguments match the shell PATTERN; PATH="$H/shim:$PATH" puts it first
+# py_shim PATTERN SCRIPT: a python3 first on PATH that runs SCRIPT after the real python3 whenever its arguments match the
+# shell PATTERN; PATH="$H/shim:$PATH" puts it first
 py_shim() { local real; real=$(command -v python3); mkdir -p "$H/shim"
-  if [ "$1" = before ]; then printf '#!/bin/bash\ncase " $* " in %s) %s;; esac\nexec "%s" "$@"\n' "$2" "$3" "$real" > "$H/shim/python3"
-  else printf '#!/bin/bash\n"%s" "$@"; rc=$?\ncase " $* " in %s) %s;; esac\nexit $rc\n' "$real" "$2" "$3" > "$H/shim/python3"; fi
+  printf '#!/bin/bash\n"%s" "$@"; rc=$?\ncase " $* " in %s) %s;; esac\nexit $rc\n' "$real" "$1" "$2" > "$H/shim/python3"
   chmod +x "$H/shim/python3"; }
-# CLAUDE.md is replaced, never truncated in place: a write that fails part way (a 1 KiB file size limit on the python3 that
-# writes it; stderr goes to a file of its own, which the limit does not reach) leaves the file as it was and no temporary file
-inst_rr() { local i md="$H/.claude/CLAUDE.md"; mkdir -p "$H/.claude" && for i in $(seq 1 60); do echo "MINE line $i of my own rules"; done > "$md" &&
-  cp "$md" "$H/before" && py_shim before '*"/adapters/claude-code/CLAUDE.md "*' 'ulimit -f 1' &&
-  { PATH="$H/shim:$PATH" inst --no-tests > /dev/null 2> "$H/err"; [ $? != 0 ]; } && cmp -s "$H/before" "$md" &&
-  [ -z "$(ls "$H/.claude" | grep -F 'CLAUDE.md.')" ] && grep -qF "$md could not be written" "$H/err"; }
 # a failed install names what it wrote: settings.json breaks after the preflight, and the refusal lists the dispatcher
-# files, a link and CLAUDE.md, which it wrote before, and claims nothing it did not do
+# files and a link, which it wrote before, and claims nothing it did not do
 inst_ss() { local s="$H/.claude/settings.json"; mkdir -p "$H/.claude" && printf '{"a": 1}\n' > "$s" &&
-  py_shim after '*" check "*settings.json*' "printf '{\"a\": ' > '$s'" &&
+  py_shim '*" check "*settings.json*' "printf '{\"a\": ' > '$s'" &&
   { PATH="$H/shim:$PATH" inst --no-tests > /dev/null 2> "$H/err"; [ $? = 2 ]; } && [ "$(cat "$s")" = '{"a": ' ] &&
-  grep -qF "stopped (exit 2) after it wrote:" "$H/err" && grep -qF "update $H/.claude/CLAUDE.md" "$H/err" &&
+  grep -qF "stopped (exit 2) after it wrote:" "$H/err" &&
   grep -qF "link $H/.claude/agents/implementer.md" "$H/err" && grep -qE "copy [0-9]+ files into $H/.claude/concord/" "$H/err" &&
   ! grep -q 'rest of the install is done' "$H/err"; }
-# the settings write never reports "nothing written": CLAUDE.md markers that break after Concord wrote its block (a
-# concurrent edit) are the user's; settings.json is still merged and the install completes
-inst_tt() { local md="$H/.claude/CLAUDE.md"; mkdir -p "$H/.claude" && printf '{"a": 1}\n' > "$H/.claude/settings.json" &&
-  py_shim after '*"/adapters/claude-code/CLAUDE.md "*' "printf '<!-- concord:begin -->\\n' >> '$md'" &&
-  PATH="$H/shim:$PATH" inst --no-tests > "$H/out" 2>&1 && ! grep -q 'nothing written' "$H/out" && [ "$(grep -c 'concord:begin' "$md")" = 2 ] &&
-  python3 -B -I -c "import json, sys; d = json.load(open(sys.argv[1])); assert d['a'] == 1 and 'hooks' in d, d" "$H/.claude/settings.json"; }
 # the MIT notice is installed with the dispatcher, from the checkout's LICENSE
 inst_uu() { inst --no-tests >/dev/null && cmp -s LICENSE "$H/.claude/concord/LICENSE"; }
-# the CLAUDE.md block names the home it is installed to: ~/.claude by default, the CLAUDE_HOME path otherwise
-inst_vv() { inst --no-tests >/dev/null && grep -qF '`~/.claude/settings.json`' "$H/.claude/CLAUDE.md" &&
-  env HOME=$H CLAUDE_HOME=$H/x bash install.sh --no-tests >/dev/null && grep -qF "\`$H/x/settings.json\`" "$H/x/CLAUDE.md" &&
-  ! grep -qF '~/.claude' "$H/x/CLAUDE.md"; }
-s_install() { local c; for c in a b c d e f g h j k l m n o p q r s u v w x y z aa bb dd ee ff gg hh ii jj kk ll mm nn oo pp qq rr ss tt uu vv; do H=$(tmpd); check "install/$c" "inst_$c"; done; }
+s_install() { local c; for c in a b c d e f g h j k l m o q r s u v w x y z aa bb dd ee ff gg hh ii jj kk ll mm nn oo qq ss uu; do H=$(tmpd); check "install/$c" "inst_$c"; done; }
 
 # Release hygiene: the two manifest versions and the version the site shows are equal; the plugin's copy of LICENSE is the
 # root LICENSE (install/uu has the installed one); no PLAN_*.md (bar the two templates) or __pycache__ is tracked; the scrub
@@ -382,12 +355,12 @@ s_docs() {
   check docs/links-missing-input "! links_ok '$TMPROOT/no-such-file.md'"
   check docs/figures-used figures_used
   check docs/figures-current "python3 -B -I scripts/figures.py --check"
-  check docs/no-todo "! grep -lwE 'TODO|TBD|XXX' README.md docs/*.md $A/CLAUDE.md install.sh CONTRIBUTING.md"
+  check docs/no-todo "! grep -lwE 'TODO|TBD|XXX' README.md docs/*.md install.sh CONTRIBUTING.md"
   # Commands and agents come from the concord plugin, so docs name them concord:<name> (agent file names and name: lines excepted).
   local scope="README.md docs CONTRIBUTING.md $A $K/PLAN_TEMPLATE.md $K/repo-notes/README.md"
   check docs/plugin-commands "! git grep -n -I --untracked -E '(^|[^:a-z])/(run|plan-then-delegate|delegate|rules-review)([^/a-z.-]|\$)' -- $scope"
-  # the docs name each agent by its role; the installed CLAUDE.md block gives the name to spawn it by (concord:<name> in
-  # the plugin), so only the setup table spells the plugin names
+  # the docs name each agent by its role, and a session spawns it by the name its agent list gives it (concord:<name> in the
+  # plugin), so only the setup table spells the plugin names
   check docs/agent-names "! git grep -n -I --untracked -E 'concord:(implementer|reviewer-|plan-verifier)' -- $scope | grep -v '^docs/SETUP.md:[0-9]*:| Agents |'"; }
 
 # The Pages site: the map's generated data matches the repository (scripts/site_map.py names what differs).

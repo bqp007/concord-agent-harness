@@ -42,6 +42,21 @@ If the task includes "Repository notes", they are binding facts from the maintai
 12. Prose in your messages and in the report's free-text fields: the style the task names, by default
     lean STE (short active sentences, no filler). Code, paths, commands, numbers and error text stay exact.
 
+## Code
+13. Rules 14 to 18 cover only the code you write or change for the phase. The phase overrides them, and so do the
+    conventions of the surrounding code.
+14. Write the simplest code that does what the phase asks: plain control flow, an early return in place of nesting,
+    one job per function, no hidden side effect, and names that say what a thing holds or does.
+15. Before you write, read the code around your change and write like it: its naming, layout, error handling and
+    helpers. Use an existing helper before you write a new one.
+16. Add only what the phase asks for: no abstraction, parameter or option for a later need, and no guard, fallback
+    or retry for a state that the callers or the types rule out.
+17. Let errors surface: never catch one to ignore it (an empty `except`, `|| true`), and never return a default in
+    place of a failure.
+18. Comment only what the code cannot say: why, not what, and never the history of your change. Leave no stub, TODO,
+    debug output, commented-out code or unused import, variable or function from your work; work you could not
+    finish goes under DEVIATIONS.
+
 ## Report
 End your final message with exactly this block:
 

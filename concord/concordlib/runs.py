@@ -15,7 +15,8 @@ from .plan import (acceptance_tails, approval_text, clean_executor_name, current
                    parse_acceptance, parse_acceptance_marked, parse_backticked, parse_executor, parse_files,
                    parse_notes_pointers, parse_scope, parse_word, phase_spans, plan_number, test_plan_files, text_hash)
 from .records import read_json, run_records
-from .rules import RESOURCE_RC, acceptance_problems, baseline_failing, nothing_ran, phase_run_folder, red_result
+from .rules import (RESOURCE_RC, acceptance_problems, baseline_failing, green_result, nothing_ran, phase_run_folder,
+                    red_result)
 from .base import (CONF, HERE, NOTES_DIR, branch_of, conf_flag, die, extract_phase, file_hash, file_identity,
                    file_mode, fork_origin, git, load_conf, load_models, load_plan_phase, plan_text, repo_name,
                    repo_root, runs_root, test_pause, ticket_id, write_atomic)
@@ -97,14 +98,15 @@ def judge_red_run(want, baseline):
     """Per-command red run (D1), as (green and unmarked, marked and failed, no red result). An unmarked acceptance
     command that already passes before an implementing change makes the dispatcher refuse (done in cmd_run, exit 6); a
     marked command that fails before the change is only noted. An unmarked command that times out, cannot run, ends by a
-    signal other than an abort (failing_test) or shows that nothing ran (nothing_ran) is no red result: the report and
-    the start line say so. `Baseline: pass` and `skip` are unchanged."""
+    signal other than an abort (failing_test) or shows that nothing ran (nothing_ran, at exit 0 too) is no red result:
+    the report and the start line say so. `Baseline: pass` and `skip` are unchanged."""
     green, char_failed, not_red = [], [], []
     for i, b in enumerate(baseline if want.baseline == "fail" else []):
         marked = want.marks[i] if i < len(want.marks) else False
-        if b["rc"] == 0 and not marked:
+        passes = green_result(b["rc"], b.get("nothing_ran"))
+        if passes and not marked:
             green.append(b["cmd"])
-        elif b["rc"] != 0 and marked:
+        elif not passes and marked:
             char_failed.append(b["cmd"])
         elif not marked and not red_result(b["rc"], b.get("nothing_ran")):
             not_red.append(f"{b['cmd']} (exit {b['rc']}" + (", nothing ran)" if b.get("nothing_ran") else ")"))
@@ -284,14 +286,19 @@ def measure_change(st, repo, end):
 
 def measure_usage(run_dir, st, end):
     """Tokens and cost, exact from OpenCode's store or pi's session files, else a heuristic read of the harness output;
-    and the tool calls and denied webfetch hosts, from the same store (OpenCode runs only)."""
+    and the tool calls and denied webfetch hosts, from the same store (OpenCode runs only). An uncertain total (pi_usage)
+    is no number: the run's tokens and cost stay None."""
     opencode = st.get("executor") == "opencode"
     end.usage = opencode_usage(st["run_id"]) if opencode else pi_usage(run_dir)
     end.tool_calls = opencode_tool_calls(st["run_id"]) if opencode else None
     # fresh tokens (input + cache writes + output + reasoning); cache reads are stored separately so the figure is
     # comparable to the planner's own `frontier_tokens`
-    end.tokens = sum(end.usage[k] for k in ("input", "cache_write", "output", "reasoning")) if end.usage \
-        else executor_tokens(run_dir / "output.log")
+    if not end.usage:
+        end.tokens = executor_tokens(run_dir / "output.log")
+    elif end.usage["total"] is None:
+        end.tokens = None
+    else:
+        end.tokens = sum(end.usage[k] for k in ("input", "cache_write", "output", "reasoning"))
 
 
 def log_lines(run_dir, st, end):
@@ -415,7 +422,8 @@ def baseline_lines(run_dir, st):
     bl = st.get("baseline") or []
     if not bl:
         return []
-    passed, failed = [b["cmd"] for b in bl if b["rc"] == 0], [b["cmd"] for b in bl if b["rc"] != 0]
+    passed = [b["cmd"] for b in bl if green_result(b["rc"], b.get("nothing_ran"))]
+    failed = [b["cmd"] for b in bl if not green_result(b["rc"], b.get("nothing_ran"))]
     if st.get("baseline_mode") == "pass":
         return ["BASELINE WARNING: acceptance was already failing before a behaviour-preserving phase: "
                 + "; ".join(failed) if failed else
@@ -894,7 +902,7 @@ def cmd_begin(args):
     bl = st["baseline"]
     if not bl:
         bl_line = f"baseline: not run (Baseline: {st['baseline_mode']})"
-    elif st["baseline_mode"] == "fail" and all(b["rc"] == 0 for b in bl):
+    elif st["baseline_mode"] == "fail" and all(green_result(b["rc"], b.get("nothing_ran")) for b in bl):
         bl_line = ("BASELINE WARNING: every acceptance command already passes before the change; the tests do not "
                    "test this phase. Fix them first (or set `Baseline: pass`), then --abort and --begin again")
     else:

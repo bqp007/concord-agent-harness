@@ -21,10 +21,14 @@
 # raised it before the current diff. (15) A PR packet names a read-only copy of the committed tree of the reviewed head
 # (no export attributes) as the repository to read, and a direct review runs inside that copy. (21) --pr-status records
 # each evaluation of a head in the PR's status log, and the view shows the newest, current until a newer head is reviewed.
+# (22) --report says about a PR what --pr-status says now, and lets only a current or a merged judgment stand for a run's
+# reviews; where neither judges, both show the saved judgment as historical, with its own time. (23) A PR settles a file of
+# a run only when it holds the exact change that the run's verdict judged, both ends with their file mode; the report
+# accounts for each file that the run's reviews left short, and a file the PR does not settle keeps its gap line.
 # No network: fake gh, fake qwen reviewer and executor, a local bare repository as the remote.
 # Run: bash ~/.claude/concord/tests/prgate_test.sh [SECTION...]   (exit 0 = every check passed; SECTION numbers run
 # those sections only, --sections prints them all; run_all.sh starts the suite in parts this way)
-. "$(dirname "$0")/lib.sh"; sections "1 2 3 4 5 7 8 9 11 12 13 14 15 16 17 18 19 20 21" "$@"; fixture govern.py
+. "$(dirname "$0")/lib.sh"; sections "1 2 3 4 5 7 8 9 11 12 13 14 15 16 17 18 19 20 21 22 23" "$@"; fixture govern.py
 ! sel 16 || sel 13 || { echo "section 16 needs section 13 (PR 113 and PLAN_R13)"; exit 2; }
 . "$SRC/tests/lib_pr.sh"; origin 'printf "readme\n" > README; printf "c = 1\n" > core.py; printf "o = 1\n" > old.py; printf "d = 1\n" > docs.txt; printf "x = 1\n" > m.py'
 NOTES="$T/concord/repo-notes/clone.md"
@@ -43,6 +47,19 @@ mfinding(){ answer "$4" "{\"severity\": \"$1\", \"path\": \"$2\", \"line\": 1, \
 resolves(){ printf 'REVIEW-JSON\n{"findings": [], "clauses": [], "tests": [], "verdict": "CLEAN", "resolutions": [{"finding": "%s", "fixed": "yes", "evidence": "%s"}]}\nEND-REVIEW-JSON\n' "$1" "$2" > "$3"; }
 # forkpr N SHA FILE TEXT: a new commit on top of SHA (a commit of the clone), pushed as PR N's head in place of the old head
 forkpr(){ git -C "$C" checkout -q --detach "$2"; push "$1" "fork $1" "$3" "$4"; }
+# ticket N FILES ACTIONS [MORE]: a ticket whose one phase (Risk: medium) the fake executor ran and passed on the branch tN off
+# main, and PR N of that branch into the new branch baseN; MORE, a shell command, changes the PR in a commit after the run's.
+# The checkout stays on tN, where --report finds the PR. RUNID is the run.
+ticket(){ local n=$1 files=$2 actions=$3 more=${4:-}
+  mkdir -p "$C/.claude"; printf '# Plan\nTier: S\n## Phase 1 - run %s\nExecutor: deepseek-flash\nRisk: medium\nPurpose: p\nFiles: %s\nAcceptance:\n- `true`\n' \
+    "$n" "$files" > "$C/.claude/PLAN_$n.md"
+  ( cd "$C" && git checkout -q main && git push -q origin "main:refs/heads/base$n" && git checkout -qb "t$n" ) || setup_failed "branch t$n"
+  approve ".claude/PLAN_$n.md" "$C"
+  FAKE_ACTIONS="$actions" $DP 1 --plan ".claude/PLAN_$n.md" --via qwen --model fake/m --no-baseline --repo "$C" > "$T/out.txt" 2>&1; RUNID=$(rid)
+  { [ -n "$RUNID" ] && $DP --verdict "$RUNID" PASS --repo "$C" > "$T/v.txt" 2>&1; } || setup_failed "the run of ticket $n" "$T/out.txt"
+  ( cd "$C" && git add -A && git commit -qm "run $n" && { [ -z "$more" ] || { sh -ec "$more" && git add -A && git commit -qm "after run $n"; }; } \
+    && git push -qf origin "HEAD:refs/pull/$n/head" ) || setup_failed "the commits of PR $n"
+  prjson "$n" "base$n"; }
 
 if sel 1; then
 echo "== 1 a provider refusal is no review"
@@ -735,6 +752,107 @@ printf '%s\n' "$V1" | grep -F "REVIEWED at medium for head ${H1:0:8}" | grep -q 
 pushpr 221 s.py 's = 2210'; opus 221 medium concord:reviewer-opus55 "$T/clean.txt"; V2=$(prview)
 printf '%s\n' "$V2" | grep -F "REVIEWED at medium for head ${H1:0:8}" | grep -q stale \
   && ok "21 after a review of a newer head, the view marks that evaluation stale" || bad "21 view after a newer head's review: '$V2'"
+fi
+
+if sel 22; then
+echo "== 22 the report says about a PR what --pr-status says now; where neither judges, both show the saved judgment as historical"
+ticket 222 f222.py "echo 'f = 222' > f222.py" "echo 'n = 222' > n222.txt"; GAP22="- phase 1 (run $RUNID) not reviewed"
+LOG22="$RUNS/ledger/pr222.status.jsonl"; AT22="no judgment yet"
+historical(){ grep -F "last judgment on record, historical: " | grep -F "REVIEWED at medium" | grep -cF -- "$AT22"; }
+# both EVENT HEADLINE "GAP SAVED SAVED": after EVENT the report, which judges by itself and saves no record, shows the headline
+# that --pr-status prints next (it holds HEADLINE), the run's gap line (gap or none), and the saved REVIEWED with its own time
+# (1 or 0, in the report and in the status)
+both(){ local rep head cov gap=none n0 got
+  n0=$(cat "$LOG22" 2> /dev/null | wc -l)
+  $DP --report --plan .claude/PLAN_222.md --repo "$C" > "$T/rep22.txt" 2>&1; rep=$(after report: "$T/rep22.txt"); [ -f "$rep" ] || rep=/dev/null
+  [ "$(cat "$LOG22" 2> /dev/null | wc -l)" = "$n0" ] || bad "22 $1: the report saved a status record"
+  cov=$(sed -n '/^## Review coverage/,/^## Test plan/p' "$rep"); ! grep -qF -- "$GAP22" "$rep" || gap=gap
+  st 222; head=$(grep -E '^(CURRENT )?HEAD ' "$T/out.txt"); [ -n "$head" ] || head=$2       # without gh the status ends before one
+  got="$(printf '%s\n' "$cov" | grep -cF -- "$head") $gap $(printf '%s\n' "$cov" | historical) $(historical < "$T/out.txt")"
+  case "$head" in *"$2"*) [ "$got" != "1 $3" ] || { ok "22 $1"; return; };; esac
+  bad "22 $1: status '$head'; its headline in the report, gap line, saved judgment in the report and in the status: '$got', want '1 $3'"; }
+opus 222 medium concord:reviewer-opus55 "$T/clean.txt"
+both "REVIEWED: the report shows the headline and drops the run's gap line" "REVIEWED at medium" "none 0 0"
+NG22=$(grep '^NOT GRADED: ' "$T/out.txt")
+[ -n "$NG22" ] && $DP --report --plan .claude/PLAN_222.md --repo "$C" > "$T/rep22.txt" 2>&1 \
+  && sed -n '/^## Review coverage/,/^## Test plan/p' "$(after report: "$T/rep22.txt")" | grep -F -- "$NG22" > /dev/null \
+  && ok "22 REVIEWED at a head that no run passed: the report shows the NOT GRADED line too, as the status prints it" || bad "22 NOT GRADED beside REVIEWED: status '$NG22'"
+git -C "$C" push -q origin "main:refs/heads/other222"; prjson 222 other222
+both "retargeted, the head and the merge base unchanged: UNREVIEWED, and the gap line is back" ": UNREVIEWED" "gap 0 0"
+git -C "$C" push -qf origin "t222^:refs/heads/base222"; prjson 222 base222
+both "the base branch took the PR's first commit (another merge base): UNREVIEWED, and the gap line stands" ": UNREVIEWED" "gap 0 0"
+git -C "$C" push -qf origin "main:refs/heads/base222"; st 222; has "REVIEWED at medium" || setup_failed "PR 222 is not REVIEWED again" "$T/out.txt"
+tail -1 "$LOG22" > "$T/j22.json"; AT22=$(mj "$T/j22.json" 'm["at"]')
+$DP --review-pr 222 --packet --tier medium --repo "$C" > "$T/out.txt" 2>&1; LATE22=$(pkt); [ -n "$LATE22" ] || setup_failed "a packet of the open PR 222" "$T/out.txt"
+prjson 222 base222 ', "state": "CLOSED"'
+both "CLOSED: an older REVIEWED is historical and covers nothing" "NOT OPEN (the PR is CLOSED" "gap 1 1"
+prjson 222 gone222
+both "a base branch that cannot be read: not judged, the saved judgment is historical and covers nothing" "the diff identity cannot be computed" "gap 1 1"
+mv "$T/pr222.json" "$T/pr222.away"
+both "gh unavailable: the report says HEAD UNVERIFIED and shows the saved judgment, which covers nothing" "HEAD UNVERIFIED" "gap 1 0"
+prjson 222 other222 ', "state": "MERGED"'
+both "MERGED into another base branch than the judged one: the saved judgment covers nothing" "NOT OPEN (the PR is MERGED" "gap 1 1"
+prjson 222 base222 ', "state": "MERGED"'
+both "MERGED at the judged head and base branch: the saved judgment stands for the run's reviews" "NOT OPEN (the PR is MERGED" "none 1 1"
+answer "$T/late22.txt" "$(finding BLOCKER f222.py)"; sign "$T/late22.txt" "$LATE22"
+$DP --review-record "$(basename "$(dirname "$LATE22")")" --reviewer concord:reviewer-opus55 --file "$T/late22.txt" --repo "$C" > "$T/out.txt" 2>&1 || setup_failed "the late BLOCKER" "$T/out.txt"
+both "a BLOCKER recorded for the merged head changes neither the saved judgment nor its time" "NOT OPEN (the PR is MERGED" "none 1 1"
+git -C "$C" checkout -q main
+fi
+
+if sel 23; then
+echo "== 23 a PR settles a file of a run only when it holds the exact change that the run's verdict judged"
+NR23="not reviewed (needs medium)"
+# onpr N CMD: what CMD makes of the checkout, committed on its HEAD as PR N's new head. alone N: HEAD is main again, and the
+# checkout keeps its files, so that the next onpr is the PR's only commit.
+onpr(){ ( cd "$C" && sh -ec "$2" && git add -A && git commit -qm "more of $1" && git push -qf origin "HEAD:refs/pull/$1/head" ) || setup_failed "PR $1: $2"
+  prjson "$1" "base$1"; }
+alone(){ git -C "$C" reset -q --soft main; }
+reviewed(){ opus "$1" medium concord:reviewer-opus55 "$T/clean.txt" "${@:2}"; st "$1"; [ "$RC" = 0 ] || setup_failed "PR $1 is not REVIEWED" "$T/out.txt"; }   # N [ARGS]
+# regrade N RUN CMD: the PASS of RUN judges what CMD makes of the checkout, on main as the run found it; HEAD is PR N's head again
+regrade(){ ( cd "$C" && git reset -q main && sh -ec "$3" && $DP --grade "$2" --repo "$C" && $DP --verdict "$2" PASS --repo "$C" && git reset -q "$(hd "$1")" ) \
+    > "$T/g.txt" 2>&1 || setup_failed "the second grade of $2" "$T/g.txt"; }
+# account N RUN GAP NAME WORDS...: in the report of ticket N, the line of RUN under Review coverage holds each of WORDS, and
+# the gap line of RUN under Overrides is GAP ("" for none)
+account(){ local n=$1 run=$2 gap=$3 name=$4 rep line got w miss=""; shift 4
+  $DP --report --plan ".claude/PLAN_$n.md" --repo "$C" > "$T/rep23.txt" 2>&1; rep=$(after report: "$T/rep23.txt")
+  [ -f "$rep" ] || setup_failed "the report of ticket $n" "$T/rep23.txt"
+  got=$(sed -n '/^## Overrides/,/^## Phases/p' "$rep" | sed -n "s/^- phase [0-9]* (run $run) //p")
+  line=$(sed -n '/^## Review coverage/,/^## Test plan/p' "$rep" | grep -F "(run $run): ")
+  for w in "$@"; do case "$line" in *"$w"*) ;; *) miss="$miss, $w";; esac; done
+  [ "$got" = "$gap" ] && [ -z "$miss" ] && ok "23 $name" || bad "23 $name: the gap line is '$got', want '$gap'; the account '$line' lacks '${miss#, }'"; }
+ticket 231 f231.py "echo 'f = 231' > f231.py"; R23=$RUNID; reviewed 231
+regrade 231 "$R23" "echo 'f = 2' > f231.py"
+account 231 "$R23" "$NR23" "the REVIEWED PR landed an earlier grade than the one the verdict judged: unresolved" \
+  "f231.py unresolved (PR 231 holds another version than the judged one)"
+regrade 231 "$R23" "echo 'f = 231' > f231.py"
+account 231 "$R23" "" "--grade and a PASS of the version that the PR holds tie the run to it: reviewed" "f231.py reviewed (PR 231"
+alone; onpr 231 "chmod +x f231.py"; reviewed 231
+account 231 "$R23" "$NR23" "the REVIEWED PR differs in the executable bit only: unresolved" "f231.py unresolved (PR 231 holds another version"
+alone; onpr 231 "chmod -x f231.py; echo 'f = 0' > f231.py"; git -C "$C" push -qf origin t231:refs/heads/base231; onpr 231 "echo 'f = 231' > f231.py"; reviewed 231
+account 231 "$R23" "$NR23" "the REVIEWED PR reaches the same bytes from another starting version: unresolved" \
+  "f231.py unresolved (the run started from another version than PR 231"
+
+ticket 232 m.py "echo 'm = 1' > m.py"; R23=$RUNID; PL23="$C/.claude/PLAN_232.md"
+sed -n '/^## Phase 1 /,$s/^## Phase 1 /## Phase 2 /; /^## Phase 2 /,$p' "$PL23" > "$T/phase2.txt"; cat "$T/phase2.txt" >> "$PL23"; approve .claude/PLAN_232.md "$C"
+FAKE_ACTIONS="echo 'm = 2' > m.py" $DP 2 --plan .claude/PLAN_232.md --via qwen --model fake/m --no-baseline --repo "$C" > "$T/out.txt" 2>&1; S23=$(rid)
+{ [ -n "$S23" ] && $DP --verdict "$S23" PASS --repo "$C" > "$T/v.txt" 2>&1; } || setup_failed "phase 2 of ticket 232" "$T/out.txt"
+alone; onpr 232 true; reviewed 232
+account 232 "$R23" "" "two phases on one file in one commit: the first is superseded by the second's run" "m.py superseded (run $S23 replaced it in PR 232)"
+account 232 "$S23" "" "two phases on one file in one commit: the second is reviewed" "m.py reviewed (PR 232"
+python3 -I -c 'import json,sys; rs=[json.loads(x) for x in open(sys.argv[1])]; [r.pop("file_runs", None) for r in rs]
+open(sys.argv[1], "w").write("".join(json.dumps(r) + "\n" for r in rs))' "$RUNS/ledger/pr232.status.jsonl"; prjson 232 base232 ', "state": "MERGED"'
+account 232 "$S23" "$NR23" "a merged PR whose saved judgment holds no file_runs: unresolved" "m.py unresolved (the saved judgment of PR 232 names no runs"
+onpr 232 "echo 'm = 3' > m.py"; reviewed 232
+account 232 "$S23" "" "a later commit of the PR changed the file again: superseded by that commit" "m.py superseded (commit $(hd 232 | cut -c1-8) replaced it in PR 232)"
+onpr 232 "git checkout main -- m.py"
+account 232 "$S23" "" "a later commit of the PR took the change back, and the diff is empty: dropped" "m.py dropped (the diff of PR 232 no longer holds it)"
+
+ticket 233 "a23.py, b23.py, c23.py" 'for f in a b c; do echo "$f = 1" > "${f}23.py"; done'
+alone; onpr 233 "rm c23.py"; reviewed 233 --exclude b23.py --user-approved "skip b23.py"
+account 233 "$RUNID" "$NR23: c23.py" "a PR with two of a run's three files, one of them waived by the owner, settles these two only" \
+  "a23.py reviewed (PR 233" "b23.py waived (PR 233" "c23.py unresolved (no judged pull request of the ticket holds it)"
+git -C "$C" checkout -q main
 fi
 
 [ $((pass + fail)) -gt 0 ] || { echo "no check ran (sections:$SEL)"; exit 1; }

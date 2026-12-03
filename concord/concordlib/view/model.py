@@ -97,7 +97,12 @@ def _usage_facts(add: Callable[..., None], f: RunAtCutoff, meta: dict) -> None:
             if key not in meta:
                 return "unknown: this closing record has no %s field (Concord 3.0.x)" % key
             number = num(meta.get(key))
-            return shown(number) if number is not None else "unknown: not recorded"
+            if number is not None:
+                return shown(number)
+            usage = meta.get("usage")
+            return ("unknown: a usage record is incomplete or missing"
+                    if isinstance(usage, dict) and (usage.get("incomplete") or usage.get("missing"))
+                    else "unknown: not recorded")
         if f.usage is None:
             return "unknown at the cutoff: the close is not placed before it"
         if f.meta_file is True:
@@ -112,7 +117,8 @@ def _usage_facts(add: Callable[..., None], f: RunAtCutoff, meta: dict) -> None:
     frontier = ("unknown at the cutoff: frontier tokens are written with a verdict not placed before it"
                 if f.frontier is None else "none recorded at the cutoff")
     if f.frontier is True:
-        frontier = str(int(num(meta.get("frontier_tokens"))))
+        frontier = str(int(num(meta.get("frontier_tokens")))) \
+            + (" (estimated)" if meta.get("frontier_tokens_mode") == "estimated" else "")
     add("frontier_tokens", "Frontier tokens", frontier, closing, "frontier_tokens")
 
 

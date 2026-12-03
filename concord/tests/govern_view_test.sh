@@ -101,7 +101,7 @@ for kind in ("dry", "lint", "review"):
     copy("A_" + kind, "A_ord", rid=re.sub(r"^(\d+-\d+)", r"\1-" + kind, run["A_ord"]))
 copy("C_oldnotrun", "C_notrun", drop="aborted")
 # A marker beside a PASS is a damaged record: --abort takes only an open run.
-shutil.copy(os.path.join(rec, run["A_abort"], "aborted"), copy("A_abortpass", "A_ord"))
+shutil.copy(os.path.join(rec, run["A_abort"], "aborted"), copy("A_abortpass", "A_ord", frontier_tokens_mode="estimated"))
 # A close cut between its two files, in the order of either version.
 copy("C_reportonly", "C_awaiting", drop="meta.json")
 copy("C_metaonly", "C_awaiting", drop="report.md")
@@ -109,6 +109,8 @@ copy("C_metaonly", "C_awaiting", drop="report.md")
 write('{\n "run_id": "%s",\n "repo": ' % run["C_awaiting"], copy("C_badmeta", "C_awaiting"), "meta.json")
 copy("C_mismatch", "C_awaiting", run_id=run["C_open"])
 copy("C_nan", "C_awaiting", executor_tokens=float("nan"), executor_cost=float("inf"))
+# A pi run one of whose usage records was incomplete: the fake model is not pi.
+copy("C_partial", "C_awaiting", executor_tokens=None, executor_cost=None, usage={"events": 1, "incomplete": 1, "missing": 0})
 # A watchdog stop: the watchdog reads a run's memory with `ps`, which a sandbox can refuse. A cost: the fake model reports none.
 write("working\n\nRESOURCE LIMIT: memory 9 GB above the 8 GB cap; the run was stopped (FAIL EXECUTOR)\n",
       copy("C_watchdog", "C_lowdisk", executor_cost=0.0123), "output.log")
@@ -485,7 +487,7 @@ if sel F; then echo "F: 3.0.x and 3.3.0 record shapes"
   t "F ... its run renders" eq "$(q runattr "$(sp "$O" "$TD")" "$D_p1" data-state)" closed-pass
   t "F ... a closing record with no executor cost field shows the cost as unknown" starts "$(q fact "$(sp "$O" "$TD")" "$D_p1" executor_cost)" unknown
   t "F ... a start state with no revision shows the plan revision as unknown" starts "$(q fact "$(sp "$O" "$TD")" "$D_p1" revision)" unknown
-  t "F a 3.3.0 closing record with a null executor cost shows unknown" starts "$(q fact "$(sp "$O" "$TC")" "$C_awaiting" executor_cost)" unknown
+  t "F a 3.3.0 closing record with a null executor cost and no usage record shows unknown: not recorded" eq "$(q fact "$(sp "$O" "$TC")" "$C_awaiting" executor_cost)" "unknown: not recorded"
   t "F a 3.3.0 closing record with a cost shows it" has "$(q fact "$(sp "$O" "$TC")" "$C_watchdog" executor_cost)" 0.0123
   t "F a 3.3.0 start state shows its plan revision" has "$(q fact "$(sp "$O" "$TA")" "$A_ord" revision)" "$REV_A"
   t "F a 3.0.x start state joins the ticket its checkout id and plan make" eq "$(q runattr "$(sp "$O" "$TC")" "$F_p1" data-state)" closed-pass
@@ -495,6 +497,8 @@ if sel F; then echo "F: 3.0.x and 3.3.0 record shapes"
   t "F ... in a snapshot too" grep -qF "$q30" "$SV/tasks/$(q taskattr "$SV/index.html" "$WC::PLAN_C.md" data-task)/index.html"
   t "F ... and a 3.0.x run that joined its ticket does not" eq "$(grep -cF "$q30" "$O/tasks/$TC/index.html")" 0
   t "F a closing record with NaN or Infinity usage (hand-edited) shows it as unknown" eq "$(q fact "$(sp "$O" "$TC")" "$C_nan" executor_tokens | cut -c1-7)/$(q fact "$(sp "$O" "$TC")" "$C_nan" executor_cost | cut -c1-7)" "unknown/unknown"
+  t "F a closing record whose usage records are incomplete says why its cost is unknown" eq "$(q fact "$(sp "$O" "$TC")" "$C_partial" executor_cost)" "unknown: a usage record is incomplete or missing"
+  t "F frontier tokens of another session's transcript are marked estimated" eq "$(q fact "$(sp "$O" "$TA")" "$A_abortpass" frontier_tokens)" "97531 (estimated)"
 fi
 
 if sel G; then echo "G: split evidence"

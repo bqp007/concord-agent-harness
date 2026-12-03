@@ -1,0 +1,1 @@
+cell,task,arm,model_group,model,wall,tier,start_tree,candidate,ended,attempts,tests_pass,paths_in_scope,blind_review,accepted,pr_coverage,head_graded,engineer_minutes,minutes_to_acceptance,minutes_source,planner_usd,planner_source,executor_usd,executor_source,reviewer_usd,reviewer_source,diagnostics,fail_verdicts,findings,defects_30d,notes

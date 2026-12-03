@@ -124,25 +124,25 @@ def pr_range_states(repo, mb, head):
     """(written, deleted, moves). written: {path: {SHA-256 of a version that a commit of the PR (merge base to head; a
     merge commit adds none) wrote to the path: the set of Git modes it was written with}}; a deletion adds "missing" with
     no mode. A symlink's version is its target text, the hash file_identity takes of a link. deleted: {path: {SHA-256 of
-    each blob a commit of the PR deleted}}. moves: {path: {(state before, state after)}}, the transition each such commit
-    made, a state being (SHA-256, Git mode), ("missing", None) where the path is absent and ("other", mode) for an entry
-    that is no file or link (pr_blob_state's states)."""
-    res = run_git(["log", "--raw", "--no-renames", "--no-abbrev", "-z", "--format=", f"{mb}..{head}"], repo,
+    each blob a commit of the PR deleted}}. moves: {path: {(state before, state after): the commit that made this
+    transition}}, a state being (SHA-256, Git mode), ("missing", None) where the path is absent and ("other", mode) for an
+    entry that is no file or link (pr_blob_state's states)."""
+    res = run_git(["log", "--raw", "--no-renames", "--no-abbrev", "-z", "--format=%H", f"{mb}..{head}"], repo,
                   timeout=PR_TIMEOUT, text=False)
     if res.returncode != 0:
         die(f"git log {mb[:8]}..{head[:8]} failed: {res.stderr.decode('utf-8', 'replace').strip()}", code=3)
     file_modes = ("100644", "100755", "120000")
-    recs, tokens, i = [], res.stdout.split(b"\0"), 0
-    while i + 1 < len(tokens):                 # ":<mode> <mode> <sha> <sha> <status>", then the path
+    recs, tokens, i, commit = [], res.stdout.split(b"\0"), 0, ""
+    while i + 1 < len(tokens):                 # a commit, or ":<mode> <mode> <sha> <sha> <status>" and its path
         rec = tokens[i].lstrip(b"\n")
         if not rec.startswith(b":"):
-            i += 1
+            commit, i = rec.decode(), i + 1
             continue
         old_mode, mode, old_sha, sha, status = rec[1:].decode().split()
-        recs.append((tokens[i + 1].decode("utf-8", "surrogateescape"), old_mode, old_sha, mode, sha, status))
+        recs.append((tokens[i + 1].decode("utf-8", "surrogateescape"), old_mode, old_sha, mode, sha, status, commit))
         i += 2
     states, deleted, moves = {}, {}, {}
-    shas = list(dict.fromkeys(x for _p, om, osha, m, sha, _s in recs for x, xm in ((osha, om), (sha, m)) if xm in file_modes))
+    shas = list(dict.fromkeys(x for _p, om, osha, m, sha, _s, _c in recs for x, xm in ((osha, om), (sha, m)) if xm in file_modes))
     try:
         digest = {sha: hashlib.sha256(data).hexdigest() for sha, data in read_blobs(repo, shas, PR_TIMEOUT).items()}
     except TreeError as exc:
@@ -152,7 +152,7 @@ def pr_range_states(repo, mb, head):
         if mode == "000000":
             return ("missing", None)
         return (digest[sha], mode) if mode in file_modes else ("other", mode)
-    for path, old_mode, old_sha, mode, sha, status in recs:
+    for path, old_mode, old_sha, mode, sha, status, commit in recs:
         if status == "D":
             states.setdefault(path, {})
             states[path]["missing"] = set()
@@ -160,7 +160,7 @@ def pr_range_states(repo, mb, head):
                 deleted.setdefault(path, set()).add(digest[old_sha])
         elif mode in file_modes:
             states.setdefault(path, {}).setdefault(digest[sha], set()).add(mode)
-        moves.setdefault(path, set()).add((state(old_mode, old_sha), state(mode, sha)))
+        moves.setdefault(path, {})[state(old_mode, old_sha), state(mode, sha)] = commit
     return states, deleted, moves
 
 
@@ -181,7 +181,7 @@ def pr_attributable_runs(repo, root, mb, head):
     made exactly by a counting run whose unforced PASS judged that candidate; otherwise it is medium (a low run cannot
     lower the tier of work done before it, after it, or beside it, nor can a run that failed or whose PASS was forced).
     Returns ({path: highest Risk rank
-    of a run counting for it}, [meta of each run counting for a file])."""
+    of a run counting for it}, [meta of each run counting for a file], {path: ids of the runs counting for it})."""
     metas, owner = [], []                      # one entry per state a run left its files in; owner: the run's meta
     for _run, m in run_records(root):
         if m.get("kind") != "pr-review" and m.get("plan") is not None:
@@ -225,7 +225,7 @@ def pr_attributable_runs(repo, root, mb, head):
         if rank < TIER_RANK["medium"] and not pr_runs_cover(repo, mb, head, f, [metas[i] for i in counts[f]
                                                                                 if metas[i].get("_passed")], moves):
             ranks[f] = TIER_RANK["medium"]
-    return ranks, runs
+    return ranks, runs, {f: sorted({str(owner[i].get("run_id")) for i in idx}) for f, idx in counts.items()}
 
 
 def run_versions(m):
@@ -278,6 +278,17 @@ def pr_blob_state(repo, rev, f):
     return hashlib.sha256(blob.stdout).hexdigest(), mode
 
 
+def reached(links, start):
+    """The states that `links` ({state: the states right after it}) lead to from `start`, itself included."""
+    seen, todo = {start}, [start]
+    while todo:
+        for end in links.get(todo.pop(), ()):
+            if end not in seen:
+                seen.add(end)
+                todo.append(end)
+    return seen
+
+
 def pr_runs_cover(repo, mb, head, f, metas, moves):
     """True when the runs that count for file f account for its whole change from the merge base to the head through the
     PR's own history: a chain of transitions that commits of the PR made (`moves`, pr_range_states) leads from the
@@ -288,11 +299,11 @@ def pr_runs_cover(repo, mb, head, f, metas, moves):
     or "missing" for a file it created; a run recorded without that kind and bit has no usable start (it never lets a
     file drop below medium), and a start copy that follows a symlink never matches a link. A run's end state is its end
     hash with the mode of its end kind and executable bit. A change that a merge commit alone made is no transition, so
-    it keeps the file at medium. Each state is visited once."""
+    it keeps the file at medium."""
     def mode_of(kind, exe):
         return "120000" if kind == "link" else ("100755" if exe else "100644") if kind == "file" and exe is not None else None
     base, goal = pr_blob_state(repo, mb, f), pr_blob_state(repo, head, f)
-    made, edges = moves.get(f, set()), {}
+    made, edges = moves.get(f, {}), {}
     for m in metas:
         start = (m.get("backup_hashes") or {}).get(f)
         if start is not None:
@@ -309,15 +320,7 @@ def pr_runs_cover(repo, mb, head, f, metas, moves):
             end = (end, None if end == "missing" else mode_of((m.get("end_kinds") or {}).get(f), (m.get("end_exec") or {}).get(f)))
             if (start, end) in made:            # a run's transition counts only where a commit of the PR made it
                 edges.setdefault(start, set()).add(end)
-    seen, todo = {base}, [base]
-    while todo:
-        for end in edges.get(todo.pop(), ()):
-            if end == goal:
-                return True
-            if end not in seen:
-                seen.add(end)
-                todo.append(end)
-    return False
+    return goal in reached(edges, base)
 
 
 def pr_needed_tiers(repo, files, ranks):
@@ -612,12 +615,16 @@ def graded_line(repo, root, head):
             f"(phase {newest.get('phase')}), in {differ}")
 
 
-def pr_evaluation(n, slug, head, base, mb, tier, code, word, line, files=None, open_findings=(), waived=(), runs=()):
+def pr_evaluation(n, slug, head, base, mb, tier, code, word, line, files=None, open_findings=(), waived=(), runs=(),
+                  graded="", file_runs=None):
     """One record of an evaluation that judged a PR head: its diff identity, the tier, the exit code and word, the
-    headline as printed, each file's printed coverage, the open finding ids and the ids of the runs that produced it."""
+    headline as printed, each file's printed coverage, the open finding ids, the ids of the runs that produced it, the
+    ids of those that count for each file (`file_runs`, pr_attributable_runs) and the GRADED line as printed (`graded`),
+    so a saved judgment says by itself what it judged."""
     return {"v": 1, "at": datetime.now(timezone.utc).isoformat(timespec="microseconds"), "pr": n, "slug": slug or "",
             "head": head, "base": base, "merge_base": mb, "tier": tier, "exit": code, "word": word, "line": line,
-            "files": dict(files or {}), "open_findings": list(open_findings), "waived": list(waived), "runs": list(runs)}
+            "files": dict(files or {}), "open_findings": list(open_findings), "waived": list(waived), "runs": list(runs),
+            "graded": graded, "file_runs": dict(file_runs or {})}
 
 
 def save_pr_evaluation(root, n, slug, evaluation):
@@ -628,10 +635,17 @@ def save_pr_evaluation(root, n, slug, evaluation):
         append_record(Path(root) / "ledger" / f"{key}.status.jsonl", evaluation)
 
 
-def print_pr_state(repo, root, n, slug, head, base, mb, files, need, entries, runs):
-    """The gate text: one headline (REVIEWED at T, UNREVIEWED, FINDINGS OPEN), the open findings, one line per file of
-    the diff saying which review covers it or that the owner waived it. Returns (the exit code, the evaluation record):
-    the exit code is 0 only for REVIEWED."""
+def judge_head(repo, root, n, slug, head, base, mb, entries):
+    """The gate's judgment of the PR's diff from the merge base `mb` to `head`, as (the evaluation record, the gate text's
+    lines): one headline (REVIEWED at T, UNREVIEWED, FINDINGS OPEN, or NO CHANGES for an empty diff), the open findings,
+    one line per file of the diff saying which review covers it or that the owner waived it, and the GRADED line. The
+    record's exit code is 0 only for REVIEWED. Nothing is printed or saved."""
+    files = pr_files_at(repo, mb, head)
+    if not files:
+        line = f"NO CHANGES (no file differs from the merge base {mb[:8]}: nothing to review)"
+        return (pr_evaluation(n, slug, head, base, mb, "", 1, "NO CHANGES", line), [f"CURRENT HEAD {head[:8]}: {line}"])
+    ranks, runs, file_runs = pr_attributable_runs(repo, root, mb, head)
+    need = pr_needed_tiers(repo, files, ranks)
     valid = pr_valid_entries(repo, entries, base, mb, head)
     credits = phase_review_credits(repo, root, runs)
     cover = pr_coverage(repo, entries, base, mb, head, credits)
@@ -664,16 +678,16 @@ def print_pr_state(repo, root, n, slug, head, base, mb, files, need, entries, ru
     else:
         head_line = f"REVIEWED at {tier}" + (f" WITH OWNER WAIVER: {', '.join(waived)} excluded" if waived else "")
         word = "REVIEWED"
-    print(f"CURRENT HEAD {head[:8]}: {head_line}")
+    lines = [f"CURRENT HEAD {head[:8]}: {head_line}"]
     if stale and not valid:
-        print(f"  {stale} earlier review(s) are at another base branch, merge base or head and are not credited (base "
-              f"{base}, merge base {mb[:8]})")
+        lines.append(f"  {stale} earlier review(s) are at another base branch, merge base or head and are not credited "
+                     f"(base {base}, merge base {mb[:8]})")
     for f in open_:
         where = "" if f.get("severity") == "CLAUSE" else f" {f.get('path')}:L{f.get('line')}:"
         carried = (f"; carried: its head is not in this history (merge base {str(f.get('merge_base'))[:8]})"
                    if not is_ancestor(repo, f.get("head"), head) else "")
-        print(f"  {f['id']} [{f.get('severity')}]{where} {_trim(f.get('problem'))} (found at {str(f.get('head'))[:8]} by "
-              f"{f.get('reviewer')}{carried})")
+        lines.append(f"  {f['id']} [{f.get('severity')}]{where} {_trim(f.get('problem'))} (found at "
+                     f"{str(f.get('head'))[:8]} by {f.get('reviewer')}{carried})")
     file_lines = {}
     for f in files:
         if f in waived:
@@ -685,13 +699,12 @@ def print_pr_state(repo, root, n, slug, head, base, mb, files, need, entries, ru
                 f" and {other[f][1]}" if need[f] == high else "")
         else:
             file_lines[f] = f"needs {wants(f)}"
-        print(f"  {f}: {file_lines[f]}")
-    print(graded_line(repo, root, head))
-    code = 0 if not open_ and not uncovered else 1
-    evaluation = pr_evaluation(n, slug, head, base, mb, tier, code, word, head_line,
-                               files=file_lines, open_findings=[f["id"] for f in open_], waived=waived,
-                               runs=[m.get("run_id") for m in runs])
-    return code, evaluation
+        lines.append(f"  {f}: {file_lines[f]}")
+    graded = graded_line(repo, root, head)
+    return (pr_evaluation(n, slug, head, base, mb, tier, 0 if word == "REVIEWED" else 1, word, head_line,
+                          files=file_lines, open_findings=[f["id"] for f in open_], waived=waived,
+                          runs=[m.get("run_id") for m in runs], graded=graded, file_runs=file_runs),
+            [*lines, graded])
 
 
 def pr_waiver_metas(root, n, slug, base, mb, head):

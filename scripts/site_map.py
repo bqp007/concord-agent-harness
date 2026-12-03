@@ -76,7 +76,7 @@ NODES = [
          never="No owner words stand in for the verifier's APPROVE: --user-approved lifts a drift block or the "
                "review-round cap, never exit 11."),
     dict(id="commit", kind="you", title="You commit", sub="decision 2 of 2",
-         source=f"{ADAPTER}/CLAUDE.md",
+         source=f"{ADAPTER}/commands/run.md",
          detail="The session never commits: you read the test report and the diff, then commit and merge. For a "
                 "pull request, concord.py --pr-status exits 0 only when the PR's current diff is REVIEWED. Between "
                 "your two decisions a run still comes back to you when a phase changes, a drift limit is reached, "
@@ -95,7 +95,7 @@ NODES = [
     # --- commands and skills (front matter adds name, description and argument hint) ---------------------------
     dict(id="run", kind="command", title="run", sub="Plans, or splits a ticket",
          file=f"{ADAPTER}/commands/run.md",
-         reads="PLAN_<ticket>.md when it continues one, the Concord rules in CLAUDE.md, and the state the "
+         reads="PLAN_<ticket>.md when it continues one, your OWNER.md when there is one, and the state the "
                "dispatcher recorded for the plan (concord.py --phases).",
          writes="The plan: the grill's answers under ## Settled and ## Defaults taken, the lanes under ## Passes "
                 "and, when the context runs large, ## Handoff. After the report, the repo-notes lines the ticket "
@@ -112,7 +112,7 @@ NODES = [
          writes="Nothing of its own: /concord:run does the work."),
     dict(id="rules-review", kind="command", title="rules-review", sub="Weekly, 10 minutes",
          file=f"{ADAPTER}/commands/rules-review.md",
-         reads="Your CLAUDE.md, the run workflow, REVIEW.md, the Concord skills, project memory, runs.jsonl, each "
+         reads="The run workflow, REVIEW.md, the Concord skills, project memory, runs.jsonl, each "
                "repository's findings ledgers and test reports, and the rule candidates in NOTES.md.",
          writes="A table (keep, merge, move or retire, with the reason) and one diff, which you approve before "
                 "anything changes.",
@@ -178,7 +178,7 @@ NODES = [
          writes="One REVIEW-JSON block that resolves each finding and explains each hunk.",
          never="Edits anything, or guesses: a finding stays open unless it answers yes."),
     dict(id="planning-session", kind="planner", title="planning session", sub="The strongest model",
-         source=f"{ADAPTER}/CLAUDE.md",
+         source=f"{ADAPTER}/commands/run.md",
          detail="The Claude Code session you typed /concord:run in, on the strongest model available at high "
                 "effort. It plans, asks the grill, has the failing tests written first, writes what costs less "
                 "to write than to specify (every phase in execute mode), reads each run's change, records the "
@@ -201,7 +201,7 @@ NODES = [
          never="Raises a file above its rank: a flash review counts at the low tier at most."),
     dict(id="review-agent", kind="judge", title="read-only agent", sub="Lists rules to retire",
          source=f"{ADAPTER}/commands/rules-review.md",
-         detail="One fresh read-only agent on the Claude subscription reads CLAUDE.md, the run workflow, "
+         detail="One fresh read-only agent on the Claude subscription reads the run workflow, "
                 "REVIEW.md, the Concord skills and the feedback memory, and lists duplicates, contradictions, "
                 "superseded rules, rules a hook or concord.py already enforces, and rules for one repository "
                 "only."),
@@ -321,8 +321,8 @@ NODES = [
          source=f"{ADAPTER}/skills/review-change/gate.md", flags=["--review", "--packet"],
          detail="reviewer-opus55 and, started at the same time, a flash review from another model family, whose "
                 "findings join the same list. The report lists under Overrides each file of the change that "
-                "no review at the tier read, or that no review from another model family read, until a pull request "
-                "with the run's work is REVIEWED at its current head."),
+                "no review at the tier read, or that no review from another model family read, unless a REVIEWED pull "
+                "request holds the exact change that the run's verdict judged."),
     dict(id="delta", kind="step", title="delta review", sub="Reads only the fix",
          source=f"{ADAPTER}/skills/review-change/gate.md", flags=["--delta"],
          detail="After a fix, a delta review answers for each open finding (yes with the lines as evidence, else "
@@ -374,11 +374,11 @@ NODES = [
          detail="Binding facts for executors, keyed by the main checkout's folder name: prepended to every "
                 "executor task and added to every review prompt, cut at 4000 characters. A Risk floor "
                 "<tier>: <globs> line raises the review tier of matching files."),
-    dict(id="claude-md", kind="file", title="CLAUDE.md rules", sub="The Concord block",
-         source=f"{ADAPTER}/CLAUDE.md",
-         detail="The block the installer merges into ~/.claude/CLAUDE.md: four outcomes that hold firm "
-                "(governance, testing, code quality, truthful outcomes), when to plan and when to edit directly, "
-                "the agent names, the planner model, and that the session never commits."),
+    dict(id="owner-md", kind="file", title="OWNER.md", sub="Your own rules",
+         source=f"{ADAPTER}/commands/run.md",
+         detail="~/.claude/concord/OWNER.md, when you keep one: your own rules for Concord, such as the order of "
+                "executors. /concord:run reads it first, and it wins over Concord's text. The installer never "
+                "writes it."),
     dict(id="review-md", kind="file", title="REVIEW.md", sub="Three closed questions",
          source="concord/REVIEW.md",
          detail="The review prompt: does the change meet each clause of its spec, does a concrete input break a "
@@ -498,7 +498,7 @@ FILES = dict(
 # ----------------------------------------------------------------------------------------------------------------
 AUTO_VIEWS = {
     "run": dict(
-        left=[("It reads", [("plan-file", "reads"), ("claude-md", "reads")]),
+        left=[("It reads", [("plan-file", "reads"), ("owner-md", "reads")]),
               ("It loads", [("plan", "loads"), ("design-review", "loads"), ("verify-plan", "loads"),
                             ("lean-testing", "loads"), ("review-change", "loads")])],
         right=[("It runs, in order", [("wt", "runs"), ("estimate", "runs"), ("begin-end", "runs"),
@@ -515,7 +515,7 @@ AUTO_VIEWS = {
         left=[("You give it a task", [("ticket", "by")])],
         right=[("It runs, in delegate mode", [("run", "runs")])]),
     "rules-review": dict(
-        left=[("It reads", [("claude-md", "reads"), ("review-md", "reads"), ("runs-jsonl", "reads"),
+        left=[("It reads", [("review-md", "reads"), ("runs-jsonl", "reads"),
                             ("ledger", "reads"), ("report-file", "reads")])],
         right=[("It names", [("review-agent", "names")]), ("It writes", [("rules-diff", "writes")])],
         far=("Then", [("rules-diff", "you-rules", "runs")])),
