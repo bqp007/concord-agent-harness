@@ -105,16 +105,6 @@ from concordlib.verdicts import CAUSES, cmd_fork_graded, cmd_grade, cmd_verdict
 from concordlib.report import cmd_estimate, cmd_phases, cmd_report
 
 
-def __getattr__(name):
-    """A name of one of the package's modules, for a suite that loads this file as a module (the dispatcher's module
-    first: it loads after the layer it wraps)."""
-    from concordlib import mutation, restore                    # the two modules a command loads on demand
-    for key, module in reversed(list(sys.modules.items())):
-        if key.startswith("concordlib.") and name in vars(module):
-            return vars(module)[name]
-    raise AttributeError(name)
-
-
 def cmd_resolve(text):
     entries, _ = load_models()
     res = resolve_target(text, entries)

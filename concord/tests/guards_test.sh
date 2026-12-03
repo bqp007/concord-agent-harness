@@ -45,19 +45,6 @@ mkv(){ V="$T/$1"; [ ! -e "$V" ] || setup_failed "$1 exists"
   [ -d "$T/vtpl" ] || { mkdir -p "$T/vtpl" && ( cd "$T/vtpl" && git init -q
     printf 'x = 1\n' > a.py; printf 'y = 1\n' > b.py; git add -A && git commit -qm init ); } || setup_failed "template repository"
   cp -R "$T/vtpl" "$V" && vtext "$V/PLAN_V.md" "${2:-}" || setup_failed "$1"; }
-# edhash FILE OLD NEW [FILE OLD NEW]...: per FILE, "changes" or "keeps": whether replacing OLD by NEW changes the
-# plan-verifier hash of its text (verified_hash, as lib.sh's vhash computes it; one Python start for every FILE);
-# "missing" when OLD is not in the file exactly once
-edhash(){ pkg "$@" <<'PY'
-import sys
-from concordlib.plan import verified_hash
-rows = sys.argv[1:]
-for path, old, new in zip(rows[0::3], rows[1::3], rows[2::3]):
-    text = open(path, errors="replace").read()
-    print("missing" if text.count(old) != 1 else
-          "changes" if verified_hash(text) != verified_hash(text.replace(old, new)) else "keeps")
-PY
-}
 P2='\n### Phase 2 - second\nExecutor: deepseek-flash\nFiles: b.py\nAcceptance:\n- `grep -q 2 b.py`\n'
 vrun(){ FAKE_ACTIONS=true $DP "${1:-1}" --plan PLAN_V.md --via qwen --model fake/m --no-baseline --repo "$V" > "$T/out.txt" 2>&1; }
 vbegin(){ local ph=$1; shift; $DP --begin "$ph" --label implementer --plan PLAN_V.md "$@" --repo "$V" > "$T/out.txt" 2>&1; }
@@ -96,41 +83,6 @@ perl -pi -e 's/grep -q 2 b.py/grep -q 7 b.py/' "$V/PLAN_V.md"; vbegin 2; RC2=$?;
 [ $RC -eq 0 ] && [ $RC2 -eq 11 ] && ok "a ### phase under ## Handoff is part of the approved text (edited: --begin exits 11)" || bad "phase under Handoff: rc=$RC then $RC2"
 vrun 2; RC3=$?
 [ $RC -eq 0 ] && [ $RC3 -eq 11 ] && ok "editing a phase's acceptance after the APPROVE is refused for an executor run too (exit 11)" || bad "acceptance edit after APPROVE, executor run: rc=$RC then $RC3"
-# The other boundaries of the approved text, each read through the plan-verifier hash of its own PLAN_V.md: an APPROVE
-# binds that hash and the gate compares it with the plan's, so an edit that changes it makes --begin and a run exit 11
-# (v5 above) and one that keeps it leaves the gate open (R: edits outside the approval still open --begin).
-# vshape NAME TEXT OLD NEW changes|keeps MESSAGE: the plan that mkv writes for TEXT, the edit OLD -> NEW after the
-# APPROVE, and whether that edit must change the hash
-SHAPES=(); WANT=(); MSGS=(); mkdir -p "$T/shapes"
-vshape(){ vtext "$T/shapes/$1.md" "$2"; SHAPES+=("$T/shapes/$1.md" "$3" "$4"); WANT+=("$5"); MSGS+=("$6"); }
-HC="the plan-verifier hash an APPROVE binds changes"
-vshape v6 "$P2" 'grep -q 2 b.py' 'grep -q 7 b.py' changes "a ### phase inside ## Open questions is part of the approved text (edited: $HC)"
-# S41: only the exact headings Open questions, Handoff and Passes are skipped; a longer heading is approved text
-vshape v10 "\n## Handoff contract\nthe executor returns exit code 2 on refusal\n" 'exit code 2' 'exit code 3' changes \
-  "a line under ## Handoff contract is approved text (edited after the APPROVE: $HC)"
-vshape v11 "\n## Handoff\nnotes for the executor: marker\n" marker 'other words' keeps \
-  "the prose under ## Handoff can still be edited after the APPROVE (the plan-verifier hash it binds stays)"
-# a skipped section ends at the next ATX heading of level 1 or 2 (up to three leading spaces), not only at a line that starts with `## `
-vshape v13 "\n## Handoff\nnotes for the executor\n# Interfaces\nthe executor returns exit code 2 on refusal\n" 'exit code 2' 'exit code 3' changes \
-  "a line under a heading that follows ## Handoff (v13: # Interfaces) is approved text (edited after the APPROVE: $HC)"
-vshape v14 "\n## Handoff\nnotes for the executor\n   ## Interfaces\nthe executor returns exit code 2 on refusal\n" 'exit code 2' 'exit code 3' changes \
-  "a line under a heading that follows ## Handoff (v14:    ## Interfaces) is approved text (edited after the APPROVE: $HC)"
-# a code fence never hides a heading from the approval (a fence opened under ## Handoff and closed by a later block's
-# closing line still lets ## Design end the skip), and a heading inside a closed fence never starts a skipped section
-vshape v15 '\n## Handoff\n```\nnotes\n## Design\nthe executor returns exit code 2 on refusal\n```text\ndiagram\n```\n' 'exit code 2' 'exit code 3' changes \
-  "a fence opened under ## Handoff hides no later heading (an edit under ## Design: $HC)"
-vshape v16 '\n### Phase 2 - second\nExecutor: deepseek-flash\nSteps:\n```md\n## Handoff\n```\nFiles: b.py\nAcceptance:\n- `grep -q 2 b.py`\n' 'grep -q 2 b.py' 'grep -q 3 b.py' changes \
-  "a fenced ## Handoff line inside a phase hides none of the phase (an edited acceptance command: $HC)"
-# once a phase starts, a skip heading inside it hides nothing: the phase's lines, as the dispatcher cuts the phase, stay
-# approved text (v17: ## Handoff inside a level-1 phase; v18: an indented ## Handoff, which does not end a ### phase)
-vshape v17 '\n# Phase 2 - second\nExecutor: deepseek-flash\nFiles: b.py\n## Handoff\nnotes for the executor\nAcceptance:\n- `grep -q 2 b.py`\n' 'grep -q 2 b.py' 'grep -q 3 b.py' changes \
-  "a ## Handoff inside a phase hides none of the phase (v17: an edited acceptance command below it: $HC)"
-vshape v18 '\n### Phase 2 - second\nExecutor: deepseek-flash\nFiles: b.py\n   ## Handoff\nnotes for the executor\nAcceptance:\n- `grep -q 2 b.py`\n' 'grep -q 2 b.py' 'grep -q 3 b.py' changes \
-  "a ## Handoff inside a phase hides none of the phase (v18: an edited acceptance command below it: $HC)"
-GOT=($(edhash "${SHAPES[@]}"))
-for i in "${!WANT[@]}"; do
-  [ "${GOT[$i]:-none}" = "${WANT[$i]}" ] && ok "${MSGS[$i]}" || bad "${MSGS[$i]}: no, the edit ${GOT[$i]:-(no answer)} the hash (expected: ${WANT[$i]})"
-done
 mkv v7; { printf '# Plan\nSize: ~4 lines\n\n'; phase 1 '' 'grep -q 2 a.py'; } > "$V/PLAN_V.md"
 vbegin 1; RC=$?; [ $RC -eq 0 ] && vabort
 approve PLAN_V.md "$V"; vbegin 1 --no-baseline; RC2=$?; [ $RC2 -eq 0 ] && vabort

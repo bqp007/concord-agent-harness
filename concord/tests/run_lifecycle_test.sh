@@ -63,23 +63,6 @@ begin 1; A2=$(bid); $DP --end "$A2" --repo "$R" > /dev/null 2>&1; verdict "$A2" 
 fi
 
 if sel B; then echo "== B. a timeout, a command that cannot run, a signal other than an abort or a check where nothing ran is no red result"
-newrepo b1 "$(phase 1 'Acceptance:\n- `kill -TERM $$` (fails until phase 2)')"
-run 1 --no-baseline; B1=$(rid); verdict "$B1" PASS --note "kill fails until phase 2"; RC=$?
-[ "$(meta "$B1" acceptance_after_rc)" = "[-15]" ] && [ $RC -eq 7 ] && [ "$(meta "$B1" verdict)" = "None" ] && has "not red as expected" \
-  && ok "B an expected-red command ended by a signal: PASS refused (exit 7), nothing recorded" \
-  || { bad "B signal accepted as red: rc=$RC after=$(meta "$B1" acceptance_after_rc)"; cat "$T/out.txt"; }
-newrepo b3 "$(phase 1 'Acceptance:\n- `exit 134` (fails until phase 2)')"
-run 1 --no-baseline; B3=$(rid); verdict "$B3" PASS --note "the assertion fails until phase 2"; RC=$?
-[ "$(meta "$B3" acceptance_after_rc)" = "[134]" ] && [ $RC -eq 0 ] && [ "$(meta "$B3" verdict)" = "PASS" ] \
-  && ok "B an expected-red command ended by an abort (134, a failed C or C++ assertion) is a failing test: PASS recorded" \
-  || { bad "B abort not red: rc=$RC after=$(meta "$B3" acceptance_after_rc)"; cat "$T/out.txt"; }
-newrepo b2 "$(phase 1 'Acceptance:\n- `no-such-command-zq7`')"
-begin 1; RC=$?; B2=$(bid); cp "$T/out.txt" "$T/b2.txt"; $DP --end "$B2" --repo "$R" > "$T/out.txt" 2>&1
-[ $RC -eq 0 ] && grep -qF "baseline: 0/1 acceptance commands fail before the change" "$T/b2.txt" \
-  && grep -qF "BASELINE WARNING: no failing test before the change" "$T/b2.txt" && has "BASELINE WARNING: no failing test before the change" \
-  && has "no-such-command-zq7 (exit 127)" && ! has "all acceptance commands failed before the change, as expected" \
-  && ok "B a red run whose command cannot run (exit 127) counts no failing test: --begin and the report warn" \
-  || { bad "B exit 127 counted as red: rc=$RC"; cat "$T/b2.txt"; grep -i baseline "$T/out.txt"; }
 # a stand-in pytest: "collect-none" collects no test and prints nothing (exit 5: only the exit code tells); "collect-error"
 # cannot import its test module (exit 2 after "collected 0 items / 1 error": the usual red of a test written first)
 cat > "$T/bin/pytest" <<'P'

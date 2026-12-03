@@ -54,26 +54,6 @@ $DP --begin 1 --label planner --plan PLAN_T.md --repo "$R" > "$T/out.txt" 2>&1; 
 [ $RC -eq 0 ] && ! has "NOT RUN" && has "baseline:" && ok "--begin (session run) with a green command: warning only, not refused" || { bad "begin rc=$RC"; tail -3 "$T/out.txt"; }
 BID=$(bid); echo y >> "$R/a.py"; $DP --end "$BID" --repo "$R" > /dev/null 2>&1
 
-echo "== the (characterization) marker"
-unit "parse_acceptance_marked reads the (characterization) marker inline and in the body; a later field ends Acceptance" <<'EOF'
-import sys
-from concordlib.plan import parse_acceptance, parse_acceptance_marked
-p = []
-text = "## Phase 1 - x\nFiles: a.py\nAcceptance: `true` (characterization)\n- `python3 -m pytest tests/t.py::k`\n- `ls` (Characterization) note\nInputs:\n- n: `int` in `[0, 9]`; `None` -> ValueError\n"
-try:
-    if parse_acceptance(text) != ["true", "python3 -m pytest tests/t.py::k", "ls"]:
-        p.append(f"parse_acceptance swallows the backticks of a later field: {parse_acceptance(text)}")
-    got = parse_acceptance_marked(text)
-    if got != [("true", True), ("python3 -m pytest tests/t.py::k", False), ("ls", True)]:
-        p.append(f"parse_acceptance_marked: {got}")
-    bare = parse_acceptance_marked("Acceptance:\n- `pytest` # not a characterization, a real test\n- `ls` (characterization) ok\n")
-    if bare != [("pytest", False), ("ls", True)]:
-        p.append(f"bare word 'characterization' must not mark: {bare}")
-except AttributeError as exc:
-    p.append(f"missing: {exc}")
-assert not p, "; ".join(p)
-EOF
-
 echo "== mutation candidates (unit)"
 unit "mutation_candidates: every operator, True/False never numeric, compiling mutants, sorted, deterministic, range-bound" <<'EOF'
 import sys

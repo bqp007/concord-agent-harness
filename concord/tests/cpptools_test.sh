@@ -1,14 +1,11 @@
 #!/bin/bash
-# concord.py fixes for C++ phases (2026-10-22, PLAN_kit-cpptools; issues found on a C++ ticket): --restore leaves
-# restored sources newer than the build (2); --mutate runs C/C++ and listed mutants in an isolated copy (3; 3b: NUL
-# strings, over-long path parts and C/C++ files in build trees, found by the third P3 review, and a generated
-# isolated run with no candidate, found by the P3.1 mutation probe); the (characterization) marker variants (4);
-# --repo takes a directory (8); the field heading "Inputs and failure classes:" (9); the lint of git inside $( )
-# (10); a Files: glob on Python 3.9 (11, found while planning). Sections 2 and 3 build a small CMake project (SKIP
-# without cmake, ctest, c++).
-# No network: fake qwen executor and reviewer.
+# concord.py on C++ phases, and a few plan and argument checks: the lint of the word characterization without its marker
+# (4); --repo takes a directory (8); the lint of git inside $( ) (10); a Files: glob on Python 3.9 (11); --mutate runs
+# C/C++ and listed mutants in an isolated copy (3; 3b: NUL strings, over-long path parts, C/C++ files in build trees,
+# nothing to mutate); --restore leaves restored sources newer than the build (2). Sections 2 and 3 build a small CMake
+# project (SKIP without cmake, ctest, c++). No network: fake qwen executor and reviewer.
 # Run: bash ~/.claude/concord/tests/cpptools_test.sh [SECTION ...]   (default all; exit 0 = every selected check passed)
-. "$(dirname "$0")/lib.sh"; sections "4 8 9 10 11 3 3b 1c 2" "$@"; fixture
+. "$(dirname "$0")/lib.sh"; sections "4 8 10 11 3 3b 1c 2" "$@"; fixture
 mkdir "$T/tmp"
 lint(){ sed -n 's/^ACCEPTANCE LINT: //p' "$T/out.txt"; }
 mtime(){ python3 -I -c 'import os,sys; print(os.stat(sys.argv[1]).st_mtime_ns)' "$1"; }
@@ -42,32 +39,8 @@ P
 }
 
 if sel 4; then
-echo "== 4 the (characterization) marker: a qualifier inside the parentheses, the wrapped next line, a lint near miss"
-unit "parse_acceptance_marked: (characterization...) after the command or on its wrapped next line; nothing else marks" <<'EOF'
-import sys
-from concordlib.plan import parse_acceptance_marked
-p = []
-got = parse_acceptance_marked("Acceptance:\n- `true` (characterization: the P4 list)\n- `ls`\n  (characterization)\n"
-                                "- `pwd` characterization of x\n- `id` (Characterization)\n")
-if got != [("true", True), ("ls", True), ("pwd", False), ("id", True)]:
-    p.append(f"variants: {got}")
-got = parse_acceptance_marked("Acceptance:\n- `a`\n- (characterization) `b`\n- `c` (characterizations)\n")
-if got != [("a", False), ("b", False), ("c", False)]:
-    p.append(f"a marker before a command or on the next bullet, or another word, must not mark: {got}")
-assert not p, "; ".join(p)
-EOF
-# One run holds both marker forms, each on its own command that passes before the change. A refused run prints one NOT
-# RUN line listing every unmarked command that passes before the change, so each check reads its own command there:
-# it passes when the run went on, or when only the other form's command was refused.
-newrepo 'Files: a.py\nAcceptance:\n- `grep -q y a.py`\n- `python3 tests/test_a.py` (characterization: kept as is)\n- `test -f tests/test_a.py`\n  (characterization)\n'
-run 'echo y >> a.py'; RC=$?; NR=$(grep -F "NOT RUN" "$T/out.txt")
-went(){ { [ $RC -eq 0 ] && has "changed in scope: a.py" && [ -z "$NR" ]; } || case "$NR" in *"$1"*) true;; *) false;; esac; }
-went "test -f tests/test_a.py" && case "$NR" in *"python3 tests/test_a.py"*) false;; esac \
-  && ok "a green command marked (characterization: why) -> the run proceeds" || { bad "qualified marker rc=$RC: ${NR:-no NOT RUN line}"; tail -3 "$T/out.txt"; }
-went "python3 tests/test_a.py" && case "$NR" in *"test -f tests/test_a.py"*) false;; esac \
-  && ok "the marker on the wrapped next line of the bullet -> the run proceeds" || { bad "wrapped marker rc=$RC: ${NR:-no NOT RUN line}"; tail -3 "$T/out.txt"; }
-# --lint reads PLAN_L.md and which named files exist (tests/test_a.py), so the run's checkout serves it unchanged
-lintplan
+echo "== 4 --lint: the word characterization without its marker"
+newrepo ''; lintplan
 $DP --lint 2 --plan PLAN_L.md --dry-run --via qwen --model fake/m --repo "$R" > "$T/out.txt" 2>&1; RC=$?
 N=$(lint | grep -ci characterization); L=$(lint | grep -i characterization)
 [ $RC -eq 0 ] && [ "$N" = 1 ] && case "$L" in *"python3 tests/test_a.py"*"(characterization)"*|*"(characterization)"*"python3 tests/test_a.py"*) true;; *) false;; esac \
@@ -84,24 +57,6 @@ echo "== 8 --repo takes a directory"
   && grep -qF -- "--repo takes a directory" "$T/out3.txt" && ! has "Traceback" && ! grep -q Traceback "$T/out3.txt" \
   && ok "--repo with a name that is not a directory or is too long to look up: exit 2 saying --repo takes a directory" \
   || { bad "--repo name rc=$RC/$RC2/$RC3"; tail -2 "$T/out.txt" "$T/out3.txt"; }
-fi
-
-if sel 9; then
-echo "== 9 'Inputs and failure classes:' is the Inputs field"
-unit "field_block reads 'Inputs <qualifier>:' as Inputs; other field names take no qualifier" <<'EOF'
-import sys
-from concordlib.plan import field_block
-p = []
-got = field_block("## Phase 1 - x\nInputs and failure classes:\n- n: int in [0, 9]\nAcceptance:\n- `true`\n", "Inputs")
-if got != ("", ["- n: int in [0, 9]"]):
-    p.append(f"qualified Inputs heading: {got}")
-if field_block("Inputs:\n- x\n", "Inputs") != ("", ["- x"]):
-    p.append("plain Inputs: broken")
-got = field_block("Steps:\n- a\n- Files of note: x\n- b\n", "Steps")
-if got != ("", ["- a", "- Files of note: x", "- b"]):
-    p.append(f"a qualifier after another field name must not start that field: {got}")
-assert not p, "; ".join(p)
-EOF
 fi
 
 if sel 10; then

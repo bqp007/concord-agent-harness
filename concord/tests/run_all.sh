@@ -1,5 +1,5 @@
 #!/bin/bash
-# Run every *_test.sh of Concord in parallel (each suite already uses its own temp dir and fake HOME). The longest
+# Run every *_test.sh and *_test.py of Concord in parallel (each suite uses its own temp dir and fake HOME). The longest
 # suites run in parts, each part a job of its own that is given its sections as arguments (see parts below), so the
 # whole run takes about as long as the longest job instead of the longest suite. Before anything runs, each split
 # suite's parts are checked against the sections it lists with --sections: every section in exactly one part.
@@ -32,15 +32,16 @@ for t in "$DIR"/*_test.sh; do
 done
 start=$(date +%s)
 JOBS=()
-for t in "$DIR"/*_test.sh; do
-  n=$(basename "$t" .sh); p=$(parts "$n")
+for t in "$DIR"/*_test.sh "$DIR"/*_test.py; do
+  n=$(basename "${t%.*}"); p=$(parts "$n")
   if [ -z "$p" ]; then JOBS+=("$n"); else IFS='|' read -r -a ps <<< "$p"; for s in "${ps[@]}"; do JOBS+=("$n:$s"); done; fi
 done
 i=0
 for j in "${JOBS[@]}"; do
   i=$((i + 1)); n=${j%%:*}; secs=""; [ "$n" = "$j" ] || secs=${j#*:}
+  run=(bash "$DIR/$n.sh"); [ -f "$DIR/$n.sh" ] || run=(python3 "$DIR/$n.py")
   # $secs is split into one argument per section on purpose
-  ( s=$(date +%s); bash "$DIR/$n.sh" $secs > "$OUT/$i.log" 2>&1; echo "$? $(( $(date +%s) - s ))" > "$OUT/$i.rc" ) &
+  ( s=$(date +%s); "${run[@]}" $secs > "$OUT/$i.log" 2>&1; echo "$? $(( $(date +%s) - s ))" > "$OUT/$i.rc" ) &
 done
 wait
 rc_all=0; i=0
