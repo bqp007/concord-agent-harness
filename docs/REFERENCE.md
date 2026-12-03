@@ -126,7 +126,7 @@ Every FAIL verdict takes a cause with `--cause`. A FAIL recorded without one is 
 | `concord/wt.py` | `~/.claude/concord/` | One git worktree per ticket; links large untracked folders from the main checkout |
 | `concord/concordlib/` | `~/.claude/concord/concordlib/` | The modules behind the three commands, without a circular import. `plan`, `records`, `rules` and `base` read plans and records and hold the rules derived from them; they import only each other. Above them, by subject: a run (`store`, `tree`, `checks`, `executors`, `gates`, `decisions`, `runs`, `verdicts`, `restore`, `mutation`), the reviews and the PR gate (`schema`, `tiers`, `diffs`, `review`, `prgate`, `prreview`) and the test report (`report`). `view/` holds the governance view, which takes every decision from the modules below it |
 | `concord/govern.py` | `~/.claude/concord/` | The command line of the governance view: the records as static pages (an inbox of open items, a Flow tab and a Records page per task, a page per session) at a cutoff time, or served live on loopback with process checks and the owner's decision control |
-| `concord/CONTRACT.md` | `~/.claude/concord/` | The contract every executor reads first: twelve rules and the report format |
+| `concord/CONTRACT.md` | `~/.claude/concord/` | The contract every executor reads first: eighteen rules and the report format |
 | `concord/PLAN_TEMPLATE.md` | `~/.claude/concord/` | The plan format |
 | `concord/REVIEW.md` | `~/.claude/concord/` | The review task: three closed questions, severities, the REVIEW-JSON format |
 | `concord/*.conf` | `~/.claude/concord/` (kept if present) | Model registry and billing routes, harness settings, worktree links, prose style |
