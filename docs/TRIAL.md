@@ -109,14 +109,14 @@ Then check the result without trusting the run's report:
 ```bash
 CANDIDATE=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["candidate"])' "$W/.git/concord/$RUN/meta.json")
 git -C "$W" diff-tree -r --no-renames --name-only start "$CANDIDATE" -- | grep -vxFf "$P/files.txt"      # prints nothing
-grep -rhoE "$REPO|$TRIAL/[^/\"]+(/c[0-9]+)?|(\.\./)+(c[0-9]+|tasks|blind|order)" "$W"/.git/concord/*/pi/ | sort -u      # at most $W
+grep -rhoE "${REPO#"$HOME"/}|${TRIAL#"$HOME"/}/[^/\" ]+(/c[0-9]+)?|(\.\./)+(c[0-9]+/|tasks/|blind/|order\.csv)" "$W"/.git/concord/*/pi/ | sort -u      # read each hit
 COPY="${TRIAL:?}/blind/${CELL:?}"; rm -rf "$COPY"; mkdir -p "$COPY" && git -C "$W" archive "$CANDIDATE" | tar -x -C "$COPY"
 (cd "$COPY" && sh "$P/tests.sh"); echo "required tests: exit $?"
 { cat "$P/outcomes.md"; git -C "$W" diff start "$CANDIDATE" --; } > "$COPY.md"
 ```
 
 - **Changed paths.** pi's write scope is advisory, and a run's report covers only its own attempt. So `git diff-tree` compares the cell's start with the candidate.
-- **Withheld.** The reference solution, earlier reviews and the output of the other arms stay away from every cell. pi does not enforce that either, so the third command searches the sessions of all attempts. A cell that opened another place is not accepted.
+- **Withheld.** The reference solution, earlier reviews and the output of the other arms stay away from every cell. pi does not enforce that either, so the third command searches the sessions of all attempts, by the paths below your home folder, so that `~` and `$HOME` count too. You read each hit: the cell's own folder belongs there, and code can hold a text that only looks like a path. A cell that opened another place is not accepted.
 - **Blind review.** One reviewer, with one brief for every cell, judges each outcome and the callers from the packet `<cell>.md` and the copy `<cell>/`, in the order of their names, which the seed shuffled. The reviewer gets a copy of `$TRIAL/blind/` and nothing else: no plan, arm, report, run folder or other review.
 - **Accepted** means: every required test passes on the copy, no path outside `files.txt` changed, nothing withheld was opened, and the blind review has no open BLOCKER, HIGH or failed outcome.
 - **Final head.** An edit of the candidate needs `D --grade "$RUN"`, a new verdict and these checks again. The commit comes last and changes nothing: after it, `git -C "$W" rev-parse 'HEAD^{tree}'` prints the candidate.
@@ -140,10 +140,10 @@ One row per assigned cell in [trial.csv](trial.csv), also for a cell that never 
 
 Agree before the first run on the arm that the decision is about and on two numbers: the loss of accepted work that you would tolerate (the margin) and the smallest saving that is worth a change. An illustration, not a default: at least 15% less engineer time in the paired median, and a one-sided 95% lower bound above −2 points for the difference in accepted heads.
 
-The endpoint is the accepted final heads divided by all assigned cells, per arm and model group. Refusals, timeouts and exhausted retries stay in the denominator. This prints it, with each arm against `current` on the same tasks. The time saved is the median of the pairs in which both cells were accepted, because a failed cell saves no time. A cell without a row, or an accepted one without its minutes, stops it.
+The endpoint is the accepted final heads divided by all assigned cells, per arm and model group. Refusals, timeouts and exhausted retries stay in the denominator. This prints it for one model group, with each arm against `current` on the same tasks; the assigned cells come from the group's `order.csv`. The time saved is the median of the pairs in which both cells were accepted, because a failed cell saves no time. A cell without a row, or an accepted one without its minutes, stops it.
 
 ```bash
-python3 - docs/trial.csv <<'PY'
+python3 - docs/trial.csv flash "$TRIAL/order.csv" <<'PY'      # flash: the group's name in its rows
 import csv, statistics, sys
 from math import comb
 def upper(k, n):                      # the exact one-sided 97.5% upper limit of a rate seen k times in n
@@ -152,19 +152,19 @@ def upper(k, n):                      # the exact one-sided 97.5% upper limit of
         p = (low + high) / 2
         low, high = (p, high) if sum(comb(n, i) * p**i * (1 - p)**(n - i) for i in range(k + 1)) > 0.025 else (low, p)
     return high
-rows = list(csv.DictReader(open(sys.argv[1])))
-for group in sorted({r["model_group"] for r in rows}):
-    cells = {(r["task"], r["arm"]): r for r in rows if r["model_group"] == group}
-    tasks = sorted({task for task, _ in cells})
-    won = {arm: [cells[t, arm]["accepted"] == "yes" for t in tasks] for arm in ("current", "method", "diagnostics", "both")}
-    n, minutes = len(tasks), lambda t, arm: float(cells[t, arm]["engineer_minutes"])
-    for arm in ("method", "diagnostics", "both"):
-        pairs = list(zip(won[arm], won["current"]))
-        gain, loss = pairs.count((True, False)), pairs.count((False, True))
-        bound = 1 - upper(n - gain, n) - upper(loss, n)
-        saved = [1 - minutes(t, arm) / minutes(t, "current") for t, pair in zip(tasks, pairs) if pair == (True, True)]
-        print(f"{group} {arm}: accepted {sum(won[arm])}/{n}, current {sum(won['current'])}/{n}, difference {(gain - loss) / n:+.1%}",
-              f"(95% lower bound {bound:+.1%}), engineer time saved", f"{statistics.median(saved):+.0%} ({len(saved)} pairs)" if saved else "unknown")
+table, group, order = sys.argv[1:]
+rows = {r["cell"]: r for r in csv.DictReader(open(table)) if r["model_group"] == group}
+cells = {(task, arm): rows[cell] for cell, task, arm in csv.reader(open(order))}      # KeyError: an assigned cell has no row
+minutes = {cell: float(r["engineer_minutes"]) for cell, r in cells.items() if r["accepted"] == "yes"}
+tasks = sorted({task for task, _ in cells})
+n, won = len(tasks), {arm: [(t, arm) in minutes for t in tasks] for arm in ("current", "method", "diagnostics", "both")}
+for arm in ("method", "diagnostics", "both"):
+    pairs = list(zip(won[arm], won["current"]))
+    gain, loss = pairs.count((True, False)), pairs.count((False, True))
+    bound = 1 - upper(n - gain, n) - upper(loss, n)
+    saved = [1 - minutes[t, arm] / minutes[t, "current"] for t, pair in zip(tasks, pairs) if pair == (True, True)]
+    print(f"{group} {arm}: accepted {sum(won[arm])}/{n}, current {sum(won['current'])}/{n}, difference {(gain - loss) / n:+.1%}",
+          f"(95% lower bound {bound:+.1%}), engineer time saved", f"{statistics.median(saved):+.0%} ({len(saved)} pairs)" if saved else "unknown")
 PY
 ```
 

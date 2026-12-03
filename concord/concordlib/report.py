@@ -442,7 +442,7 @@ def file_account(repo, f, run, changes, pr, moves):
     if start not in reached(links, pr_blob_state(repo, pr["merge_base"], f)):
         return unresolved(f"the run started from another version than {name} does")
     if head not in reached(links, end):
-        return unresolved(f"{name} holds another version than the judged one (--grade {run} ties the run to it)")
+        return unresolved(f"{name} holds another version than the judged one")
     if not held:
         return 4, "dropped", f"the diff of {name} no longer holds it"
     if pr["word"] != "REVIEWED":
