@@ -60,7 +60,8 @@ mkrepo l.py "$LINK"; run "rm l.py"; cp "$RUNS/$G/meta.json" "$T/meta.keep"; rest
 rm -f "$R/l.py"; cp "$T/meta.keep" "$RUNS/$G/meta.json"; old_record; restore
 left l.py && [ ! -e "$R/l.py" ] && [ ! -L "$R/l.py" ] && ok "a deleted link in a run that recorded no link targets stays absent and is listed, never written as a regular file" || show "deleted link without a target"
 mkrepo l.py "$LINK"; run "rm l.py && echo plain > l.py"; restore
-[ $RC -eq 0 ] && islink l.py a.py && ok "a link the run replaced with a regular file comes back as the link" || show "replaced link"
+[ $RC -eq 0 ] && islink l.py a.py && [ "$(readlink "$RUNS/$G/backup/l.py")" = a.py ] \
+  && ok "a link the run replaced with a regular file comes back as the link; its backup is a link too, not the target's bytes" || show "replaced link"
 rm -f "$R/l.py"; echo plain > "$R/l.py"; old_record; restore
 left l.py && [ ! -L "$R/l.py" ] && [ "$(cat "$R/l.py")" = plain ] && ok "a replaced link in a run that recorded no link targets: the run's file stays and is listed" || show "replaced link without a target"
 mkrepo l.py "$LINK"; rm "$R/l.py"; echo mine > "$R/l.py"; run "rm l.py"; restore

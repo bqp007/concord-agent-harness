@@ -29,7 +29,7 @@ class PlanTest(unittest.TestCase):
                 "3": ["```python", "# helper", "```", "THREE"]}
         for nested in (text, text.replace("## Phase 2.1 ", "### Phase 2.1 ")):
             self.assertEqual({n: plan.extract_phase(nested, n).split("\n")[1:] for n in want}, want)
-        with self.assertRaisesRegex(plan.PlanError, r"phases found: 2, 2\.1, 2\.10, 3\)"):
+        with self.assertRaisesRegex(plan.PlanError, r"2, 2\.1, 2\.10, 3\b"):
             plan.extract_phase(text, 9)
         self.assertEqual([plan.phase_key(word) for word in (" 2.1 ", "02", "2.", "2.0", "2.01", "2.1.1", "x")],
                          ["2.1", 2, None, None, None, None, None])

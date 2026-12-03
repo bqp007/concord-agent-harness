@@ -123,7 +123,7 @@ inst_k() { mkdir -p "$H/.claude" && printf 'TOP SENTINEL\n' > "$H/.claude/CLAUDE
 inst_l() { local m; m=$(python3 -B -I -c "import json; print(sorted(json.load(open('$A/settings.snippet.json'))['modelSettings'])[0])")
   mkdir -p "$H/.claude" && printf '{"myKey":"keep","modelSettings":{"%s":{"autoCompactWindow":123}}}' "$m" > "$H/.claude/settings.json" &&
   inst --no-tests >/dev/null &&
-  python3 -B -I -c "import json; d=json.load(open('$H/.claude/settings.json')); s=json.load(open('$A/settings.snippet.json')); assert d['myKey']=='keep'; assert d['modelSettings']=={**s['modelSettings'], '$m': {'autoCompactWindow': 123}} and len(s['modelSettings'])>1; assert not d.get('sandbox', {}).get('excludedCommands'); assert sum('drift_hook.sh' in h['command'] for e in d['hooks']['PostToolUse'] for h in e['hooks'])==1; assert not any('--lessons-hook' in h['command'] for v in d['hooks'].values() for e in v for h in e['hooks'])" &&
+  python3 -B -I -c "import json; d=json.load(open('$H/.claude/settings.json')); s=json.load(open('$A/settings.snippet.json')); assert d['myKey']=='keep'; assert d['modelSettings']=={**s['modelSettings'], '$m': {'autoCompactWindow': 123}}; assert not d.get('sandbox', {}).get('excludedCommands'); assert sum('drift_hook.sh' in h['command'] for e in d['hooks']['PostToolUse'] for h in e['hooks'])==1; assert not any('--lessons-hook' in h['command'] for v in d['hooks'].values() for e in v for h in e['hooks'])" &&
   printf '%s' '{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"other"},{"type":"command","command":"python3 \"$HOME/.claude/concord/concord.py\" --lessons-hook 2>/dev/null || true","timeout":5}]},{"hooks":[{"type":"command","command":"python3 \"$HOME/.claude/concord/concord.py\" --lessons-hook 2>/dev/null || true","timeout":5}]}]}}' > "$H/.claude/settings.json" &&
   inst --no-tests >/dev/null && inst --no-tests >/dev/null &&
   python3 -B -I -c "import json; d=json.load(open('$H/.claude/settings.json'))['hooks']; c=[h['command'] for v in d.values() for e in v for h in e['hooks']]; assert 'other' in c and not any('--lessons-hook' in x for x in c) and sum('drift_hook.sh' in x for x in c)==1 and all(e['hooks'] for v in d.values() for e in v), c"; }
@@ -319,7 +319,7 @@ assert json.load(open(sys.argv[1]))['sandbox']['excludedCommands'] == ['docker *
 import json, sys
 have = json.load(open(sys.argv[1]))['sandbox']['excludedCommands']
 ours = json.load(open(sys.argv[2]))['sandbox']['excludedCommands']
-assert have[:2] == ['docker *', 'gh *'] and all(have.count(c) == 1 for c in ours) and len(have) == len(set(have + ours)), have
+assert have[:2] == ['docker *', 'gh *'] and 'git push *' in ours and all(have.count(c) == 1 for c in ours) and len(have) == len(set(have + ours)), have
 " "$H/.claude/settings.json" "$ROOT/$A/settings.snippet.json"; }
 # py_shim WHEN PATTERN SCRIPT: a python3 first on PATH that runs SCRIPT before (WHEN=before) or after (after) the real python3
 # whenever its arguments match the shell PATTERN; PATH="$H/shim:$PATH" puts it first

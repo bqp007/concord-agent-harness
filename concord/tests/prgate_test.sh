@@ -564,8 +564,8 @@ printf '{"baseRefName": "main", "headRefName": "pr96", "headRefOid": "%s", "titl
 OLD96=$(hd 96); st 96; S96=$(cat "$T/out.txt"); RC96=$RC
 $DP --review-pr 96 --packet --tier medium --repo "$C" > "$T/out.txt" 2>&1; RC=$?
 case "$S96" in *"${LAG:0:8}"*) case "$S96" in *"${OLD96:0:8}"*) GOT=1;; *) GOT=0;; esac;; *) GOT=0;; esac
-[ $RC96 -eq 75 ] && [ $GOT -eq 1 ] && ! printf '%s\n' "$S96" | grep -q "^CURRENT HEAD" && [ $RC -eq 75 ] && ! grep -q '^PACKET' "$T/out.txt" \
-  && ok "16 gh reports a head the pull ref does not serve yet: --pr-status names both and judges no head (exit 75); --review-pr writes no packet (exit 75)" \
+[ $RC96 -eq 75 ] && [ $GOT -eq 1 ] && ! printf '%s\n' "$S96" | grep -q "^CURRENT HEAD" && [ $RC -eq 75 ] && ! grep -q '^PACKET' "$T/out.txt" && [ -z "$(git -C "$C" for-each-ref refs/review/)" ] \
+  && ok "16 gh reports a head the pull ref does not serve yet: --pr-status names both and judges no head (exit 75); --review-pr writes no packet and leaves no temporary ref (exit 75)" \
   || { bad "16 unreconciled head: status rc=$RC96, packet rc=$RC"; printf '%s\n' "$S96" | tail -2; tail -2 "$T/out.txt"; }
 
 # (a) the pull ref cannot be fetched while gh's head is in the clone: one observation leaves the head unverified

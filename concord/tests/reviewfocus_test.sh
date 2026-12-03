@@ -88,8 +88,8 @@ clean; run 2 "echo '# a1' >> lib/m.py"; X1=$(rid); FAKE_JSON=$T/mix.txt review "
 grep -qF "APPROVE-ONLY" "$RUNS/$RV/prompt.txt" && [ "$(last "$X1" highs) $(last "$X1" mediums) $(sevs "$RV")" = "1 0 HIGH,NOTE,NOTE" ] \
   && ok "low tier, HIGH + MEDIUM + NOTE: the prompt says approve-only, the entry counts the HIGH, and the MEDIUM is kept as a note" \
   || { bad "approve-only '$RV': $(last "$X1" highs) $(last "$X1" mediums) $(sevs "$RV")"; tail -3 "$T/out.txt"; }
-clean; run 4 "echo '# a5' >> lib/m.py"; X4=$(rid); FAKE_JSON=$T/mix.txt review "$X4"
-[ "$(last "$X4" mediums) $(mj "$RUNS/$X4/meta.json" '(m["review_gaps"]["need"], bool(m["review_gaps"]["gaps"]))')" = "1 ('high', True)" ] \
+clean; run 4 "echo '# a5' >> lib/m.py"; X4=$(rid); FAKE_JSON=$T/mix.txt review "$X4"; RV=$(after REVIEW)
+grep -q '^+# a5$' "$RUNS/$RV/prompt.txt" && ! grep -qF "APPROVE-ONLY" "$RUNS/$RV/prompt.txt" && [ "$(last "$X4" mediums) $(mj "$RUNS/$X4/meta.json" '(m["review_gaps"]["need"], bool(m["review_gaps"]["gaps"]))')" = "1 ('high', True)" ] \
   && ok "Baseline: skip with Risk: high keeps the high review tier: not approve-only, the MEDIUM is kept, and a flash review leaves a gap" \
   || { bad "skip+high review tier: $(mj "$RUNS/$X4/meta.json" 'm["review_gaps"]')"; tail -3 "$T/out.txt"; }
 clean; run 3 "echo '# a3' >> lib/m.py; echo '# a3' >> other/o.py"; X3=$(rid)
