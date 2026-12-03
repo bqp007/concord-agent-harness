@@ -14,27 +14,7 @@
 # Run: bash concord/tests/papers_test.sh [N|F|G|A|P|S|R|H]...   (no key = every section; exit 0 = all passed);
 # --sections prints the keys of every section. Copies Concord into a temp dir with HOME pointing at a temp home, so
 # runs.jsonl and the real config stay untouched.
-set -u
-KEYS="N F G A P S R H"
-[ "${1:-}" = --sections ] && { echo "$KEYS"; exit 0; }
-SEL="${*:-$KEYS}"
-[ -z "${SEL//[ NFGAPSRH]/}" ] || { echo "usage: papers_test.sh [N|F|G|A|P|S|R|H]... | --sections (unknown key in '$SEL')"; exit 2; }
-SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
-T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/pp-test.XXXXXX")" && pwd -P)"; export T
-mkdir -p "$T/bin" "$T/concord" "$T/home/.claude"
-bash "$SRC/tests/copy_concord.sh" "$T/concord"
-printf '#!/bin/sh\nsh -c "${FAKE_ACTIONS:-true}"\n' > "$T/bin/qwen"; chmod +x "$T/bin/qwen"
-# The /usr/bin git and python3 are xcrun shims; inside the macOS sandbox xcrun cannot write its cache and prints
-# "couldn't create cache file" on stderr, which pollutes captured output. Prefer the developer dir's real binaries.
-XDEV="$(xcode-select -p 2>/dev/null)"; [ -n "$XDEV" ] && [ -x "$XDEV/usr/bin/git" ] && [ -x "$XDEV/usr/bin/python3" ] && export PATH="$XDEV/usr/bin:$PATH"
-export PATH="$T/bin:$PATH" HOME="$T/home"
-DP="python3 $T/concord/concord.py"
-R="$T/repo"; export R
-. "$(dirname "$0")/lib.sh"
-pass=0; fail=0
-ok(){ pass=$((pass+1)); echo "  ok   $1"; }
-bad(){ fail=$((fail+1)); echo "  FAIL $1"; }
-sel(){ case "$SEL" in *"$1"*) return 0;; esac; return 1; }
+. "$(dirname "$0")/lib.sh"; sections "N F G A P S R H" "$@"; fixture
 # newrepo ACCEPTANCE: repo with a.py, b.py, tests/test_a.py, tests/test_b.py and PLAN_T.md phase 1 (Files: a.py),
 # the plan approved. The first repo of each acceptance text is made and approved here and kept as a template before
 # anything else touches it; later calls copy that template to the same path (the approval names the checkout's path).
@@ -42,27 +22,22 @@ sel(){ case "$SEL" in *"$1"*) return 0;; esac; return 1; }
 newrepo(){ local k="$T/tpl/${1//[!A-Za-z0-9]/_}" acc=""
   rm -rf "$R"
   [ -f "$k.acc" ] && IFS= read -r acc < "$k.acc"
-  if [ -d "$k" ] && [ "$acc" = "$1" ]; then cp -Rp "$k" "$R" || { echo "setup failed: copy of $k"; exit 1; }; return; fi
+  if [ -d "$k" ] && [ "$acc" = "$1" ]; then cp -Rp "$k" "$R" || setup_failed "copy of $k"; return; fi
   mkdir -p "$R/tests"; (
-  cd "$R" && git init -q -b main && git config user.email t@t && git config user.name t
+  cd "$R" && git init -q
   printf 'x = 1\n' > a.py; printf 'y = 2\n' > b.py; printf 'assert True\n' > tests/test_a.py
   printf 'assert True\n' > tests/test_b.py; printf '.claude/\n' > .gitignore
   git add -A && git commit -qm init
   printf '# Plan\n## Test plan\n| Behavior | Existing tests | Action | Home |\n|---|---|---|---|\n| a | test_a | KEEP | tests/test_a.py |\n## Phase 1 - change a\nExecutor: deepseek-flash\nFiles: a.py\nAcceptance:\n- `%s`\n' "$1" > PLAN_T.md
-  ); approve PLAN_T.md "$R" || exit 1
+  ); approve PLAN_T.md "$R"
   rm -rf "$k"; mkdir -p "$T/tpl"; cp -Rp "$R" "$k" && printf '%s\n' "$1" > "$k.acc"; }
 # run ACTIONS: one fake executor run of PLAN_T.md phase 1; a refused run is a broken fixture
 run(){ FAKE_ACTIONS="$1" $DP 1 --plan PLAN_T.md --via qwen --model fake/m --no-baseline --repo "$R" > "$T/out.txt" 2>&1
-  grep -q '^DELEGATE RESULT' "$T/out.txt" || { echo "setup failed: the run did not start"; cat "$T/out.txt"; exit 1; }; }
-has(){ grep -F -- "$1" "$T/out.txt" > /dev/null; }
-line(){ grep "^$1" "$T/out.txt" | grep -F -- "$2" > /dev/null; }
-rid(){ sed -n 's/^DELEGATE RESULT \([^ ]*\).*/\1/p' "$T/out.txt" | head -1; }
-meta(){ python3 -I -c "import json,sys; print(json.load(open(sys.argv[1])).get(sys.argv[2]))" "$R/.git/concord/$1/meta.json" "$2"; }
-pyblock(){ python3 -I - "$T/concord/concord.py" "$T" "$@"; [ $? -eq 0 ] && pass=$((pass+1)) || fail=$((fail+1)); }
+  grep -q '^DELEGATE RESULT' "$T/out.txt" || setup_failed "the run did not start" "$T/out.txt"; }
 verdict_of(){ meta "$1" verdict; }
 # sessionrun: an implementer session run of PLAN_T.md phase 1 that appends to a.py (its id in BID)
 sessionrun(){ $DP --begin 1 --label implementer --plan PLAN_T.md --repo "$R" > "$T/b.txt" 2>&1
-  BID=$(sed -n 's/.*concord.py --end \([^ ]*\).*/\1/p' "$T/b.txt" | tail -1)
+  BID=$(bid "$T/b.txt")
   echo y >> "$R/a.py"; $DP --end "$BID" --repo "$R" > "$T/out.txt" 2>&1; }
 # linkrepo: tests/test_a.py, the grading file, is a symlink to the executable script tests/real_a.py
 linkrepo(){ newrepo 'python3 tests/test_a.py'; mv "$R/tests/test_a.py" "$R/tests/real_a.py"; chmod +x "$R/tests/real_a.py"
@@ -70,16 +45,16 @@ linkrepo(){ newrepo 'python3 tests/test_a.py'; mv "$R/tests/test_a.py" "$R/tests
 # accplan COMMAND: a plan whose acceptance is `grep -q y a.py`, then COMMAND; build/ ignored, b.txt tracked
 accplan(){ newrepo true; printf 'build/\n' >> "$R/.gitignore"; printf 'b\n' > "$R/b.txt"; git -C "$R" add -A; git -C "$R" commit -qm ign
   printf '# Plan\n## Phase 1 - change a\nExecutor: deepseek-flash\nFiles: a.py\nAcceptance:\n- `grep -q y a.py`\n- `%s`\n' "$1" > "$R/PLAN_T.md"
-  approve PLAN_T.md "$R" || exit 1; }
+  approve PLAN_T.md "$R"; }
 # keep NAME MAKE: $R as MAKE leaves it (MAKE: a function that makes a repository and one run in it, the run's id in ID
 # and its output in $T/out.txt), made by MAKE on the first call in this process and kept as $T/tpl/NAME with the output
 # and the id; later calls copy all three back instead. A run's record lives in $R/.git, so each check gets its own copy
 # of the same run; a section run alone makes its own. Sets ID. NAME holds a hyphen, which newrepo's keys never do.
 keep(){ local k="$T/tpl/$1"
   if [ -d "$k" ]; then rm -rf "$R"; cp -Rp "$k" "$R" && cp -p "$k.out" "$T/out.txt" && IFS= read -r ID < "$k.id" \
-    || { echo "setup failed: copy of $k"; exit 1; }; return; fi
+    || setup_failed "copy of $k"; return; fi
   "$2"; rm -rf "$k"; cp -Rp "$R" "$k" && cp -p "$T/out.txt" "$k.out" && printf '%s\n' "$ID" > "$k.id" \
-    || { echo "setup failed: keep $k"; exit 1; }; }
+    || setup_failed "keep $k"; }
 # yrun: newrepo 'grep -q y a.py' and one fake run that appends y to a.py (its id in RID); keep shares the run
 ymake(){ newrepo 'grep -q y a.py'; run 'echo y >> a.py'; ID=$(rid); }
 yrun(){ keep run-y ymake; RID=$ID; }
@@ -88,15 +63,14 @@ smake(){ newrepo 'python3 tests/test_a.py'; sessionrun; ID=$BID; }
 lmake(){ linkrepo; sessionrun; ID=$BID; }
 
 if sel N; then echo "== N. network"
-pyblock <<'EOF'
-import importlib.util, json, sys
+unit "webfetch denied in full, edit and readonly; tool calls and webfetch hosts parsed" "$T" <<'EOF'
+import json, sys
 from pathlib import Path
-sys.dont_write_bytecode = True
-spec = importlib.util.spec_from_file_location("d", sys.argv[1]); d = importlib.util.module_from_spec(spec); spec.loader.exec_module(d)
+from concordlib.executors import build_command, tool_calls_from_messages
 problems = []
 for mode in ("full", "edit", "readonly"):
-    _, env, _ = d.build_command("opencode", "/bin/true", "task", "contract", "opencode-go/x", mode, "30m",
-                                Path(sys.argv[2]), {}, allow_edit=["a.py"])
+    _, env, _ = build_command("opencode", "/bin/true", "task", "contract", "opencode-go/x", mode, "30m",
+                                Path(sys.argv[1]), {}, allow_edit=["a.py"])
     perm = json.loads(env["OPENCODE_CONFIG_CONTENT"])["permission"]
     if perm.get("webfetch") != "deny":
         problems.append(f"{mode}: webfetch={perm.get('webfetch')!r}")
@@ -105,7 +79,7 @@ rows = [{"content": [fetch("https://zz.example/a"), fetch("https://pypi.org/x"),
         {"content": [fetch("http://pypi.org/y"), {"type": "tool", "tool": "shell", "state": {"input": {"command": "ls"}}}]},
         {"content": []}]
 try:
-    got = d.tool_calls_from_messages(rows)
+    got = tool_calls_from_messages(rows)
 except AttributeError:
     got = "missing tool_calls_from_messages"
 if got != {"tool_calls": 4, "webfetch_attempts": ["pypi.org", "zz.example"]}:
@@ -115,14 +89,12 @@ hostile = [{"content": [{"type": "tool", "tool": "webfetch", "state": "x"},
                         fetch("http://[::1"), fetch("http://a\x1bb.example/"), fetch("https://ok.example/")]},
            {"content": 5}, {"content": [5, "s", None]}, "row", None]
 try:
-    got2 = d.tool_calls_from_messages(hostile)
+    got2 = tool_calls_from_messages(hostile)
     if got2.get("webfetch_attempts") != ["ok.example"]:
         problems.append(f"hostile rows -> {got2!r}")
 except Exception as exc:
     problems.append(f"hostile rows raise {exc!r}")
-print("  ok   webfetch denied in full, edit and readonly; tool calls and webfetch hosts parsed" if not problems
-      else "  FAIL network: " + "; ".join(problems))
-sys.exit(1 if problems else 0)
+assert not problems, "; ".join(problems)
 EOF
 fi
 
@@ -152,7 +124,7 @@ if [ "$(meta "$RID" acceptance_after_rc)" = "[0]" ]; then
     && ok "a post-run acceptance command that rewrites a grading file and exits 0: PASS refused (exit 7), the file and the command named" \
     || { bad "grading file rewritten by an acceptance command: PASS rc=$RC verdict=$(meta "$RID" verdict)"; cat "$T/v.txt"; }
   $DP --verdict "$RID" PASS --force --note "owner accepts the refreshed golden file" --repo "$R" > "$T/v.txt" 2>&1
-  $DP --report --plan PLAN_T.md --repo "$R" > "$T/rep.txt" 2>&1; REP=$(sed -n 's/^report: //p' "$T/rep.txt" | head -1); [ -f "$REP" ] || REP="$T/none"
+  $DP --report --plan PLAN_T.md --repo "$R" > "$T/rep.txt" 2>&1; REP=$(after report: "$T/rep.txt"); [ -f "$REP" ] || REP="$T/none"
   sed -n '/^## Overrides/,/^## [^O]/p' "$REP" | grep -qF "tests/test_a.py" \
     && ok "the report's Overrides names the grading file that an acceptance command rewrote" \
     || { bad "report does not name the rewritten grading file"; sed -n '/^## Overrides/,/^## [^O]/p' "$REP"; }
@@ -172,7 +144,7 @@ git -C "$R" ls-tree -r --name-only "$ST" 2>/dev/null | grep -qx "tests/test_new.
   && [ "$(git -C "$R" diff --name-only "$ST" "$CT" 2>/dev/null)" = "a.py" ] && grep -qF "graded candidate: $CT (the run's change: git diff $ST $CT)" "$T/out.txt" \
   && ok "the start tree holds the planner's untracked test and the earlier uncommitted change; start..candidate is the executor's change, and the report gives its git diff" \
   || { bad "dirty start tree: start=$ST candidate=$CT"; }
-$DP --review "$RID" --packet --repo "$R" > "$T/pk.txt" 2>&1; PK=$(sed -n 's/^PACKET \(.*\)$/\1/p' "$T/pk.txt" | head -1)
+$DP --review "$RID" --packet --repo "$R" > "$T/pk.txt" 2>&1; PK=$(pkt "$T/pk.txt")
 [ -f "$PK" ] && grep -q '^+y$' "$PK" && ! grep -q 'test_new\|^+y = 3' "$PK" \
   && ok "the review packet's diff shows only the executor's change on a dirty start" || bad "dirty-start packet diff '$PK'"
 # a run recorded before 3.1.0 (no start tree) and a run whose trees git gc pruned: no PASS and no review
@@ -270,7 +242,7 @@ $DP --verdict "$RID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
 # later change of either refuses PASS
 newrepo 'python3 tests/test_a.py'; ( cd "$R" && mkdir golden && printf 'assert True\n' > golden/test_a.py && chmod +x golden/test_a.py \
   && printf 'golden/\n' >> .gitignore && rm tests/test_a.py && ln -s ../golden/test_a.py tests/test_a.py && git add -A && git commit -qm link ) \
-  || { echo "setup failed: linked grader"; exit 1; }
+  || setup_failed "linked grader"
 run 'echo y >> a.py'; RID=$(rid); A1=$(meta "$RID" acceptance_after_rc); printf 'assert True  # changed\n' > "$R/golden/test_a.py"
 $DP --verdict "$RID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
 [ "$A1" = "[0]" ] && [ $RC -eq 7 ] && [ "$(meta "$RID" verdict)" = "None" ] && grep -qF "tests/test_a.py" "$T/v.txt" \
@@ -312,14 +284,14 @@ head -3 "$T/out.txt" | grep -F "REJECTED (not graded)" | grep -qF "b.py (out of 
   && ok "an out-of-scope edit of an assume-unchanged file rejects the run" || { bad "assume-unchanged b.py edit not rejected"; head -8 "$T/out.txt"; }
 # a session run begun before 3.1.0 has no start tree: --end refuses and names --abort
 newrepo 'true'; $DP --begin 1 --label planner --plan PLAN_T.md --repo "$R" > "$T/out.txt" 2>&1
-B=$(sed -n 's/.*concord.py --end \([^ ]*\).*/\1/p' "$T/out.txt" | tail -1)
-[ -n "$B" ] || { echo "setup failed: --begin"; cat "$T/out.txt"; exit 1; }
+B=$(bid)
+[ -n "$B" ] || setup_failed "--begin" "$T/out.txt"
 python3 -I -c 'import json, sys; p = sys.argv[1]; s = json.load(open(p)); s.pop("start_tree"); json.dump(s, open(p, "w"))' "$R/.git/concord/$B/state.json"
 $DP --end "$B" --repo "$R" > "$T/e.txt" 2>&1; RC=$?; $DP --abort "$B" --repo "$R" > /dev/null 2>&1
 [ $RC -eq 2 ] && grep -qF "concord.py --abort $B" "$T/e.txt" && ok "--end of a session run begun before 3.1.0 refuses (exit 2) and names --abort" \
   || { bad "legacy --end rc=$RC"; cat "$T/e.txt"; }
 # a tree that cannot be captured (a file the executor left unreadable) rejects the run, and the run is still reported
-newrepo 'true'; sed -i.bak 's/^Files: a.py$/Files: a.py, locked.txt/' "$R/PLAN_T.md"; rm -f "$R/PLAN_T.md.bak"; approve PLAN_T.md "$R" || exit 1
+newrepo 'true'; sed -i.bak 's/^Files: a.py$/Files: a.py, locked.txt/' "$R/PLAN_T.md"; rm -f "$R/PLAN_T.md.bak"; approve PLAN_T.md "$R"
 run 'echo y >> a.py; echo s > locked.txt; chmod 000 locked.txt'; RID=$(rid)
 head -3 "$T/out.txt" | grep -F "REJECTED (not graded)" | grep -qF "the tree could not be captured" && [ "$(meta "$RID" candidate)" = "None" ] \
   && ok "a file the executor left unreadable rejects the run, and the run is reported" || { bad "capture failure: rc lost or not rejected"; head -8 "$T/out.txt"; }
@@ -372,7 +344,7 @@ $DP --verdict "$RID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
 [ "$(meta "$RID" acceptance_after_rc)" = "[0]" ] && [ $RC -eq 7 ] && [ "$(verdict_of "$RID")" = "None" ] && grep -qF "a.py" "$T/v.txt" \
   && ok "a file edited after the run's acceptance: PASS refused (exit 7), the file named, nothing recorded" || { bad "stale PASS: rc=$RC verdict=$(verdict_of "$RID")"; cat "$T/v.txt"; }
 $DP --review "$RID" --packet --repo "$R" > "$T/out.txt" 2>&1
-PK=$(sed -n 's/^PACKET \(.*\)$/\1/p' "$T/out.txt" | head -1)
+PK=$(pkt)
 [ -f "$PK" ] && grep -q '^+y$' "$PK" && ! grep -q 'z = 3' "$PK" \
   && ok "after an edit following the run, the review packet still shows the graded candidate" || bad "packet '$PK' does not show the candidate"
 $DP --verdict "$RID" PASS --force --note "owner accepts" --repo "$R" > "$T/v.txt" 2>&1; RC=$?
@@ -385,7 +357,7 @@ $DP --verdict "$BID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
 [ "$(meta "$BID" acceptance_after_rc)" = "[0]" ] && [ $RC -eq 7 ] && [ "$(verdict_of "$BID")" = "None" ] && grep -qF "tests/test_a.py" "$T/v.txt" \
   && ok "a grading file edited after --end: PASS refused (exit 7), the file named, nothing recorded" || { bad "stale grading file: rc=$RC verdict=$(verdict_of "$BID")"; cat "$T/v.txt"; }
 $DP --review "$BID" --packet --repo "$R" > "$T/out.txt" 2>&1
-PK=$(sed -n 's/^PACKET \(.*\)$/\1/p' "$T/out.txt" | head -1)
+PK=$(pkt)
 [ -f "$PK" ] && grep -q '^+y$' "$PK" \
   && ok "the packet of a graded run shows its candidate when a grading file is edited afterwards" || bad "packet '$PK' for the grading-file edit"
 # a grading script is compared by identity (kind, executable bit, bytes), not bytes alone
@@ -403,7 +375,7 @@ $DP --verdict "$BID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
   || { bad "grading script swapped for a symlink after --end: rc=$RC verdict=$(verdict_of "$BID")"; cat "$T/v.txt"; }
 newrepo 'python3 tests/test_a.py'
 $DP --begin 1 --label implementer --plan PLAN_T.md --repo "$R" > "$T/b.txt" 2>&1
-BID=$(sed -n 's/.*concord.py --end \([^ ]*\).*/\1/p' "$T/b.txt" | tail -1)
+BID=$(bid "$T/b.txt")
 echo y >> "$R/a.py"; cp "$R/tests/test_a.py" "$R/tests/real_a.py"; rm "$R/tests/test_a.py"; ln -s real_a.py "$R/tests/test_a.py"
 $DP --end "$BID" --repo "$R" > "$T/out.txt" 2>&1
 $DP --verdict "$BID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
@@ -429,7 +401,7 @@ $DP --verdict "$BID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
 accplan 'echo "# touched" >> a.py && echo "# touched" >> b.txt'
 run 'echo y >> a.py'; RID=$(rid)
 $DP --verdict "$RID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
-$DP --review "$RID" --packet --repo "$R" > "$T/pk.txt" 2>&1; PK=$(sed -n 's/^PACKET \(.*\)$/\1/p' "$T/pk.txt" | head -1)
+$DP --review "$RID" --packet --repo "$R" > "$T/pk.txt" 2>&1; PK=$(pkt "$T/pk.txt")
 [ "$(meta "$RID" acceptance_after_rc)" = "[0, 0]" ] && [ $RC -eq 7 ] && [ "$(verdict_of "$RID")" = "None" ] \
   && grep -qF "post-run command changed a.py" "$T/v.txt" && grep -qF "post-run command changed b.txt" "$T/v.txt" \
   && grep -qF "# touched" "$T/v.txt" && grep -qF "POST-RUN COMMAND CHANGED THE TREE" "$R/.git/concord/$RID/report.md" \
@@ -451,7 +423,7 @@ $DP --verdict "$RID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
 # copy, and a later command passes on the rewrite
 newrepo true; printf 'fixture.txt\n' >> "$R/.gitignore"; printf 'bad\n' > "$R/fixture.txt"; git -C "$R" add -A; git -C "$R" commit -qm ign
 printf '# Plan\n## Test plan\n| Behavior | Existing tests | Action | Home |\n|---|---|---|---|\n| a | fixture | KEEP | fixture.txt |\n## Phase 1 - change a\nExecutor: deepseek-flash\nFiles: a.py\nAcceptance:\n- `printf good > fixture.txt`\n- `grep -q y a.py && grep -q good fixture.txt`\n' > "$R/PLAN_T.md"
-approve PLAN_T.md "$R" || exit 1
+approve PLAN_T.md "$R"
 run 'echo y >> a.py'; RID=$(rid)
 $DP --verdict "$RID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
 [ "$(meta "$RID" acceptance_after_rc)" = "[0, 0]" ] && [ $RC -eq 7 ] && [ "$(verdict_of "$RID")" = "None" ] \
@@ -468,7 +440,7 @@ $DP --verdict "$RID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
 # no-such-command-zq7 cannot run (exit 127: no red result, which no --note turns into one)
 newrepo 'true'
 printf '# Plan\n## Phase 1 - tests first\nExecutor: deepseek-flash\nFiles: a.py\nAcceptance:\n- `python3 tests/red.py` (fails until phase 2)\n- `no-such-command-zq7` (fails until phase 2)\n' > "$R/PLAN_T.md"
-printf 'import sys\nsys.exit(1)\n' > "$R/tests/red.py"; approve PLAN_T.md "$R" || exit 1
+printf 'import sys\nsys.exit(1)\n' > "$R/tests/red.py"; approve PLAN_T.md "$R"
 run 'echo y >> a.py'; RID=$(rid)
 $DP --verdict "$RID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
 [ "$(meta "$RID" acceptance_after_rc)" = "[1, 127]" ] && [ $RC -ne 0 ] && [ "$(verdict_of "$RID")" = "None" ] && grep -qF -- "--note" "$T/v.txt" \
@@ -486,43 +458,40 @@ $DP --review "$RID" --via qwen --model fake/m --dry-run --repo "$R" > "$T/out.tx
 [ $RC -eq 0 ] && has "files ['a.py']" && ! has "__pycache__" && ! has ".pytest_cache" \
   && ok "review file list leaves out cache files the run created (generated)" || { bad "review files rc=$RC: $(grep -o "files \[[^]]*\]" "$T/out.txt")"; }
 $DP --review "$RID" --packet --repo "$R" > "$T/out.txt" 2>&1
-PK=$(sed -n 's/^PACKET \(.*\)$/\1/p' "$T/out.txt" | head -1)
+PK=$(pkt)
 [ -f "$PK" ] && ! grep -q "__pycache__\|pytest_cache" "$PK" && grep -q "a.py" "$PK" \
   && ok "Opus packet leaves out generated cache files" || bad "packet '$PK' lists cache files"
 fi
 
 if sel R; then echo "== R. review of a committed run (the graded change, whatever the history holds since)"
-newrepo 'true'; sed -i.bak 's/^Files: a.py$/Files: a.py, new.py/' "$R/PLAN_T.md"; rm -f "$R/PLAN_T.md.bak"; approve PLAN_T.md "$R" || exit 1
+newrepo 'true'; sed -i.bak 's/^Files: a.py$/Files: a.py, new.py/' "$R/PLAN_T.md"; rm -f "$R/PLAN_T.md.bak"; approve PLAN_T.md "$R"
 run 'echo "x = 2" > a.py; echo "n = 1" > new.py'; RID=$(rid)
-( cd "$R" && git add a.py new.py && git commit -qm "commit the run" ) || { echo "setup failed: commit"; exit 1; }
+( cd "$R" && git add a.py new.py && git commit -qm "commit the run" ) || setup_failed "commit"
 $DP --review "$RID" --packet --repo "$R" > "$T/out.txt" 2>&1
-PK=$(sed -n 's/^PACKET \(.*\)$/\1/p' "$T/out.txt" | head -1)
+PK=$(pkt)
 [ -f "$PK" ] && grep -q '^+x = 2$' "$PK" && grep -q '^+n = 1$' "$PK" \
   && ok "committed run: the review packet still holds the run's changes (tracked + created file)" || bad "committed run reviewed against an empty diff"
 ( cd "$R" && git commit -q --amend -m "init rewritten" --allow-empty && git checkout -q --orphan other && git commit -qm orphan \
-  && git rm -q new.py && git commit -qm "drop new.py" ) || { echo "setup failed: orphan"; exit 1; }
+  && git rm -q new.py && git commit -qm "drop new.py" ) || setup_failed "orphan"
 $DP --review "$RID" --packet --repo "$R" > "$T/out.txt" 2>&1
-PK=$(sed -n 's/^PACKET \(.*\)$/\1/p' "$T/out.txt" | head -1)
+PK=$(pkt)
 [ -f "$PK" ] && grep -q '^+x = 2$' "$PK" && grep -q '^+n = 1$' "$PK" \
   && ok "start commit no longer an ancestor of HEAD and the created file deleted since: the packet still holds the run's graded change" \
   || bad "rewritten history changed the packet '$PK'"
 fi
 
 if sel H; then echo "== H. diff hunk parsing (post-filter anchors); --review-record keeps every finding"
-pyblock <<'EOF'
-import importlib.util, sys
-sys.dont_write_bytecode = True
-spec = importlib.util.spec_from_file_location("d", sys.argv[1]); d = importlib.util.module_from_spec(spec); spec.loader.exec_module(d)
+unit "diff_hunks: header-like content lines, quoted non-ASCII paths" "$T" <<'EOF'
+import sys
+from concordlib.diffs import diff_hunks
 problems = []
 body_hdr = "--- a/a.py\n+++ b/a.py\n@@ -1,2 +1,2 @@\n x\n--- x\n+++ y\n@@ -5,1 +5,1 @@\n-p\n+q\n"
-if d.diff_hunks(body_hdr) != {"a.py": [(1, 2), (5, 5)]}:
-    problems.append(f"content lines parsed as headers: {d.diff_hunks(body_hdr)!r}")
+if diff_hunks(body_hdr) != {"a.py": [(1, 2), (5, 5)]}:
+    problems.append(f"content lines parsed as headers: {diff_hunks(body_hdr)!r}")
 q = 'diff --git "a/caf\\303\\251.py" "b/caf\\303\\251.py"\n--- "a/caf\\303\\251.py"\n+++ "b/caf\\303\\251.py"\n@@ -1,1 +1,2 @@\n x\n+y\n'
-if d.diff_hunks(q) != {"café.py": [(1, 2)]}:
-    problems.append(f"quoted non-ASCII path: {d.diff_hunks(q)!r}")
-print("  ok   diff_hunks: header-like content lines, quoted non-ASCII paths"
-      if not problems else "  FAIL diff hunks: " + "; ".join(problems))
-sys.exit(1 if problems else 0)
+if diff_hunks(q) != {"café.py": [(1, 2)]}:
+    problems.append(f"quoted non-ASCII path: {diff_hunks(q)!r}")
+assert not problems, "; ".join(problems)
 EOF
 yrun
 cat > "$T/rev.txt" <<'EOF'
@@ -543,4 +512,4 @@ python3 -I -c "import json,sys; rs=json.load(open(sys.argv[1]))['reviews']; r=rs
   && ok "review record on a run whose files are gone is recorded (exit 0) and keeps findings as written" || { bad "no-files record rc=$RR"; cat "$T/rr.txt"; }
 fi
 
-echo; echo "passed $pass, failed $fail"; rm -rf "$T"; [ $fail -eq 0 ]
+finish

@@ -10,19 +10,9 @@
 # deterministic export and its manifest (N). Zero model tokens, offline, fake HOME.
 # Run: bash ~/.claude/concord/tests/govern_view_test.sh [A-N]...   (no letter = every letter; exit 0 = every check passed)
 #      bash ~/.claude/concord/tests/govern_view_test.sh --fixtures DIR   (write the fixture trees into DIR and exit)
-set -u
-SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
-T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/govern-view-test.XXXXXX")" && pwd -P)"; export T
+. "$(dirname "$0")/lib.sh"; [ "${1:-}" = --fixtures ] || sections "A B C D E F G H I J K L M N" "$@"; fixture --only govern.py
 trap 'chmod -R u+rwx "$T" 2> /dev/null; rm -rf "$T"' EXIT
-mkdir -p "$T/concord" "$T/home"
-[ -f "$SRC/govern.py" ] && bash "$SRC/tests/copy_concord.sh" "$T/concord" --only govern.py
-# The /usr/bin git and python3 are xcrun shims that print cache warnings inside the macOS sandbox: prefer the real ones.
-XDEV="$(xcode-select -p 2>/dev/null)"; [ -n "$XDEV" ] && [ -x "$XDEV/usr/bin/git" ] && [ -x "$XDEV/usr/bin/python3" ] && export PATH="$XDEV/usr/bin:$PATH"
-export HOME="$T/home"
 PY="$(command -v python3)"
-pass=0; fail=0
-ok(){ pass=$((pass+1)); echo "  ok   $1"; }
-bad(){ fail=$((fail+1)); echo "  FAIL $1"; }
 t(){ local name=$1; shift; if "$@" > /dev/null 2>&1; then ok "$name"; else bad "$name"; fi; }
 eq(){ [ "$1" = "$2" ]; }
 starts(){ case "$1" in "$2"*) return 0;; esac; return 1; }
@@ -283,11 +273,9 @@ if [ "${1:-}" = "--fixtures" ]; then
   mkdir -p "$2" && "$PY" -I -B "$T/mkfix.py" "$(cd "$2" && pwd -P)/fixtures" && echo "fixtures in $2/fixtures" && exit 0
   exit 1
 fi
-SEL="${*:-ABCDEFGHIJKLMN}"
-sel(){ case "$SEL" in *$1*) return 0;; esac; return 1; }
 
 FX="$T/fx"; mkdir -p "$FX"
-"$PY" -I -B "$T/mkfix.py" "$FX" || { echo "setup failed: fixtures"; exit 1; }
+"$PY" -I -B "$T/mkfix.py" "$FX" || setup_failed "fixtures"
 R="$FX/repo"; REC="$R/.git/concord"
 view(){ "$PY" -B "$T/concord/govern.py" view "$@"; }
 
@@ -511,7 +499,7 @@ PY
 # code a q.py run of its own gives; j, at, isoat and tree_sum ask it too. A question unanswered after 120 s stops it.
 # q reads the whole answer before it prints it, so a reader that stops early (grep -q) leaves nothing in the pipe; two
 # questions must never be asked at once (not in two parts of one pipeline): they share the pipe.
-mkfifo "$T/q.in" "$T/q.out" || { echo "setup failed: the query pipes"; exit 1; }
+mkfifo "$T/q.in" "$T/q.out" || setup_failed "the query pipes"
 "$PY" -I -B "$T/q.py" serve < "$T/q.in" > "$T/q.out" & QP=$!
 exec 7> "$T/q.in" 8< "$T/q.out"
 q(){ local line out=
@@ -661,7 +649,6 @@ if sel H; then echo "H: cutoff, provable from a snapshot"
   P="$(sp "$T/h" "$TE")"; RE=$(j runs E_p1)
   t "H the run closed before the snapshot shows closed, awaiting a verdict" eq "$(q runattr "$P" "$RE" data-state)" closed-awaiting-verdict
   t "H the executor usage in the snapshot is kept" eq "$(q fact "$P" "$RE" executor_tokens)" 4242
-  # (H no frontier tokens are shown) the snapshot holds none to show; keepers: govern_view "I the frontier tokens of the later verdict are withheld" and, for a read of the live records instead, "H the run closed before the snapshot shows closed, awaiting a verdict"
   t "H without --at, a snapshot's cutoff moves back to its capture time and says so" eq "$(q attrs "$SV/index.html" p cutoff data-moved)" yes
   hz=$(q attrs "$SV/index.html" p cutoff data-horizon)
   t "H ... the cutoff is the capture time" eq "$(q attrs "$SV/index.html" p cutoff data-cutoff)/$hz" "$hz/$(q attrs "$T/h/index.html" p cutoff data-cutoff)$([ "$hz" = - ] && echo /none)"
@@ -765,5 +752,4 @@ if sel N; then echo "N: deterministic export and its manifest"
     eq "$(cat "$T/outside1.txt" "$T/outside2.txt" | tr '\n' ' ')$(test -L "$T/n1/index.html" || test -L "$T/n1/.govern-view" || test ! -f "$T/n1/index.html" || test ! -f "$T/n1/.govern-view" || echo replaced)" "theirs theirs replaced"
 fi
 
-echo "passed $pass, failed $fail"
-[ "$fail" = 0 ]
+finish

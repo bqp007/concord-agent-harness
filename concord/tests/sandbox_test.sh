@@ -5,29 +5,16 @@
 # actually blocks (functional — needs a real sandbox-exec, so SKIPped when nested Seatbelt refuses apply, as it
 # does inside the Claude Code sandbox). No network, no real OpenCode binary.
 # E = the executor's environment: an allow-list of names, not the parent's whole environment.
-# Run: bash ~/.claude/concord/tests/sandbox_test.sh [WPSFE]   (exit 0 = every selected check passed).
-set -u
-SEL="${1:-WPSFE}"
-SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
-T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/sandbox-test.XXXXXX")" && pwd -P)"; export T
-trap 'rm -rf "$T"' EXIT
-mkdir -p "$T/bin" "$T/concord" "$T/home/.claude" "$T/octmp"
-bash "$SRC/tests/copy_concord.sh" "$T/concord" '*.sb'
+# Run: bash ~/.claude/concord/tests/sandbox_test.sh [W P S F E]   (exit 0 = every selected check passed).
+. "$(dirname "$0")/lib.sh"; sections "W P S F E" "$@"; fixture '*.sb'
+mkdir "$T/octmp"
 # A fake opencode binary so build_command resolves a path in --dry-run (never executed here).
 printf '#!/bin/sh\necho fake-opencode\n' > "$T/bin/opencode"; chmod +x "$T/bin/opencode"
-XDEV="$(xcode-select -p 2>/dev/null)"; [ -n "$XDEV" ] && [ -x "$XDEV/usr/bin/git" ] && [ -x "$XDEV/usr/bin/python3" ] && export PATH="$XDEV/usr/bin:$PATH"
-export PATH="$T/bin:$PATH" HOME="$T/home"
 # Keep OpenCode's temp allowance narrow and OUTSIDE the suite's own tmp, so the "write outside" target ($HOME)
 # is not transitively allowed by a broad $TMPDIR write rule.
 export TMPDIR="$T/octmp"
-DP="python3 $T/concord/concord.py"
-R="$T/repo"
-. "$(dirname "$0")/lib.sh"
-pass=0; fail=0; skip=0
-ok(){ pass=$((pass+1)); echo "  ok   $1"; }
-bad(){ fail=$((fail+1)); echo "  FAIL $1"; }
+skip=0
 skp(){ skip=$((skip+1)); echo "  SKIP $1"; }
-sel(){ case "$SEL" in *$1*) return 0;; esac; return 1; }
 # Parse the JSON argv printed on the `cmd: ` line of a --dry-run.
 cmdjson(){ sed -n 's/^cmd: //p' "$T/out.txt" | tail -1; }
 pyarr(){ cmdjson | python3 -I -c "import json,sys$1" 2>/dev/null; }
@@ -35,7 +22,7 @@ has_sbx(){ pyarr "
 a=json.load(sys.stdin)
 print('Y' if any(x.endswith('sandbox-exec') for x in a) else 'N')"; }
 
-mkdir -p "$R" && ( cd "$R" && git init -q -b main && git config user.email t@t && git config user.name t
+mkdir -p "$R" && ( cd "$R" && git init -q
   printf 'x = 1\n' > a.py; printf '.claude/\n' > .gitignore
   cat > PLAN_OC.md <<'P'
 # Plan
@@ -45,8 +32,8 @@ Files: a.py
 Acceptance:
 - `grep -q x a.py`
 P
-  git add -A && git commit -qm init ) || { echo "setup failed"; exit 1; }
-approve PLAN_OC.md "$R" || exit 1
+  git add -A && git commit -qm init ) || setup_failed "the repository"
+approve PLAN_OC.md "$R"
 
 dry(){ $DP 1 --plan PLAN_OC.md --via opencode --model opencode/flash --dry-run --no-baseline --repo "$R" "$@" > "$T/out.txt" 2>&1; }
 # drykeep KEY [ARGS]: the dry run with ARGS, made once per KEY and shared by every section that reads it (the same
@@ -158,8 +145,8 @@ if sel E; then echo "== E. the executor's environment is an allow-list"
 printf '#!/bin/sh\nenv > "$T/seen_qwen"\n' > "$T/bin/qwen"; printf '#!/bin/sh\nenv > "$T/seen_pi"\n' > "$T/bin/pi"; chmod +x "$T/bin/qwen" "$T/bin/pi"
 AWS_SECRET_ACCESS_KEY=leak-aws-7 MY_PRIVATE_TOKEN=leak-tok-8 LC_ALL=C XDG_CACHE_HOME="$T/xdg" \
   $DP 1 --plan PLAN_OC.md --via qwen --model fake/m --no-baseline --repo "$R" > "$T/out.txt" 2>&1
-grep -q '^DELEGATE RESULT' "$T/out.txt" && [ -f "$T/seen_qwen" ] || { echo "setup failed: the qwen run did not start"; cat "$T/out.txt"; exit 1; }
-RQ=$(sed -n 's/^DELEGATE RESULT \([^ ]*\).*/\1/p' "$T/out.txt" | head -1)
+grep -q '^DELEGATE RESULT' "$T/out.txt" && [ -f "$T/seen_qwen" ] || setup_failed "the qwen run did not start" "$T/out.txt"
+RQ=$(rid)
 ! grep -q 'leak-aws-7\|leak-tok-8' "$T/seen_qwen" && ok "E.1 an executor started with AWS_SECRET_ACCESS_KEY and another secret in the parent does not see either" || bad "E.1 the executor saw a parent secret: $(grep -c 'leak-' "$T/seen_qwen") line(s)"
 miss=""; for want in PATH HOME LC_ALL XDG_CACHE_HOME; do grep -q "^$want=" "$T/seen_qwen" || miss="$miss $want"; done
 [ -z "$miss" ] && ok "E.2 it still sees the base names (PATH, HOME, LC_*, XDG_*)" || bad "E.2 base names missing:$miss"
@@ -168,9 +155,9 @@ $DP 1 --plan PLAN_OC.md --via pi --model opencode-go/x --no-baseline --no-sandbo
 [ -f "$T/seen_pi" ] && grep -q '^PI_OFFLINE=1$' "$T/seen_pi" && grep -q '^PI_CODING_AGENT_DIR=' "$T/seen_pi" \
   && ok "E.3 a pi executor still sees the names concord.py sets for pi (PI_OFFLINE, PI_CODING_AGENT_DIR)" || { bad "E.3 pi names missing"; tail -3 "$T/out.txt"; cat "$T/seen_pi" 2> /dev/null | head -3; }
 # E.4: the report lists a run of a harness with no sandbox wrapper (the stub qwen) beside a pi run started with --no-sandbox
-RP=$(sed -n 's/^DELEGATE RESULT \([^ ]*\).*/\1/p' "$T/out.txt" | head -1)
-for r in "$RQ" "$RP"; do $DP --verdict "$r" PASS --repo "$R" > "$T/v.txt" 2>&1 || { echo "setup failed: PASS of run '$r'"; cat "$T/v.txt"; exit 1; }; done
-$DP --report --plan PLAN_OC.md --repo "$R" > "$T/rep.txt" 2>&1; REP=$(sed -n 's/^report: //p' "$T/rep.txt" | head -1); [ -f "$REP" ] || { echo "setup failed: --report"; cat "$T/rep.txt"; exit 1; }
+RP=$(rid)
+for r in "$RQ" "$RP"; do $DP --verdict "$r" PASS --repo "$R" > "$T/v.txt" 2>&1 || setup_failed "PASS of run '$r'" "$T/v.txt"; done
+$DP --report --plan PLAN_OC.md --repo "$R" > "$T/rep.txt" 2>&1; REP=$(after report: "$T/rep.txt"); [ -f "$REP" ] || setup_failed "--report" "$T/rep.txt"
 OV=$(sed -n '/^## Overrides/,/^## [^O]/p' "$REP")
 echo "$OV" | grep -F "$RP" | grep -qi "unsandboxed executor run" || { echo "setup failed: the pi --no-sandbox run is not listed under Overrides"; echo "$OV"; exit 1; }
 echo "$OV" | grep -F "$RQ" | grep -qi "unsandboxed executor run" \

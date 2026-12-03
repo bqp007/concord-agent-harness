@@ -23,108 +23,28 @@
 # No network: fake gh, fake qwen reviewer and executor, a local bare repository as the remote.
 # Run: bash ~/.claude/concord/tests/prgate_test.sh [SECTION...]   (exit 0 = every check passed; SECTION numbers run
 # those sections only, --sections prints them all; run_all.sh starts the suite in parts this way)
-set -u
-ALL="1 2 3 4 5 7 8 9 11 12 13 14 15 16 17 18 19 20 21"
-[ "${1:-}" = --sections ] && { echo "$ALL"; exit 0; }
-SEL=" ${*:-$ALL} "
-for k in $SEL; do case " $ALL " in *" $k "*) ;; *) echo "unknown section: $k (sections: $ALL)"; exit 2;; esac; done
-case "$SEL" in *" 16 "*) case "$SEL" in *" 13 "*) ;; *) echo "section 16 needs section 13 (PR 113 and PLAN_R13)"; exit 2;; esac;; esac
-sel(){ case "$SEL" in *" $1 "*) return 0;; esac; return 1; }
-SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
-T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/prgate-test.XXXXXX")" && pwd -P)"; export T
-trap 'rm -rf "$T"' EXIT
-mkdir -p "$T/bin" "$T/concord" "$T/home/.claude"
-bash "$SRC/tests/copy_concord.sh" "$T/concord" govern.py
-REFUSAL='Error: Free usage limit reached. Subscribe to OpenCode Go to keep going: https://opencode.ai/go'; export REFUSAL
-cat > "$T/bin/qwen" <<'Q'
-#!/bin/sh
-echo ran >> "$T/qwen_calls"; pwd -P > "$T/qwen_cwd"
-if [ -n "${FAKE_REFUSE:-}" ]; then printf '> build . fake\n%s\n' "$REFUSAL"; exit 1; fi
-if [ -n "${FAKE_ACTIONS:-}" ]; then sh -c "$FAKE_ACTIONS"; exit 0; fi
-cat "${FAKE_JSON:-$T/clean.txt}"
-Q
-cat > "$T/bin/gh" <<'G'
-#!/bin/sh
-[ "$1" = pr ] && [ "$2" = view ] || exit 1
-n=$(printf '%s' "$3" | sed -E 's|.*/pull/||; s|.*#||')
-[ -f "$T/pr$n.json" ] || { echo "no pull requests found for $3" >&2; exit 1; }
-cat "$T/pr$n.json"; [ -f "$T/pr$n.next" ] && mv "$T/pr$n.next" "$T/pr$n.json"; exit 0
-G
-chmod +x "$T/bin/qwen" "$T/bin/gh"
-# Prefer the developer dir's real git/python3 over the /usr/bin xcrun shims (they print cache errors in the sandbox).
-XDEV="$(xcode-select -p 2>/dev/null)"; [ -n "$XDEV" ] && [ -x "$XDEV/usr/bin/git" ] && [ -x "$XDEV/usr/bin/python3" ] && export PATH="$XDEV/usr/bin:$PATH"
-export PATH="$T/bin:$PATH" HOME="$T/home"
+. "$(dirname "$0")/lib.sh"; sections "1 2 3 4 5 7 8 9 11 12 13 14 15 16 17 18 19 20 21" "$@"; fixture govern.py
+! sel 16 || sel 13 || { echo "section 16 needs section 13 (PR 113 and PLAN_R13)"; exit 2; }
+. "$SRC/tests/lib_pr.sh"; origin 'printf "readme\n" > README; printf "c = 1\n" > core.py; printf "o = 1\n" > old.py; printf "d = 1\n" > docs.txt; printf "x = 1\n" > m.py'
+NOTES="$T/concord/repo-notes/clone.md"
 export CONCORD_PR_HEAD_WAIT_S=0     # gh's head and the pull ref are compared again at once (section 16 refuses on purpose)
-DP="python3 $T/concord/concord.py"
-O="$T/origin.git"; C="$T/clone"; RUNS="$C/.git/concord"; NOTES="$T/concord/repo-notes/clone.md"
-. "$(dirname "$0")/lib.sh"
-pass=0; fail=0
-ok(){ pass=$((pass+1)); echo "  ok   $1"; }
-bad(){ fail=$((fail+1)); echo "  FAIL $1"; }
-has(){ grep -F -- "$1" "$T/out.txt" > /dev/null; }
-calls(){ [ -f "$T/qwen_calls" ] && wc -l < "$T/qwen_calls" | tr -d ' ' || echo 0; }
-printf 'REVIEW-JSON\n{"findings": [], "clauses": [], "tests": [], "verdict": "CLEAN"}\nEND-REVIEW-JSON\n' > "$T/clean.txt"
-finding(){ printf 'REVIEW-JSON\n{"findings": [{"severity": "%s", "path": "%s", "line": 1, "problem": "wrong constant", "fix": "use 2", "repro": {"input": "x", "expected": "2", "actual": "1"}}], "clauses": [], "tests": [], "verdict": "FIX"}\nEND-REVIEW-JSON\n' "$1" "$2" > "$3"; }
-finding HIGH a.py "$T/high_a.txt"; finding BLOCKER a.py "$T/block_a.txt"
-printf 'REVIEW-JSON\n{"findings": [], "clauses": [{"clause": "Purpose", "status": "FAIL", "note": "does not do what it says"}], "tests": [], "verdict": "CLEAN"}\nEND-REVIEW-JSON\n' > "$T/clause_fail.txt"
-printf 'REVIEW-JSON\n{"findings": [{"severity": "MEDIUM", "path": "m.py", "line": 1, "problem": "style", "fix": "rename", "repro": {"input": "x", "expected": "2", "actual": "1"}}], "clauses": [], "tests": [], "verdict": "FIX"}\nEND-REVIEW-JSON\n' > "$T/medium.txt"
-
-git init -q --bare -b main "$O" && git clone -q "$O" "$C" 2> /dev/null || { echo "setup failed: repos"; exit 1; }
-( set -e; cd "$C"; git config user.email t@t; git config user.name t
-  printf 'readme\n' > README; printf 'c = 1\n' > core.py; printf 'o = 1\n' > old.py; printf 'd = 1\n' > docs.txt; printf 'x = 1\n' > m.py
-  printf '.claude/\n' > .gitignore; git add -A; git commit -qm init; git push -q origin main ) \
-  || { echo "setup failed: main"; exit 1; }
-hd(){ git -C "$O" rev-parse "refs/pull/$1/head"; }
-prjson(){ printf '{"baseRefName": "%s", "headRefName": "pr%s", "headRefOid": "%s", "title": "t", "body": "b"}\n' "${2:-main}" "$1" "$(hd "$1")" > "$T/pr$1.json"; }
-# newpr N FILE TEXT [FILE TEXT ...]: PR N adds each FILE holding TEXT on top of main (contents unique per PR); pushpr N FILE TEXT: a fix commit on it
-newpr(){ local n=$1; shift; ( set -e; cd "$C"; git checkout -q main; git checkout -qb "pr$n"
-  while [ $# -ge 2 ]; do printf '%s\n' "$2" > "$1"; shift 2; done
-  git add -A; git commit -qm "pr$n"; git push -qf origin "HEAD:refs/pull/$n/head"; git checkout -q main; git branch -qD "pr$n" ) \
-  || { echo "setup failed: pr$n"; exit 1; }
-  prjson "$n"; }
-pushpr(){ ( set -e; cd "$C"; git fetch -q origin "refs/pull/$1/head"; git checkout -q FETCH_HEAD; printf '%s\n' "$3" > "$2"
-  git add -A; git commit -qm fix; git push -q origin "HEAD:refs/pull/$1/head"; git checkout -q main ) || { echo "setup failed: push $1"; exit 1; }
-  prjson "$1"; }
-# runpr N RISK FILES ACTIONS [BRANCH] (PASSIT=1 records the run's PASS before it is committed): a Concord run (fake executor, Risk RISK, plan marker PLAN-MARK-N) of FILES on a branch of the clone,
-# committed and pushed as PR N's head; BRANCH (default prN) is the branch the run is recorded on; PRE (a shell command, default none)
-# runs on the new branch and is committed before the run starts (an unrecorded change of the PR); MID (a shell command,
-# default none, $RUNID set, output to $T/mid.txt) runs after the run and before the commit
-runpr(){ local n=$1 risk=$2 files=$3 actions=$4 br=${5:-pr$1}
-  mkdir -p "$C/.claude"; printf '# Plan\n## Phase 1 - run %s\nExecutor: deepseek-flash\nRisk: %s\nPurpose: PLAN-MARK-%s\nFiles: %s\nAcceptance:\n- `true`\n' "$n" "$risk" "$n" "$files" > "$C/.claude/PLAN_$n.md"
-  ( set -e; cd "$C"; git checkout -q main; git checkout -qb "$br"; if [ -n "${PRE:-}" ]; then sh -c "$PRE"; git add -A; git commit -qm "before run $n"; fi ) \
-    || { echo "setup failed: branch $br"; exit 1; }
-  approve ".claude/PLAN_$n.md" "$C" || exit 1
-  FAKE_ACTIONS="$actions" $DP 1 --plan ".claude/PLAN_$n.md" --via qwen --model fake/m --no-baseline --repo "$C" > "$T/out.txt" 2>&1
-  RUNID=$(sed -n 's/^DELEGATE RESULT \([^ ]*\).*/\1/p' "$T/out.txt" | head -1); [ -n "$RUNID" ] || { echo "setup failed: run for PR $n"; cat "$T/out.txt"; exit 1; }
-  if [ -n "${PASSIT:-}" ]; then $DP --verdict "$RUNID" PASS --repo "$C" > "$T/passit.txt" 2>&1 || { echo "setup failed: PASS of the run for PR $n"; cat "$T/passit.txt"; exit 1; }; fi
-  if [ -n "${MID:-}" ]; then eval "$MID" || { echo "setup failed: MID of the run for PR $n"; cat "$T/mid.txt" 2>/dev/null; exit 1; }; fi
-  ( set -e; cd "$C"; git add -A; git commit -qm "run $n"; git push -qf origin "HEAD:refs/pull/$n/head"; git checkout -q main; git branch -qD "$br" ) || { echo "setup failed: commit $n"; exit 1; }
-  prjson "$n"; }
-# flash N MODEL [ARGS]: a fake-model PR review
-flash(){ local n=$1 m=$2; shift 2; $DP --review-pr "$n" --via qwen --model "$m" "$@" --repo "$C" > "$T/out.txt" 2>&1; }
-# opus N TIER NAME ANSWER [ARGS]: an Opus packet at TIER (ARGS: --files, --exclude, --user-approved, --delta), answered with ANSWER, recorded as NAME
-opus(){ local n=$1 t=$2 name=$3 ans=$4; shift 4
-  $DP --review-pr "$n" --packet --tier "$t" "$@" --repo "$C" > "$T/out.txt" 2>&1
-  PK=$(sed -n 's/^PACKET \([^ ]*\).*/\1/p' "$T/out.txt" | head -1)
-  [ -n "$PK" ] || { echo "    (no packet for PR $n: $(tail -1 "$T/out.txt"))"; return 1; }
-  cp "$ans" "$T/ans.txt"; sign "$T/ans.txt" "$PK"
-  $DP --review-record "$(basename "$(dirname "$PK")")" --reviewer "$name" --file "$T/ans.txt" --repo "$C" > "$T/rec.txt" 2>&1; }
-st(){ $DP --pr-status "$1" --repo "$C" > "$T/out.txt" 2>&1; RC=$?; }
+echo 'Error: Free usage limit reached. Subscribe to OpenCode Go to keep going: https://opencode.ai/go' > "$T/refusal.txt"
+answer "$T/high_a.txt" "$(finding HIGH a.py)"; answer "$T/block_a.txt" "$(finding BLOCKER a.py)"; answer "$T/medium.txt" "$(finding MEDIUM m.py)"
+answer "$T/clause_fail.txt" "" '{"clause": "Purpose", "status": "FAIL", "note": "does not do what it says"}'
 # refused RC: the --review-pr --packet call that wrote $T/out.txt refused its --tier as too low (exit 2, the message, no packet)
 refused(){ [ "$1" -eq 2 ] && grep -qF "is below the needed tier of" "$T/out.txt" && ! grep -q '^PACKET' "$T/out.txt"; }
 # mfinding SEV PATH MARK OUT: an answer with one finding of SEV on PATH whose problem text and reproduction hold MARK
-mfinding(){ printf 'REVIEW-JSON\n{"findings": [{"severity": "%s", "path": "%s", "line": 1, "problem": "%s-problem", "fix": "use 2", "repro": {"input": "%s-in", "expected": "%s-exp", "actual": "%s-act"}}], "clauses": [], "tests": [], "verdict": "FIX"}\nEND-REVIEW-JSON\n' "$1" "$2" "$3" "$3" "$3" "$3" > "$4"; }
+mfinding(){ answer "$4" "{\"severity\": \"$1\", \"path\": \"$2\", \"line\": 1, \"problem\": \"$3-problem\", \"fix\": \"use 2\",
+  \"repro\": {\"input\": \"$3-in\", \"expected\": \"$3-exp\", \"actual\": \"$3-act\"}}"; }
 # resolves FINDING EVIDENCE OUT: a CLEAN answer that resolves FINDING (yes) with EVIDENCE
 resolves(){ printf 'REVIEW-JSON\n{"findings": [], "clauses": [], "tests": [], "verdict": "CLEAN", "resolutions": [{"finding": "%s", "fixed": "yes", "evidence": "%s"}]}\nEND-REVIEW-JSON\n' "$1" "$2" > "$3"; }
 # forkpr N SHA FILE TEXT: a new commit on top of SHA (a commit of the clone), pushed as PR N's head in place of the old head
-forkpr(){ ( set -e; cd "$C"; git checkout -q --detach "$2"; printf '%s\n' "$4" > "$3"; git add -A; git commit -qm "fork $1"
-  git push -qf origin "HEAD:refs/pull/$1/head"; git checkout -q main ) || { echo "setup failed: forkpr $1"; exit 1; }
-  prjson "$1"; }
+forkpr(){ git -C "$C" checkout -q --detach "$2"; push "$1" "fork $1" "$3" "$4"; }
 
 if sel 1; then
 echo "== 1 a provider refusal is no review"
 newpr 51 a.py 'a = 51'
-C0=$(calls); FAKE_REFUSE=1 flash 51 fake/m --tier medium; RC1=$?; cp "$T/out.txt" "$T/r51.txt"; st 51
+C0=$(calls); FAKE_JSON=$T/refusal.txt FAKE_RC=1 flash 51 fake/m --tier medium; RC1=$?; cp "$T/out.txt" "$T/r51.txt"; st 51
 # what the refused review left on its run: run folders, review entries of any verdict, a `review` field (none of either)
 MJ51=$(python3 -I -c 'import json,sys; ms=[json.load(open(f)) for f in sys.argv[1:]]
 print(len(ms), sum(len(m.get("reviews") or []) for m in ms), any("review" in m for m in ms))' "$RUNS"/pr51-*/meta.json 2>&1)
@@ -134,10 +54,6 @@ print(len(ms), sum(len(m.get("reviews") or []) for m in ms), any("review" in m f
   || { bad "1 refused --review-pr rc=$RC1 status rc=$RC calls=$(( $(calls) - C0 )) run folders/entries/review field: $MJ51"; tail -3 "$T/r51.txt"; tail -2 "$T/out.txt"; }
 grep -q "^NOT GRADED: no run graded a candidate" "$T/out.txt" \
   && ok "19 a head in a repository where no run passed on a candidate prints NOT GRADED: no run graded a candidate" || { bad "19 no NOT GRADED line without runs"; cat "$T/out.txt"; }
-# --review of a phase run refused (exit 9, nothing on the run): the refusal is run_model_review's, which --review and
-# --review-pr share; the first check of this section ("1 --review-pr refused ...") reads every review entry of its run,
-# and delegate_test.sh "a pi review that fails with a bare provider limit is a refusal (exit 9, nothing recorded: no
-# review field or entry on the run)" reads the phase run's review field, which only --review sets
 printf 'REVIEW-JSON\n{"findings": [{"severity": "HIGH", "problem": "the needle usage limit exceeded is matched anywhere"\n' > "$T/quote.txt"
 newpr 60 a.py 'a = 60'; C0=$(calls); FAKE_JSON="$T/quote.txt" flash 60 fake/m --tier medium; RC=$?
 [ $RC -ne 9 ] && ! has "PROVIDER LIMIT" && [ "$(calls)" = "$((C0+2))" ] \
@@ -158,8 +74,6 @@ fi
 
 if sel 3; then
 echo "== 3 REVIEWED only when every file is covered at its needed tier; exit 0 only then"
-# a review of a.py alone leaves b.py UNREVIEWED (exit 1): the next check's first status (opus55 on a.py, flash on b.py)
-# and section 7's "words that only contain a.py inside another name (skip data.py) waive nothing" (b.py alone reviewed)
 newpr 57 a.py 'a = 57' b.py 'b = 57'
 opus 57 high concord:reviewer-opus55 "$T/clean.txt" --files a.py; flash 57 fake/m --tier high --files b.py; st 57; S1=$(cat "$T/out.txt"); RC1=$RC
 opus 57 high concord:reviewer-opus55 "$T/clean.txt" --files b.py; st 57
@@ -168,9 +82,7 @@ case "$S1" in *"UNREVIEWED"*"b.py"*) [ $RC1 -eq 1 ] && has "REVIEWED at" && [ $R
   || { bad "3 tier per group, after the second opus55 review rc=$RC1/$RC"; tail -3 "$T/out.txt"; };;
   *) bad "3 tier per group: $(printf '%s' "$S1" | tail -1)";; esac
 newpr 63 m.py 'm = 63'
-# a clean opus55 review of every file is REVIEWED (exit 0): section 9's "a qualified PR review then covers it: REVIEWED
-# (exit 0)" (one review of the whole PR) and the check above (one review per file group); this clean review of PR 63
-# stays as the packet below and the earlier answer of the last check of the section
+# this clean review of PR 63 is the packet below and the earlier answer of the section's last check
 opus 63 medium concord:reviewer-opus55 "$T/clean.txt"
 TREE=$(sed -n 's/^REPOSITORY (read-only, head [0-9a-f]*): //p' "$PK" | head -1)
 [ -n "$TREE" ] && [ "$(cat "$TREE/m.py" 2>/dev/null)" = "m = 63" ] && [ "$(cat "$TREE/README" 2>/dev/null)" = "readme" ] \
@@ -185,7 +97,7 @@ printf 'outside v1\n' > "$T/outside131.txt"
   ln -s "$T/outside131.txt" abs.txt; ln -s ../../outside131.txt up.txt; ln -s m.py in.txt
   mkdir t p; printf 't\n' > t/f; ln -s ../t p/q; ln -s p/q/../.. chain   # chain stays inside on paper, leaves through p/q
   git add -A; git commit -qm pr131; git push -qf origin HEAD:refs/pull/131/head; git checkout -q main; git branch -qD pr131 ) \
-  || { echo "setup failed: pr131"; exit 1; }
+  || setup_failed "pr131"
 prjson 131
 opus 131 medium concord:reviewer-opus55 "$T/clean.txt"; TREE=$(sed -n 's/^REPOSITORY (read-only, head [0-9a-f]*): //p' "$PK" | head -1)
 printf 'outside v2\n' > "$T/outside131.txt"
@@ -208,13 +120,13 @@ fi
 
 if sel 4; then
 echo "== 4 a low-tier PR reaches REVIEWED at low; owner/repo#N uses the remote that names it"
-PASSIT=1 runpr 61 low docs.txt "echo 'd = 61' > docs.txt"
+VERDICT=PASS runpr 61 low docs.txt "echo 'd = 61' > docs.txt"
 FAKE_JSON="$T/medium.txt" flash 61 fake/m --tier low; RC1=$?; st 61
 [ $RC1 -eq 0 ] && has "REVIEWED at low" && [ $RC -eq 0 ] && ok "4 a PR whose run was Risk: low and passed, a flash review at low with only a MEDIUM: REVIEWED at low (the MEDIUM does not hold the gate)" \
   || { bad "4 low PR rc=$RC1/$RC"; tail -3 "$T/out.txt"; }
 newpr 64 r.py 'r = 64'
 git -C "$C" remote set-url origin https://github.com/other/repo.git && git -C "$C" remote add harness https://github.com/me/kit.git \
-  && git -C "$C" config "url.$O.insteadOf" https://github.com/me/kit.git || { echo "setup failed: remotes"; exit 1; }
+  && git -C "$C" config "url.$O.insteadOf" https://github.com/me/kit.git || setup_failed "remotes"
 $DP --review-pr me/kit#64 --via qwen --model fake/m --tier medium --repo "$C" > "$T/out.txt" 2>&1; RC=$?
 [ $RC -eq 0 ] && has "PR REVIEW" && ok "4 owner/repo#N fetches from the remote that names it, not origin" || { bad "4 any remote rc=$RC"; tail -3 "$T/out.txt"; }
 git -C "$C" config --add "url.$O.insteadOf" https://github.com/other/repo.git
@@ -230,9 +142,6 @@ has "FINDINGS OPEN (F1" && [ $RC -eq 1 ] && ok "4 an open finding of a 3.0.0 led
 git -C "$C" remote set-url origin "$O"; git -C "$C" config --unset-all "url.$O.insteadOf"; git -C "$C" remote remove harness
 fi
 
-# Section 6 (a CLEAN after a BLOCKER at the same head) was merged into sections 2 (a BLOCKER that a CLEAN at the same
-# head does not replace) and 5 (the same reviewer's CLEAN at the same head closes nothing); a review of a later head
-# that resolves a clause FAIL is section 15's last check.
 if sel 5; then
 echo "== 5 a clause marked FAIL is an open finding; a clean answer at the same head does not close it"
 newpr 71 a.py 'a = 71'
@@ -273,19 +182,19 @@ done
 # the base branch moves and is merged into the PR (GitHub's Update branch): the merge base passes the run's start
 ( set -e; cd "$C"; git checkout -q main; printf 'readme 2\n' > README; git commit -qam "main moves"; git push -q origin main
   git fetch -q origin refs/pull/90/head; git checkout -q FETCH_HEAD; git merge -q --no-edit main; git push -q origin HEAD:refs/pull/90/head
-  git checkout -q main ) || { echo "setup failed: base merge into PR 90"; exit 1; }
+  git checkout -q main ) || setup_failed "base merge into PR 90"
 prjson 90
 $DP --review-pr 90 --packet --tier medium --files core.py --repo "$C" > "$T/out.txt" 2>&1; RC=$?
 refused $RC && ok "8 after the base branch is merged into the PR, core.py still needs high: --tier medium is refused" || { bad "8 a base merge dropped the Risk: high run rc=$RC"; tail -2 "$T/out.txt"; }
 # a Risk: high run starts from a PR commit; the PR is then rebased onto the moved base, which rewrites that commit
 printf '# Plan\n## Phase 1 - run 92\nExecutor: deepseek-flash\nRisk: high\nPurpose: PLAN-MARK-92\nFiles: core.py\nAcceptance:\n- `true`\n' > "$C/.claude/PLAN_92.md"
-( set -e; cd "$C"; git checkout -q main; git checkout -qb pr92; printf 'p = 92\n' > p92.py; git add p92.py; git commit -qm "pr92 first" ) || { echo "setup failed: pr92"; exit 1; }
-approve ".claude/PLAN_92.md" "$C" || exit 1
+( set -e; cd "$C"; git checkout -q main; git checkout -qb pr92; printf 'p = 92\n' > p92.py; git add p92.py; git commit -qm "pr92 first" ) || setup_failed "pr92"
+approve ".claude/PLAN_92.md" "$C"
 FAKE_ACTIONS="echo 'c = 92' > core.py" $DP 1 --plan ".claude/PLAN_92.md" --via qwen --model fake/m --no-baseline --repo "$C" > "$T/out.txt" 2>&1
-RUN92=$(sed -n 's/^DELEGATE RESULT \([^ ]*\).*/\1/p' "$T/out.txt" | head -1); [ -n "$RUN92" ] || { echo "setup failed: run 92"; cat "$T/out.txt"; exit 1; }
+RUN92=$(rid); [ -n "$RUN92" ] || setup_failed "run 92" "$T/out.txt"
 ( set -e; cd "$C"; git add -A; git commit -qm "run 92"; git checkout -q main; printf 'readme 3\n' > README; git commit -qam "main moves again"
   git push -q origin main; git checkout -q pr92; git rebase -q main; git push -qf origin "HEAD:refs/pull/92/head"; git checkout -q main
-  git branch -qD pr92 ) || { echo "setup failed: rebase pr92"; exit 1; }
+  git branch -qD pr92 ) || setup_failed "rebase pr92"
 prjson 92
 $DP --review-pr 92 --packet --tier medium --files core.py --repo "$C" > "$T/out.txt" 2>&1; RC=$?
 refused $RC && ok "8 after a rebase rewrites the commit a Risk: high run started from, core.py still needs high: --tier medium is refused" || { bad "8 a rebase dropped the Risk: high run rc=$RC"; tail -2 "$T/out.txt"; }
@@ -293,7 +202,7 @@ refused $RC && ok "8 after a rebase rewrites the commit a Risk: high run started
 # Both are run 92's folder (what a run writes) copied, with the fields the PR gate reads rewritten: run 631 (high) took
 # core.py from c = 1 to c = 631, run 632 (low) from c = 631 to c = 632; neither has a PASS. A copy that does not count
 # leaves core.py at medium, so the check below fails rather than passes.
-python3 -I -B - "$RUNS" "$RUN92" <<'PY' || { echo "setup failed: copies of run 92"; exit 1; }
+python3 -I -B - "$RUNS" "$RUN92" <<'PY' || setup_failed "copies of run 92"
 import hashlib, json, shutil, sys
 from pathlib import Path
 runs = Path(sys.argv[1]); src = runs / sys.argv[2]
@@ -311,7 +220,7 @@ for n, risk, start in ((631, "high", "c = 1\n"), (632, "low", "c = 631\n")):
                                         .replace("Risk: high", f"Risk: {risk}"))
 PY
 ( set -e; cd "$C"; git checkout -q main; git checkout -qb pr631; printf 'c = 632\n' > core.py; git commit -qam "runs 631 632"
-  git push -qf origin "HEAD:refs/pull/631/head"; git checkout -q main; git branch -qD pr631 ) || { echo "setup failed: push 631"; exit 1; }
+  git push -qf origin "HEAD:refs/pull/631/head"; git checkout -q main; git branch -qD pr631 ) || setup_failed "push 631"
 prjson 631
 $DP --review-pr 631 --packet --tier medium --files core.py --repo "$C" > "$T/out.txt" 2>&1; RC=$?
 refused $RC && ok "8 a Risk: high run whose result a Risk: low run edited before the commit still sets high: --tier medium is refused" \
@@ -320,37 +229,35 @@ refused $RC && ok "8 a Risk: high run whose result a Risk: low run edited before
 # changes that PRs 93, 191 and 192 each come close to: core.py c = 1 -> c = 930, gone.py (start copy 'g = 1') deleted,
 # launcher.sh 'run' -> 'run 2' left 0644. PR 93 comes from a new pr93.
 ( set -e; cd "$C"; git checkout -q main; printf 'g = 1\n' > gone.py; printf 'run\n' > launcher.sh; git add gone.py launcher.sh
-  git commit -qm "gone.py, launcher"; git push -q origin main ) || { echo "setup failed: gone.py and launcher.sh"; exit 1; }
+  git commit -qm "gone.py, launcher"; git push -q origin main ) || setup_failed "gone.py and launcher.sh"
 runpr 930 low 'core.py, gone.py, launcher.sh' "echo 'c = 930' > core.py; rm gone.py; printf 'run 2\n' > launcher.sh" pr93
 newpr 93 core.py 'c = 93'
 # The stale run has no PASS, so it could not lower a tier even if it counted: whether it counts shows in the packet,
 # which would hold its plan.
-$DP --review-pr 93 --packet --tier medium --repo "$C" > "$T/out.txt" 2>&1; PK=$(sed -n 's/^PACKET \([^ ]*\).*/\1/p' "$T/out.txt" | head -1)
+$DP --review-pr 93 --packet --tier medium --repo "$C" > "$T/out.txt" 2>&1; PK=$(pkt)
 [ -f "$PK" ] && grep -qF "No Concord run produced this PR; no plan clauses apply" "$PK" && ! grep -qF "PLAN-MARK-930" "$PK" \
   && ok "8 that run's plan stays out of the packet, which says no Concord run produced the PR" || { bad "8 stale run packet '$PK'"; tail -2 "$T/out.txt"; }
 
 # PR 191 deletes another version of gone.py ('g = 191') than the stale run's start copy: both ends are "missing"
 ( set -e; cd "$C"; git checkout -q main; git checkout -qb pr191; printf 'g = 191\n' > gone.py; git commit -qam "gone 191"; git rm -q gone.py; git commit -qm "pr191 deletes gone.py"
-  git push -qf origin "HEAD:refs/pull/191/head"; git checkout -q main; git branch -qD pr191 ) || { echo "setup failed: pr191"; exit 1; }
+  git push -qf origin "HEAD:refs/pull/191/head"; git checkout -q main; git branch -qD pr191 ) || setup_failed "pr191"
 prjson 191
-$DP --review-pr 191 --packet --tier medium --repo "$C" > "$T/out.txt" 2>&1; PK=$(sed -n 's/^PACKET \([^ ]*\).*/\1/p' "$T/out.txt" | head -1)
+$DP --review-pr 191 --packet --tier medium --repo "$C" > "$T/out.txt" 2>&1; PK=$(pkt)
 [ -f "$PK" ] && ! grep -qF "PLAN-MARK-930" "$PK" && ok "8 that run's deletion of another version of gone.py: its plan stays out of the packet" || { bad "8 deletion run packet '$PK'"; tail -2 "$T/out.txt"; }
 # the stale run left launcher.sh 0644 with bytes B; PR 192 makes it 0755 with the same bytes
 ( set -e; cd "$C"; git checkout -q main; git checkout -qb pr192; printf 'run 2\n' > launcher.sh; chmod 755 launcher.sh; git add launcher.sh; git commit -qm "pr192 launcher 0755"
-  git push -qf origin "HEAD:refs/pull/192/head"; git checkout -q main; git branch -qD pr192 ) || { echo "setup failed: pr192"; exit 1; }
+  git push -qf origin "HEAD:refs/pull/192/head"; git checkout -q main; git branch -qD pr192 ) || setup_failed "pr192"
 prjson 192
-$DP --review-pr 192 --packet --tier medium --repo "$C" > "$T/out.txt" 2>&1; PK=$(sed -n 's/^PACKET \([^ ]*\).*/\1/p' "$T/out.txt" | head -1)
+$DP --review-pr 192 --packet --tier medium --repo "$C" > "$T/out.txt" 2>&1; PK=$(pkt)
 [ -f "$PK" ] && ! grep -qF "PLAN-MARK-930" "$PK" && ok "8 that run's launcher.sh (0644; the PR's is 0755): its plan stays out of the packet" || { bad "8 mode run packet '$PK'"; tail -2 "$T/out.txt"; }
 
-# The runs below pass (PASSIT=1, or a recorded PASS), so each could lower the tier if its whole change were accounted for.
-# A run that changed A to B while the PR changed X to B is review_coverage_test.sh's "passed one whose A to B the PR made
-# by hand through X".
+# The runs below pass (VERDICT=PASS, or a recorded PASS), so each could lower the tier if its whole change were accounted for.
 # one passed Risk: low run edits two files, each next to unrecorded work of the PR: it changed cover2.txt X -> B, then an
 # unrecorded commit of the PR changed B -> C; a manual commit made launcher3.sh 0755 before the run edited its text, so
 # the run's start mode is not the merge base's. The refusal lists each file whose needed tier is above --tier low.
 ( set -e; cd "$C"; git checkout -q main; printf 'X\n' > cover2.txt; printf 'run\n' > launcher3.sh; git add cover2.txt launcher3.sh
-  git commit -qm "cover2, launcher3"; git push -q origin main ) || { echo "setup failed: cover2 and launcher3"; exit 1; }
-PASSIT=1 PRE='chmod 755 launcher3.sh' runpr 1970 low 'cover2.txt, launcher3.sh' "printf 'B\n' > cover2.txt; printf 'run 2\n' > launcher3.sh"
+  git commit -qm "cover2, launcher3"; git push -q origin main ) || setup_failed "cover2 and launcher3"
+VERDICT=PASS PRE='chmod 755 launcher3.sh' runpr 1970 low 'cover2.txt, launcher3.sh' "printf 'B\n' > cover2.txt; printf 'run 2\n' > launcher3.sh"
 pushpr 1970 cover2.txt C
 $DP --review-pr 1970 --packet --tier low --repo "$C" > "$T/out.txt" 2>&1; RC=$?; NEED=$(grep -F "is below the needed tier of" "$T/out.txt")
 refused $RC && case "$NEED" in *" cover2.txt (medium)"*) true;; *) false;; esac \
@@ -364,7 +271,7 @@ refused $RC && case "$NEED" in *" launcher3.sh (medium)"*) true;; *) false;; esa
 # (a watchdog without `timeout`: poll, then kill)
 ( set -e; cd "$C"; git checkout -q main; printf 'A\n' > stall.txt; git add stall.txt; git commit -qm "stall A"; git push -q origin main
   git checkout -qb pr198; for s in B A B C; do printf '%s\n' "$s" > stall.txt; git commit -qam "stall $s"; done
-  git push -qf origin "HEAD:refs/pull/198/head"; git checkout -q main; git branch -qD pr198 ) || { echo "setup failed: pr198"; exit 1; }
+  git push -qf origin "HEAD:refs/pull/198/head"; git checkout -q main; git branch -qD pr198 ) || setup_failed "pr198"
 prjson 198
 python3 - "$RUNS" <<'PY'
 import hashlib, json, os, sys
@@ -387,7 +294,7 @@ else wait "$PID"; RC=$?; refused $RC && grep -qF "needed tier of stall.txt (medi
 # merge base and Q at the head, and its own Risk: low run covers it (only the first name needs medium)
 ( set -e; cd "$C"; git checkout -q main; printf 'P\n' > guide.txt; printf 'P\n' > ':(top)guide.txt'; git add -A; git commit -qm "guide"; git push -q origin main
   git checkout -qb pr199; printf 'Q\n' > guide.txt; printf 'Q\n' > ':(top)guide.txt'; git add -A; git commit -qm "guide Q"; printf 'R\n' > ':(top)guide.txt'; git add -A; git commit -qm "guide R"
-  git push -qf origin "HEAD:refs/pull/199/head"; git checkout -q main; git branch -qD pr199 ) || { echo "setup failed: pr199"; exit 1; }
+  git push -qf origin "HEAD:refs/pull/199/head"; git checkout -q main; git branch -qD pr199 ) || setup_failed "pr199"
 prjson 199
 python3 - "$RUNS" <<'PY'
 import hashlib, json, os, sys
@@ -404,33 +311,32 @@ refused $RC && grep -qF "needed tier of :(top)guide.txt (medium): " "$T/out.txt"
   || { bad "8 a pathspec-named file read another file's state rc=$RC"; tail -2 "$T/out.txt"; }
 
 # a run made in a fork of the PR's worktree is the PR's run: it records the fork's origin branch and HEAD
-WT="python3 $T/concord/wt.py"
-$WT new T94 --no-fetch --branch pr94 --repo "$C" > "$T/new94.txt" 2>&1 || { echo "setup failed: wt new"; cat "$T/new94.txt"; exit 1; }
+$WT new T94 --no-fetch --branch pr94 --repo "$C" > "$T/new94.txt" 2>&1 || setup_failed "wt new" "$T/new94.txt"
 W94="$C/.claude/worktrees/T94"
 printf '# Plan\nTier: S\nSize: ~10 lines\nETA: 30 min\n\n## Phase 1 - run 94\nExecutor: deepseek-flash\nRisk: high\nPurpose: PLAN-MARK-94\nFiles: core.py\nAcceptance:\n- `true`\n' > "$W94/PLAN_T94.md"
-approve PLAN_T94.md "$W94" || exit 1
-$WT fork T94 1 --repo "$W94" > "$T/fork94.txt" 2>&1 || { echo "setup failed: wt fork"; cat "$T/fork94.txt"; exit 1; }
+approve PLAN_T94.md "$W94"
+$WT fork T94 1 --repo "$W94" > "$T/fork94.txt" 2>&1 || setup_failed "wt fork" "$T/fork94.txt"
 FAKE_ACTIONS="echo 'c = 94' > core.py" $DP 1 --plan PLAN_T94.md --via qwen --model fake/m --no-baseline --repo "$C/.claude/worktrees/T94-p1" > "$T/out.txt" 2>&1
-RUN94=$(sed -n 's/^DELEGATE RESULT \([^ ]*\).*/\1/p' "$T/out.txt" | head -1); [ -n "$RUN94" ] || { echo "setup failed: fork run"; cat "$T/out.txt"; exit 1; }
-$DP --verdict "$RUN94" PASS --repo "$C/.claude/worktrees/T94-p1" > "$T/v94.txt" 2>&1 || { echo "setup failed: --verdict $RUN94 (join needs a PASS of the fork's run, and a run with no verdict blocks --report)"; cat "$T/v94.txt"; exit 1; }
-$WT join T94 1 --repo "$W94" > "$T/join94.txt" 2>&1 || { echo "setup failed: wt join"; cat "$T/join94.txt"; exit 1; }
-( set -e; cd "$W94"; git add core.py; git commit -qm "phase 1"; git push -q origin "HEAD:refs/pull/94/head" ) || { echo "setup failed: push 94"; exit 1; }
+RUN94=$(rid); [ -n "$RUN94" ] || setup_failed "fork run" "$T/out.txt"
+$DP --verdict "$RUN94" PASS --repo "$C/.claude/worktrees/T94-p1" > "$T/v94.txt" 2>&1 || setup_failed "--verdict $RUN94 (join needs a PASS of the fork's run, and a run with no verdict blocks --report)" "$T/v94.txt"
+$WT join T94 1 --repo "$W94" > "$T/join94.txt" 2>&1 || setup_failed "wt join" "$T/join94.txt"
+( set -e; cd "$W94"; git add core.py; git commit -qm "phase 1"; git push -q origin "HEAD:refs/pull/94/head" ) || setup_failed "push 94"
 prjson 94
 $DP --review-pr 94 --packet --tier medium --repo "$W94" > "$T/out.txt" 2>&1; RC=$?
 refused $RC && ok "8 a Risk: high run made in a fork counts: --tier medium for its file is refused (needs high)" || { bad "8 fork run not attributed rc=$RC"; tail -2 "$T/out.txt"; }
-$DP --review-pr 94 --packet --repo "$W94" > "$T/out.txt" 2>&1; PK=$(sed -n 's/^PACKET \([^ ]*\).*/\1/p' "$T/out.txt" | head -1)
+$DP --review-pr 94 --packet --repo "$W94" > "$T/out.txt" 2>&1; PK=$(pkt)
 [ -f "$PK" ] && grep -qF "PLAN-MARK-94" "$PK" && ! grep -qF "No Concord run produced this PR" "$PK" \
   && ok "8 the fork run's plan snapshot is in the PR packet" || { bad "8 fork run packet '$PK'"; tail -2 "$T/out.txt"; }
 
 newpr 95 p95.py "p = 95"
 $DP --review-pr 94 --packet --user-approved "owner words for PR 94" --repo "$W94" > "$T/out.txt" 2>&1
 $DP --review-pr 95 --packet --tier medium --user-approved "owner words for PR 95" --repo "$C" > "$T/out.txt" 2>&1
-$DP --report --plan PLAN_T94.md --repo "$W94" > "$T/rep94.txt" 2>&1; REP94=$(sed -n 's/^report: //p' "$T/rep94.txt" | head -1); [ -f "$REP94" ] || REP94="$T/none"
+$DP --report --plan PLAN_T94.md --repo "$W94" > "$T/rep94.txt" 2>&1; REP94=$(after report: "$T/rep94.txt"); [ -f "$REP94" ] || REP94="$T/none"
 OV94=$(sed -n '/^## Overrides/,/^## Phases/p' "$REP94" 2>/dev/null)
 case "$OV94" in *"owner words for PR 94"*) IN=1;; *) IN=0;; esac; case "$OV94" in *"owner words for PR 95"*) OUT=1;; *) OUT=0;; esac
 [ $IN -eq 1 ] && [ $OUT -eq 0 ] && ok "8 the report's Overrides lists the approved PR review of a PR the plan's run produced, and not one of an unrelated PR" || { bad "8 report overrides: PR 94 listed=$IN PR 95 listed=$OUT"; printf '%s\n' "$OV94"; }
 opus 94 high concord:reviewer-opus55 "$T/clean.txt" && flash 94 fake/m --tier high; st 94
-has "REVIEWED at high" && [ $RC -eq 0 ] || { echo "setup failed: PR 94 is not REVIEWED at high"; cat "$T/out.txt"; exit 1; }
+has "REVIEWED at high" && [ $RC -eq 0 ] || setup_failed "PR 94 is not REVIEWED at high" "$T/out.txt"
 $DP --report --plan PLAN_T94.md --repo "$W94" > "$T/rep94.txt" 2>&1; GAP="- phase 1 (run $RUN94) not reviewed"
 printf '%s\n' "$OV94" | grep -qF -- "$GAP" && ! grep -qF -- "$GAP" "$REP94" \
   && ok "8 the report lists the phase as not reviewed while its PR is not REVIEWED, and no longer once it is" || { bad "8 phase gap beside a REVIEWED PR"; sed -n '/^## Overrides/,/^## Phases/p' "$REP94"; }
@@ -439,7 +345,7 @@ fi
 if sel 9; then
 echo "== 9 a phase review covers a file at the PR gate when it read the PR's own diff of it"
 runpr 97 medium m.py "echo 'm = 97' > m.py"; RUN97=$RUNID
-record "$RUN97" concord:reviewer-opus55 "$T/clean.txt" "$C" > "$T/out.txt" 2>&1 || { echo "setup failed: phase review"; cat "$T/out.txt"; exit 1; }
+record "$RUN97" concord:reviewer-opus55 "$T/clean.txt" "$C" > "$T/out.txt" 2>&1 || setup_failed "phase review" "$T/out.txt"
 st 97
 has "REVIEWED at medium" && has "  m.py: medium by reviewer-opus55 (run $RUN97)" && [ $RC -eq 0 ] \
   && ok "9 the clean phase review of the run that made the PR's change covers the file: REVIEWED at medium, naming the run (exit 0)" || { bad "9 phase review rc=$RC"; tail -3 "$T/out.txt"; }
@@ -456,15 +362,13 @@ MID='sed "s/Files: m.py/Files: n972.py, vendor/" "$C/.claude/PLAN_971.md" > "$C/
   RUN972=$(sed -n "s/^DELEGATE RESULT \([^ ]*\).*/\1/p" "$T/mid.txt" | head -1); [ -n "$RUN972" ]' \
   runpr 971 medium m.py "echo 'm = 971' > m.py" 2> /dev/null; RUN971=$RUNID; mfinding HIGH m.py M971 "$T/m971.txt"; rm -rf "$C/vendor"
 record "$RUN971" concord:reviewer-opus55 "$T/clean.txt" "$C" > "$T/out.txt" 2>&1 && record "$RUN972" concord:reviewer-opus55 "$T/m971.txt" "$C" > "$T/out.txt" 2>&1 \
-  || { echo "setup failed: phase reviews of runs 971 and 972"; cat "$T/out.txt"; exit 1; }
+  || setup_failed "phase reviews of runs 971 and 972" "$T/out.txt"
 st 971
 has "  m.py: needs medium" && has "  n972.py: medium by reviewer-opus55 (run $RUN972)" && [ $RC -eq 1 ] \
   && ok "9 a later phase's review that raised a HIGH on m.py, outside its own diff, withholds the earlier clean review of m.py" || { bad "9 HIGH of a later phase rc=$RC"; tail -4 "$T/out.txt"; }
 has "  vendor: needs medium" && ok "9 a submodule, whose state names no commit, gets no credit from a phase review" || { bad "9 submodule"; tail -4 "$T/out.txt"; }
 fi
 
-# Section 10 (a retarget that moves the merge base leaves earlier reviews uncredited) is section 14's PR 115 check
-# (the same retarget, coverage reset) and review_coverage_test.sh's retarget check.
 if sel 11; then
 echo "== 11 at most three full review rounds (heads) per PR"
 for v in 1 2 3; do newpr 62 a.py "a = 62$v"; opus 62 medium concord:reviewer-opus55 "$T/clean.txt" || { bad "11 round $v"; break; }; done
@@ -480,9 +384,6 @@ fi
 
 if sel 12; then
 echo "== 12 reviews of one PR head recorded at the same time lose no finding"
-# reviews of eight --files groups recorded at once share only the PR ledger (each has its own run folder, pr_run_dir):
-# prgate_test.sh "12 a record held inside the ledger's read-modify-write keeps a second record out until it has
-# written; both HIGHs are open under their own ids" holds one record inside that read-modify-write.
 # Two reviews of one PR head with a fixed interleaving: record A is held inside the ledger's read-modify-write (pause
 # point record, after the ledger is read and before it is written) while record B starts. B may enter that window only
 # after A has written the ledger. B is given twice the time A took to get there; reaching it sooner means both were
@@ -491,8 +392,8 @@ newpr 119 r1.py 'r = 1191' r2.py 'r = 1192'
 RSETUP=1
 for i in 1 2; do
   $DP --review-pr 119 --packet --tier medium --files "r$i.py" --repo "$C" > "$T/rk$i.txt" 2>&1
-  PKI=$(sed -n 's/^PACKET \([^ ]*\).*/\1/p' "$T/rk$i.txt" | head -1); [ -n "$PKI" ] || { RSETUP=0; break; }
-  finding HIGH "r$i.py" "$T/ra$i.txt"; sign "$T/ra$i.txt" "$PKI"; eval "RR$i=$(basename "$(dirname "$PKI")")"
+  PKI=$(pkt "$T/rk$i.txt"); [ -n "$PKI" ] || { RSETUP=0; break; }
+  answer "$T/ra$i.txt" "$(finding HIGH "r$i.py")"; sign "$T/ra$i.txt" "$PKI"; eval "RR$i=$(basename "$(dirname "$PKI")")"
 done
 if [ $RSETUP -eq 1 ]; then
   mkdir -p "$T/rpa" "$T/rpb"
@@ -532,8 +433,8 @@ runpr 120 medium "core.py" "echo 'c = 2' > core.py"; PRUN=$RUNID
 PSETUP=1
 for i in 1 2 3 4; do
   $DP --review "$PRUN" --packet --repo "$C" > "$T/ppk$i.txt" 2>&1
-  PKI=$(sed -n 's/^PACKET \([^ ]*\).*/\1/p' "$T/ppk$i.txt" | head -1); [ -n "$PKI" ] || { PSETUP=0; break; }
-  finding HIGH core.py "$T/pans$i.txt"; sed -i.bak "s/wrong constant/phase finding $i/" "$T/pans$i.txt"; sign "$T/pans$i.txt" "$PKI"; rm -f "$T/pans$i.txt.bak" "$T/pprc$i"
+  PKI=$(pkt "$T/ppk$i.txt"); [ -n "$PKI" ] || { PSETUP=0; break; }
+  answer "$T/pans$i.txt" "$(finding HIGH core.py)"; sed -i.bak "s/wrong constant/phase finding $i/" "$T/pans$i.txt"; sign "$T/pans$i.txt" "$PKI"; rm -f "$T/pans$i.txt.bak" "$T/pprc$i"
 done
 if [ $PSETUP -eq 1 ]; then
   for i in 1 2 3 4; do
@@ -551,9 +452,9 @@ else bad "12 phase setup: a packet of the phase run was not written ($(tail -1 "
 # a cheap --review is in flight while the planner records an Opus answer and the verdict of the same run (the run
 # above, with the V0 review entries it holds now)
 VRUN=$PRUN; V0=$(python3 -I -B -c 'import json,sys; print(len(json.load(open(sys.argv[1])).get("reviews") or []))' "$RUNS/$VRUN/meta.json")
-$DP --review "$VRUN" --packet --repo "$C" > "$T/vpk.txt" 2>&1; VPK=$(sed -n 's/^PACKET \([^ ]*\).*/\1/p' "$T/vpk.txt" | head -1)
+$DP --review "$VRUN" --packet --repo "$C" > "$T/vpk.txt" 2>&1; VPK=$(pkt "$T/vpk.txt")
 if [ -n "$VPK" ]; then
-  finding HIGH core.py "$T/vans.txt"; sign "$T/vans.txt" "$VPK"; rm -f "$T/vstarted" "$T/vgo"
+  answer "$T/vans.txt" "$(finding HIGH core.py)"; sign "$T/vans.txt" "$VPK"; rm -f "$T/vstarted" "$T/vgo"
   # the fake cheap reviewer says it started and answers only on $T/vgo (60 s at most), so the record and the verdict land inside it
   ( FAKE_ACTIONS="touch $T/vstarted; i=0; while [ ! -f $T/vgo ] && [ \$i -lt 1200 ]; do sleep 0.05; i=\$((i+1)); done; cat $T/clean.txt" \
       $DP --review "$VRUN" --via qwen --model fake/m --repo "$C" > "$T/vcheap.txt" 2>&1; echo $? > "$T/vcheaprc" ) &
@@ -585,11 +486,11 @@ has "FINDINGS OPEN" && has "F1" && [ $RC -eq 1 ] \
   || { bad "13 sibling head C: F1 not open, rc=$RC"; head -3 "$T/out.txt"; }
 # the report of the ticket judges F1 at the PR's current head C too, the way the status does (F1 was resolved at B, a sibling of C)
 mkdir -p "$C/.claude"; printf '# Plan\nTier: S\n## Phase 1 - x\nExecutor: planner\nFiles: core.py\nAcceptance:\n- `true`\n' > "$C/.claude/PLAN_R13.md"
-approve .claude/PLAN_R13.md "$C" || exit 1
-$DP --begin 1 --label planner --plan .claude/PLAN_R13.md --repo "$C" > "$T/b13.txt" 2>&1; BID13=$(sed -n 's/^BEGIN \(.*\)$/\1/p' "$T/b13.txt")
-{ [ -n "$BID13" ] && $DP --end "$BID13" --repo "$C" > /dev/null 2>&1 && $DP --verdict "$BID13" PASS --repo "$C" > /dev/null 2>&1; } || { echo "setup failed: a closed planner run for the report"; cat "$T/b13.txt"; exit 1; }
-git -C "$C" checkout -q --detach "$(hd 113)" && $DP --report --plan .claude/PLAN_R13.md --repo "$C" > "$T/rep13.txt" 2>&1; REP13=$(sed -n 's/^report: //p' "$T/rep13.txt" | head -1); git -C "$C" checkout -q main
-[ -f "$REP13" ] || { echo "setup failed: --report wrote no file"; cat "$T/rep13.txt"; exit 1; }
+approve .claude/PLAN_R13.md "$C"
+$DP --begin 1 --label planner --plan .claude/PLAN_R13.md --repo "$C" > "$T/b13.txt" 2>&1; BID13=$(bid "$T/b13.txt")
+{ [ -n "$BID13" ] && $DP --end "$BID13" --repo "$C" > /dev/null 2>&1 && $DP --verdict "$BID13" PASS --repo "$C" > /dev/null 2>&1; } || setup_failed "a closed planner run for the report" "$T/b13.txt"
+git -C "$C" checkout -q --detach "$(hd 113)" && $DP --report --plan .claude/PLAN_R13.md --repo "$C" > "$T/rep13.txt" 2>&1; REP13=$(after report: "$T/rep13.txt"); git -C "$C" checkout -q main
+[ -f "$REP13" ] || setup_failed "--report wrote no file" "$T/rep13.txt"
 OUT13=$(sed -n '/^## Finding outcomes/,/^## Time/p' "$REP13")
 case "$OUT13" in *"PR 113 F1"*"still open"*) ROPEN=1;; *) ROPEN=0;; esac; case "$OUT13" in *"PR 113 F1"*"closed in"*) RCLOSED=1;; *) RCLOSED=0;; esac
 [ $ROPEN -eq 1 ] && [ $RCLOSED -eq 0 ] && grep -q "F1 HIGH" "$REP13" \
@@ -609,7 +510,7 @@ mfinding HIGH a.py M114 "$T/high114.txt"
 opus 114 medium concord:reviewer-opus55 "$T/high114.txt"; st 114
 has "FINDINGS OPEN" && has "F1" || { bad "14 setup: the HIGH is not open at the first head"; cat "$T/out.txt"; }
 forkpr 114 main a.py 'a = 1142'                    # a head that does not descend from A114: a force-push
-git -C "$C" merge-base --is-ancestor "$A114" "$(hd 114)" && { echo "setup failed: the force-pushed head descends from A"; exit 1; }
+git -C "$C" merge-base --is-ancestor "$A114" "$(hd 114)" && setup_failed "the force-pushed head descends from A"
 st 114
 has "FINDINGS OPEN" && has "F1" && grep -qi "carried" "$T/out.txt" && [ $RC -eq 1 ] \
   && ok "14 after a force-push F1 stays open and the status names it as carried (exit 1)" \
@@ -627,7 +528,7 @@ has "REVIEWED at" && ! has "FINDINGS OPEN" && [ $RC -eq 0 ] \
   && ok "14 a review of the new head that resolves F1 with evidence: REVIEWED (exit 0)" || { bad "14 resolved at the new head rc=$RC"; head -3 "$T/out.txt"; }
 
 ( set -e; cd "$C"; git checkout -q main; git checkout -qb pr115; printf 's = 1\n' > s115.py; git add -A; git commit -qm c1; git push -q origin HEAD:refs/heads/feat115
-  printf 't = 1\n' > t115.py; git add -A; git commit -qm c2; git push -qf origin HEAD:refs/pull/115/head; git checkout -q main; git branch -qD pr115 ) || { echo "setup failed: pr115"; exit 1; }
+  printf 't = 1\n' > t115.py; git add -A; git commit -qm c2; git push -qf origin HEAD:refs/pull/115/head; git checkout -q main; git branch -qD pr115 ) || setup_failed "pr115"
 prjson 115 main; mfinding HIGH t115.py M115 "$T/high115.txt"
 opus 115 medium concord:reviewer-opus55 "$T/high115.txt"; st 115
 has "FINDINGS OPEN" && has "F1" || { bad "14 setup: the HIGH of PR 115 is not open"; cat "$T/out.txt"; }
@@ -641,7 +542,7 @@ mfinding HIGH a.py M116 "$T/high116.txt"
 opus 116 medium concord:reviewer-opus55 "$T/high116.txt" --files a.py; st 116
 has "FINDINGS OPEN" && has "F1" || { bad "14 setup: the HIGH of PR 116 is not open"; cat "$T/out.txt"; }
 ( set -e; cd "$C"; git fetch -q origin refs/pull/116/head; git checkout -q FETCH_HEAD; git rm -q a.py; git commit -qm "drop a.py"
-  git push -q origin HEAD:refs/pull/116/head; git checkout -q main ) || { echo "setup failed: drop a.py"; exit 1; }
+  git push -q origin HEAD:refs/pull/116/head; git checkout -q main ) || setup_failed "drop a.py"
 prjson 116; st 116
 has "FINDINGS OPEN" && has "F1" && ! has "a.py: " || { bad "14 setup: a.py is still in the PR diff or F1 is not open"; cat "$T/out.txt"; }
 resolves F1 "a.py is no longer changed by the PR" "$T/resolve16.txt"
@@ -681,7 +582,7 @@ if sel 16; then
 echo "== 16 status and packets wait while gh's head and the pull ref differ"
 newpr 96 lag.py 'l = 96'
 LAG=$( set -e; cd "$C"; git fetch -q origin refs/pull/96/head; git checkout -q FETCH_HEAD; printf 'l = 97\n' > lag.py; git commit -qam lag
-  git rev-parse HEAD; git checkout -q main ) || { echo "setup failed: lag"; exit 1; }
+  git rev-parse HEAD; git checkout -q main ) || setup_failed "lag"
 printf '{"baseRefName": "main", "headRefName": "pr96", "headRefOid": "%s", "title": "t", "body": "b"}\n' "$LAG" > "$T/pr96.json"
 OLD96=$(hd 96); st 96; S96=$(cat "$T/out.txt"); RC96=$RC
 $DP --review-pr 96 --packet --tier medium --repo "$C" > "$T/out.txt" 2>&1; RC=$?
@@ -703,8 +604,8 @@ has "head unverified" && [ $RC -eq 75 ] && ! grep -q '^PACKET' "$T/out.txt" \
   || { bad "16 packet creation disagrees with status on a missing pull ref, rc=$RC"; tail -2 "$T/out.txt"; }
 # (b) the report at a PR whose gh head and pull ref differ lists the findings as not judged
 printf '{"baseRefName": "main", "headRefName": "pr113", "headRefOid": "%s", "title": "t", "body": "b"}\n' "$LAG" > "$T/pr113.json"
-git -C "$C" checkout -q --detach "$(hd 113)" && $DP --report --plan .claude/PLAN_R13.md --repo "$C" > "$T/rep16.txt" 2>&1; REP16=$(sed -n 's/^report: //p' "$T/rep16.txt" | head -1); git -C "$C" checkout -q main; prjson 113
-[ -f "$REP16" ] || { echo "setup failed: --report wrote no file"; cat "$T/rep16.txt"; exit 1; }
+git -C "$C" checkout -q --detach "$(hd 113)" && $DP --report --plan .claude/PLAN_R13.md --repo "$C" > "$T/rep16.txt" 2>&1; REP16=$(after report: "$T/rep16.txt"); git -C "$C" checkout -q main; prjson 113
+[ -f "$REP16" ] || setup_failed "--report wrote no file" "$T/rep16.txt"
 OUT16=$(sed -n '/^## Finding outcomes/,/^## Time/p' "$REP16")
 case "$OUT16" in *"PR 113 F1"*"not judged"*"unsettled"*) NJ=1;; *) NJ=0;; esac; case "$OUT16" in *"PR 113 F1"*"closed in"*) CL=1;; *) CL=0;; esac
 [ $NJ -eq 1 ] && [ $CL -eq 0 ] \
@@ -769,7 +670,7 @@ has "FINDINGS OPEN (F1" && [ $RC -eq 1 ] && ok "18 a 3.0.0 finding scoped a/laun
 newpr 68 launch 'l = 68' docs.md 'd = 68'
 legacy 68 old68-run '["launch", "docs.md"]' '{"path": "a/launch", "scope": ["a/launch"]}'
 ( set -e; cd "$C"; git fetch -q origin refs/pull/68/head; git checkout -q FETCH_HEAD; mkdir a; printf 'x = 68\n' > a/launch; git add -A; git commit -qm "add a/launch"
-  git push -q origin HEAD:refs/pull/68/head; git checkout -q main ) || { echo "setup failed: a/launch"; exit 1; }
+  git push -q origin HEAD:refs/pull/68/head; git checkout -q main ) || setup_failed "a/launch"
 prjson 68
 resolves F1 "launch is fixed" "$T/resolve68.txt"
 opus 68 medium concord:reviewer-opus55 "$T/resolve68.txt" --files a/launch,docs.md; st 68
@@ -787,7 +688,7 @@ fi
 
 if sel 19; then
 # 19 the gate also says whether the head is the tree a PASS run graded; the exit code stays review-only
-PASSIT=1 runpr 70 medium a.py 'echo gr >> a.py'; RUN70=$RUNID
+VERDICT=PASS runpr 70 medium a.py 'echo gr >> a.py'; RUN70=$RUNID
 st 70
 grep -q "^GRADED: head matches the candidate run $RUN70 (phase 1) passed" "$T/out.txt" && [ $RC -eq 1 ] \
   && ok "19 a head whose tree is the candidate of a PASS run prints GRADED naming the run and phase; the exit code stays review-only (exit 1: unreviewed)" \
@@ -807,7 +708,7 @@ $DP --review-pr 210 --packet --tier medium --files core.py --repo "$C" > "$T/out
 [ $RC -ne 0 ] && ! grep -q '^PACKET' "$T/out.txt" \
   && ok "20 core.py as the regrade of a Risk: high run left it (graded, PASS) still needs high: --tier medium is refused" \
   || { bad "20 the regraded Risk: high run no longer counts, rc=$RC"; tail -2 "$T/out.txt"; }
-$DP --review-pr 210 --packet --repo "$C" > "$T/out.txt" 2>&1; PK=$(sed -n 's/^PACKET \([^ ]*\).*/\1/p' "$T/out.txt" | head -1)
+$DP --review-pr 210 --packet --repo "$C" > "$T/out.txt" 2>&1; PK=$(pkt)
 [ -f "$PK" ] && grep -qF "PLAN-MARK-210" "$PK" && ok "20 the packet of the regraded content holds the run's plan snapshot" \
   || { bad "20 the regraded run's plan is missing from the packet '$PK'"; tail -2 "$T/out.txt"; }
 
@@ -877,4 +778,4 @@ printf '%s\n' "$V2" | grep -F "REVIEWED at medium for head ${H1:0:8}" | grep -q 
 fi
 
 [ $((pass + fail)) -gt 0 ] || { echo "no check ran (sections:$SEL)"; exit 1; }
-echo; echo "passed $pass, failed $fail"; [ $fail -eq 0 ]
+finish

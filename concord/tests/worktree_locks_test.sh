@@ -4,23 +4,10 @@
 # with --ungraded.
 # Run: bash ~/.claude/concord/tests/worktree_locks_test.sh   (exit 0 = all passed; temp repo under $TMPDIR, removed).
 # Tests the dispatcher this file belongs to, copied into the temp dir.
-set -u
-SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
-T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/worktree-locks-test.XXXXXX")" && pwd -P)"; mkdir -p "$T/concord" "$T/home"   # -P: git reports /private/tmp
-trap 'rm -rf "$T"' EXIT
-bash "$SRC/tests/copy_concord.sh" "$T/concord"
-# The /usr/bin git and python3 are xcrun shims that print cache warnings inside the macOS sandbox: prefer the real ones.
-XDEV="$(xcode-select -p 2>/dev/null)"; [ -n "$XDEV" ] && [ -x "$XDEV/usr/bin/git" ] && [ -x "$XDEV/usr/bin/python3" ] && export PATH="$XDEV/usr/bin:$PATH"
-export HOME="$T/home"; unset CLAUDE_HOME
-DP="python3 $T/concord/concord.py"
-WT="python3 $T/concord/wt.py"
-. "$(dirname "$0")/lib.sh"
-pass=0; fail=0
-ok(){ pass=$((pass+1)); echo "  ok   $1"; }
-bad(){ fail=$((fail+1)); echo "  FAIL $1"; }
+. "$(dirname "$0")/lib.sh"; fixture
 gd(){ git -C "$1" rev-parse --path-format=absolute --git-dir; }
 M="$T/main"; mkdir -p "$M"
-( cd "$M" && git init -q -b main && git config user.email t@t && git config user.name t
+( cd "$M" && git init -q
   printf 'x = 1\n' > a.py; printf '.claude/\n' > .gitignore; git add -A && git commit -qm init )
 printf '# Plan\n## Phase 1 - change a\nExecutor: deepseek-flash\nFiles: a.py\nAcceptance:\n- `grep -q y a.py`\n' > "$T/PLAN_E.md"
 
@@ -33,9 +20,9 @@ $WT done TD --repo "$M" --force > "$T/d4.txt" 2>&1; D4=$?
 [ $D4 -ne 0 ] && [ -d "$WD" ] && grep -qF "cannot be read as a lock" "$T/d4.txt" \
   && ok "a damaged run lock: done refuses even with --force and removes nothing" || { bad "done beside a damaged lock rc=$D4"; cat "$T/d4.txt"; }
 rm -f "$GD/concord.lock"
-cp "$T/PLAN_E.md" "$WD/PLAN_E.md"; approve PLAN_E.md "$WD" || exit 1
+cp "$T/PLAN_E.md" "$WD/PLAN_E.md"; approve PLAN_E.md "$WD"
 $DP --begin 1 --label implementer --plan PLAN_E.md --repo "$WD" > "$T/b.txt" 2>&1
-OB=$(sed -n 's/^BEGIN \([^ ]*\)$/\1/p' "$T/b.txt" | head -1)
+OB=$(bid "$T/b.txt")
 $WT done TD --repo "$M" > "$T/d1.txt" 2>&1; D1=$?
 $WT done TD --repo "$M" --force > "$T/d2.txt" 2>&1; D2=$?
 [ -n "$OB" ] && [ $D1 -ne 0 ] && [ $D2 -ne 0 ] && [ -f "$WD/a.py" ] && [ -f "$WD/PLAN_E.md" ] && grep -qF "$OB" "$T/d1.txt" \
@@ -52,8 +39,8 @@ echo "== join checks the fork's work once it holds both run locks"
 # differs from its working file (work join cannot carry), and the mutex is released. A join that checked before it took
 # the locks would apply the working file and drop the staged content with the fork.
 $WT new TJ --repo "$M" --no-fetch --base main > /dev/null 2>&1; WJ="$M/.claude/worktrees/TJ"
-$WT fork TJ 1 --repo "$WJ" > /dev/null 2>&1; FJ="$M/.claude/worktrees/TJ-p1"; [ -d "$FJ" ] || { echo "setup failed: fork"; exit 1; }
-FG=$(gd "$FJ"); [ ! -e "$FG/concord.lock.mutex" ] || { echo "setup failed: the fork already has a run-lock mutex"; exit 1; }
+$WT fork TJ 1 --repo "$WJ" > /dev/null 2>&1; FJ="$M/.claude/worktrees/TJ-p1"; [ -d "$FJ" ] || setup_failed "fork"
+FG=$(gd "$FJ"); [ ! -e "$FG/concord.lock.mutex" ] || setup_failed "the fork already has a run-lock mutex"
 python3 -I -c '
 import fcntl, os, sys, time
 fd = os.open(sys.argv[1], os.O_CREAT | os.O_RDWR, 0o644); fcntl.flock(fd, fcntl.LOCK_EX)
@@ -80,5 +67,4 @@ $WT join TJ 2 --repo "$WJ" --ungraded > "$T/j3.txt" 2>&1; R3=$?
 [ $R3 -eq 0 ] && [ ! -e "$F2" ] && [ "$(cat "$WJ/a.py")" = "x = 2" ] && grep -qF "joined ungraded (--ungraded): no Concord run graded this fork" "$T/j3.txt" \
   && ok "join --ungraded joins the fork with no run and says it is ungraded" || { bad "--ungraded join of a fork with no run rc=$R3"; cat "$T/j3.txt"; }
 
-echo "passed $pass, failed $fail"
-[ "$fail" = 0 ]
+finish

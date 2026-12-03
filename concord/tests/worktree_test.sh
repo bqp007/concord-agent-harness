@@ -12,31 +12,11 @@
 # Run: bash concord/tests/worktree_test.sh [N|F|G|O|C]...   (no key = every section; exit 0 = all passed; temp repo
 # under $TMPDIR, removed); --sections prints the keys; an unknown key exits 2.
 # Tests the dispatcher this file belongs to, copied into the temp dir, so runs.jsonl stays untouched.
-set -u
-SECTIONS="N F G O C"
-[ "${1:-}" = --sections ] && { echo "$SECTIONS"; exit 0; }
-SEL="${*:-$SECTIONS}"
-for s in $(printf '%s' "$SEL" | tr -d ' ' | sed 's/./& /g'); do
-  case " $SECTIONS " in *" $s "*) ;; *) echo "worktree_test.sh: unknown section '$s' (sections: $SECTIONS)" >&2; exit 2;; esac
-done
-sel(){ case "$SEL" in *$1*) return 0;; esac; return 1; }
-SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
-T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/wt-test.XXXXXX")" && pwd -P)"; mkdir -p "$T/bin" "$T/concord"   # -P: git reports /private/tmp
-bash "$SRC/tests/copy_concord.sh" "$T/concord"
+. "$(dirname "$0")/lib.sh"; sections "N F G O C" "$@"; fixture
 M="$T/mainrepo"; mkdir -p "$M"
 printf '#!/bin/sh\nsleep ${FAKE_SLEEP:-0}\nsh -c "${FAKE_ACTIONS:-true}"\n' > "$T/bin/qwen"; chmod +x "$T/bin/qwen"
-# The /usr/bin git and python3 are xcrun shims; inside the macOS sandbox xcrun cannot write its cache and prints
-# "couldn't create cache file" on stderr, which pollutes captured output. Prefer the developer dir's real binaries.
-XDEV="$(xcode-select -p 2>/dev/null)"; [ -n "$XDEV" ] && [ -x "$XDEV/usr/bin/git" ] && [ -x "$XDEV/usr/bin/python3" ] && export PATH="$XDEV/usr/bin:$PATH"
-export PATH="$T/bin:$PATH"
-DP="python3 $T/concord/concord.py"
-WT="python3 $T/concord/wt.py"
-. "$(dirname "$0")/lib.sh"
-pass=0; fail=0
-ok(){ pass=$((pass+1)); echo "  ok   $1"; }
-bad(){ fail=$((fail+1)); echo "  FAIL $1"; }
 (
-  cd "$M" && git init -q -b main && git config user.email t@t && git config user.name t
+  cd "$M" && git init -q
   printf 'x = 1\n' > a.py; printf '.claude/\nbuild/\nresults/\n' > .gitignore
   git add -A && git commit -qm init
   mkdir -p data bench && dd if=/dev/zero of=data/blob bs=1k count=64 2>/dev/null && printf 'b\n' > bench/b.json
@@ -69,17 +49,17 @@ W1="$M/.claude/worktrees/T1"
   || { bad "main status changed"; echo "before: $MAIN_BEFORE" | tr '\n' ' '; echo; echo "after:  $(mstat | tr '\n' ' ')"; }
 $WT new T2 --repo "$M" --no-fetch --base main --link data --link bench > /dev/null 2>&1; W2="$M/.claude/worktrees/T2"
 [ "$(grep -c '^/bench$' "$M/.git/info/exclude")" = 1 ] && ok "exclude patterns added once" || bad "duplicate patterns: $(tr '\n' ' ' < "$M/.git/info/exclude")"
-plan "$W1"; plan "$W2"; plan "$M"; mkdir -p "$T/orig"; plan "$T/orig"; approve PLAN_T.md "$M" || exit 1
+plan "$W1"; plan "$W2"; plan "$M"; mkdir -p "$T/orig"; plan "$T/orig"; approve PLAN_T.md "$M"
 echo "== sibling worktrees holding a plan of the same name are separate tickets"
 # One approval per ticket: the plan text is the same everywhere, so only the ticket tells the checkouts apart.
 $DP --begin 1 --label implementer --plan PLAN_T.md --repo "$W1" > "$T/s1.txt" 2>&1; RS1=$?; [ $RS1 -eq 0 ] && $DP --abort last --repo "$W1" > /dev/null 2>&1
-approve PLAN_T.md "$W1" || exit 1
+approve PLAN_T.md "$W1"
 $DP --begin 1 --label implementer --plan PLAN_T.md --repo "$W2" > "$T/s2.txt" 2>&1; RS2=$?; [ $RS2 -eq 0 ] && $DP --abort last --repo "$W2" > /dev/null 2>&1
 $DP --begin 1 --label implementer --plan PLAN_T.md --repo "$W1" > "$T/s3.txt" 2>&1; RS3=$?; [ $RS3 -eq 0 ] && $DP --abort last --repo "$W1" > /dev/null 2>&1
 [ $RS1 -eq 11 ] && [ $RS2 -eq 11 ] && [ $RS3 -eq 0 ] \
   && ok "an approval in the main checkout, then in T1, opens neither the other worktree's same-named plan (exit 11) nor anything but its own" \
   || { bad "sibling tickets: T1 before its approval rc=$RS1, T2 after T1's approval rc=$RS2, T1 after its own approval rc=$RS3"; tail -2 "$T/s2.txt"; }
-approve PLAN_T.md "$W2" || exit 1
+approve PLAN_T.md "$W2"
 echo "== parallel runs: T1 and T2 at once, main too"
 # T1 holds its lock until $T/release exists (at most 30 s), so the same-checkout block does not depend on runner speed.
 FAKE_ACTIONS="i=0; while [ ! -e '$T/release' ] && [ \$i -lt 300 ]; do sleep 0.1; i=\$((i+1)); done; echo y >> a.py" \
@@ -98,7 +78,7 @@ touch "$T/release"; wait $P1; R1=$?
 grep "OUT OF SCOPE" "$T/r3.txt" | grep -qv ": none" && bad "main run flagged out-of-scope files: $(grep -i 'out of scope' "$T/r3.txt")" || ok "main run saw no worktree files"
 echo "== lock per set of files: disjoint runs share a checkout (2026-11-15, kit-flow)"
 printf '# Plan\n## Test plan\n| Behavior | Existing tests | Action | Home |\n|---|---|---|---|\n| b | none | ADD | b.py |\n| c | none | ADD | c.py |\n\n## Phase 1 - change a\nExecutor: deepseek-flash\nFiles: a.py\nFollow-through: docs/**\nAcceptance:\n- `grep -q y a.py b.py c.py`\n\n## Phase 2 - make b\nExecutor: deepseek-flash\nFiles: b.py, z.py, c.py\nAcceptance:\n- `grep -q y b.py`\n\n## Phase 3 - no Files\nExecutor: deepseek-flash\nAcceptance:\n- `true`\n\n## Phase 4 - document d\nExecutor: deepseek-flash\nFiles: d.py\nFollow-through: docs/a.md\nAcceptance:\n- `grep -q y d.py`\n' > "$W1/PLAN_F.md"; printf 'c\n' > "$W1/c.py"
-approve PLAN_F.md "$W1" || exit 1
+approve PLAN_F.md "$W1"
 FAKE_ACTIONS="i=0; while [ ! -e '$T/release2' ] && [ \$i -lt 300 ]; do sleep 0.1; i=\$((i+1)); done; echo y >> a.py" \
   $DP 1 --plan PLAN_F.md --via qwen --model fake/m --no-baseline --repo "$W1" > "$T/f1.txt" 2>&1 & PF=$!
 i=0; until [ -e "$L1" ] || [ $i -ge 100 ]; do sleep 0.1; i=$((i+1)); done
@@ -117,7 +97,7 @@ touch "$T/release2"; wait $PF; F1=$?
   && ! grep -q "^REJECTED" "$T/f1.txt" \
   && ok "the long run leaves the concurrent run's b.py, c.py and deleted z.py out of OUT OF SCOPE, DELETED, its diff size and its rejection" \
   || { bad "concurrent scope rc=$F1"; grep -iE "scope|deleted|acceptance|diff size" "$T/f1.txt"; }
-RF1=$(sed -n 's/^DELEGATE RESULT \([^ ]*\).*/\1/p' "$T/f1.txt" | head -1); printf 'z\n' > "$W1/z.py"
+RF1=$(rid "$T/f1.txt"); printf 'z\n' > "$W1/z.py"
 $DP --verdict "$RF1" PASS --repo "$W1" > "$T/fv.txt" 2>&1; RV=$?
 [ $RV -eq 0 ] && ok "a later change to a file of the run that ran beside it (z.py) leaves the long run's PASS alone" \
   || { bad "concurrent PASS rc=$RV"; cat "$T/fv.txt"; }
@@ -132,21 +112,21 @@ rm -f "$W1/b.py" "$W1/c.py" "$W1/PLAN_F.md"
 echo "== 'last' is per checkout"
 L1=$($DP --show last --repo "$W1" 2>&1 | grep -m1 "^DELEGATE RESULT"); L2=$($DP --show last --repo "$W2" 2>&1 | grep -m1 "^DELEGATE RESULT")
 [ -n "$L1" ] && [ "$L1" != "$L2" ] && ok "--show last differs per worktree ($L1 / $L2)" || { bad "last isolation: [$L1] [$L2]"; $DP --show last --repo "$W1" 2>&1 | head -3; }
-python3 -I - "$M" "$W1" "$T/concord/concord.py" <<'EOF' && pass=$((pass+2)) || bad "python checks (repo notes name, main snapshot) failed"
-import importlib.util, sys
+unit "repo notes keyed by main checkout name from inside a worktree" "$W1" <<'EOF'
+import sys
+from concordlib.base import repo_name
+assert repo_name(sys.argv[1]) == "mainrepo", repo_name(sys.argv[1])
+EOF
+unit "main snapshot ignores files created inside a worktree" "$M" "$W1/new_root_file.txt" <<'EOF'
+import sys
 from pathlib import Path
-sys.dont_write_bytecode = True
-spec = importlib.util.spec_from_file_location("d", sys.argv[3])
-d = importlib.util.module_from_spec(spec); spec.loader.exec_module(d)
-main, w1 = Path(sys.argv[1]), Path(sys.argv[2])
-assert d.repo_name(w1) == "mainrepo", d.repo_name(w1)
-print("  ok   repo notes keyed by main checkout name from inside a worktree")
-pre = d.snapshot(main)
-(w1 / "new_root_file.txt").write_text("x")            # another session's executor creates a file in its worktree
-post = d.snapshot(main)
-assert d.compare(pre, post, main) == ([], [], []), d.compare(pre, post, main)
-print("  ok   main snapshot ignores files created inside a worktree")
-(w1 / "new_root_file.txt").unlink()
+from concordlib.tree import compare, snapshot
+main, new = Path(sys.argv[1]), Path(sys.argv[2])
+pre = snapshot(main)
+new.write_text("x")                                   # another session's executor creates a file in its worktree
+post = snapshot(main)
+new.unlink()
+assert compare(pre, post, main) == ([], [], []), compare(pre, post, main)
 EOF
 echo "== wt.py list: overlap between worktrees, drift of the base"
 printf 't\n' > "$W1/t1_only.py"
@@ -276,16 +256,16 @@ $WT new TJ --repo "$M" --no-fetch --base main > /dev/null 2>&1; WJ="$M/.claude/w
 GAPPROVED=""
 gradefork(){ local gp=${3:-PLAN_J.md} key; $WT fork TJ "$1" --repo "$WJ" > /dev/null 2>&1; FJ="$M/.claude/worktrees/TJ-p$1"
   key="$gp:$(cksum < "$FJ/$gp" | tr -d ' \t')"
-  case " $GAPPROVED " in *" $key "*) ;; *) approve "$gp" "$FJ" || exit 1; GAPPROVED="$GAPPROVED $key";; esac
+  case " $GAPPROVED " in *" $key "*) ;; *) approve "$gp" "$FJ"; GAPPROVED="$GAPPROVED $key";; esac
   FAKE_ACTIONS="$2" $DP 1 --plan "$gp" --via qwen --model fake/m --no-baseline --repo "$FJ" > "$T/gf.txt" 2>&1
-  RJ=$(sed -n 's/^DELEGATE RESULT \([^ ]*\).*/\1/p' "$T/gf.txt" | head -1)
+  RJ=$(rid "$T/gf.txt")
   $DP --verdict "$RJ" PASS --repo "$FJ" > "$T/gv.txt" 2>&1 || { echo "setup failed: PASS of $RJ"; cat "$T/gf.txt" "$T/gv.txt"; exit 1; }; }
 # fork 1 matches its PASS run's candidate and holds cache output beside it (left out of the graded tree)
 gradefork 1 'echo y >> a.py'; mkdir -p "$FJ/__pycache__" && printf 'pyc' > "$FJ/__pycache__/m.cpython-312.pyc"
 # an open run in the destination: join refuses, with or without --ungraded (TJ shares the forks' ticket: fork 1's
 # approval of PLAN_J.md opens --begin there)
 $DP --begin 1 --label implementer --plan PLAN_J.md --repo "$WJ" > "$T/jb2.txt" 2>&1
-OD=$(sed -n 's/^BEGIN \([^ ]*\)$/\1/p' "$T/jb2.txt" | head -1)
+OD=$(bid "$T/jb2.txt")
 $WT join TJ 1 --repo "$WJ" > "$T/jq.txt" 2>&1; RQ=$?; $WT join TJ 1 --repo "$WJ" --ungraded > "$T/jq2.txt" 2>&1; RQ2=$?
 [ -n "$OD" ] && [ "$RQ $RQ2" = "2 2" ] && [ -d "$FJ" ] && [ "$(cat "$WJ/a.py")" = "$A0" ] && grep -qF "$OD" "$T/jq.txt" && grep -qF "$OD" "$T/jq2.txt" \
   && ok "an open run in the destination: join refuses (exit 2), with or without --ungraded, nothing applied, the fork kept, the run named" \
@@ -323,7 +303,7 @@ rm -f "$WJ/extra.py"; git -C "$WJ" checkout -q -- a.py
 # a fork with an open run is not joined, with or without --ungraded
 $WT fork TJ 3 --repo "$WJ" > /dev/null 2>&1; FJ="$M/.claude/worktrees/TJ-p3"      # PLAN_J.md: approved by fork 1
 $DP --begin 1 --label implementer --plan PLAN_J.md --repo "$FJ" > "$T/jb.txt" 2>&1
-OB=$(sed -n 's/^BEGIN \([^ ]*\)$/\1/p' "$T/jb.txt" | head -1); echo y >> "$FJ/a.py"
+OB=$(bid "$T/jb.txt"); echo y >> "$FJ/a.py"
 $WT join TJ 3 --repo "$WJ" > "$T/jo.txt" 2>&1; RO=$?; $WT join TJ 3 --repo "$WJ" --ungraded > "$T/jo2.txt" 2>&1; RO2=$?
 [ -n "$OB" ] && [ "$RO $RO2" = "2 2" ] && [ -d "$FJ" ] && [ "$(cat "$WJ/a.py")" = "$A0" ] && grep -qF "$OB" "$T/jo.txt" && grep -qF "$OB" "$T/jo2.txt" \
   && ok "a fork with an open run: join refuses (exit 2), with or without --ungraded, nothing applied, the fork kept, the run named" \
@@ -375,18 +355,18 @@ fi
 if sel F; then
 echo "== join: committed work, the checkout it runs in, staged and ignored work of the fork"
 git -C "$M" worktree remove --force "$F9" > /dev/null 2>&1
-printf 'x = 5\n' > "$W8/a.py"; $WT fork T8 5 --repo "$W8" > /dev/null 2>&1; F5="$M/.claude/worktrees/T8-p5"; [ -d "$F5" ] || { echo "setup failed: fork 5"; exit 1; }
+printf 'x = 5\n' > "$W8/a.py"; $WT fork T8 5 --repo "$W8" > /dev/null 2>&1; F5="$M/.claude/worktrees/T8-p5"; [ -d "$F5" ] || setup_failed "fork 5"
 printf 'x = 7\n' > "$F5/a.py"; printf 'k = 1\n' > "$F5/kept.py"; git -C "$F5" add -A; git -C "$F5" -c user.email=t@t -c user.name=t commit -qm "work in the fork"
 $WT join T8 5 --repo "$W8" --ungraded > "$T/j5.txt" 2>&1; RJ5=$?
 [ $RJ5 -eq 0 ] && [ "$(cat "$W8/a.py")" = "x = 7" ] && [ "$(cat "$W8/kept.py" 2>/dev/null)" = "k = 1" ] && [ ! -e "$F5" ] \
   && ok "join applies work committed in the fork (an edit and a new file)" || { bad "committed work lost rc=$RJ5 a.py='$(cat "$W8/a.py")'"; cat "$T/j5.txt"; }
-$WT fork T8 6 --repo "$W8" > /dev/null 2>&1; F6="$M/.claude/worktrees/T8-p6"; [ -d "$F6" ] || { echo "setup failed: fork 6"; exit 1; }
+$WT fork T8 6 --repo "$W8" > /dev/null 2>&1; F6="$M/.claude/worktrees/T8-p6"; [ -d "$F6" ] || setup_failed "fork 6"
 printf 'o = 1\n' > "$F6/only6.py"
 $WT join T8 6 --repo "$M" --ungraded > "$T/j6.txt" 2>&1; RJ6=$?
 [ $RJ6 -ne 0 ] && [ -d "$F6" ] && [ ! -e "$M/only6.py" ] && ok "join from a checkout other than the fork's origin is refused, the fork kept, that checkout untouched" \
   || { bad "join from another checkout rc=$RJ6"; cat "$T/j6.txt"; }
 $WT join T8 6 --repo "$W8" --ungraded > /dev/null 2>&1
-printf 'x = 8\n' > "$W8/a.py"; $WT fork T8 7 --repo "$W8" > /dev/null 2>&1; F7="$M/.claude/worktrees/T8-p7"; [ -d "$F7" ] || { echo "setup failed: fork 7"; exit 1; }
+printf 'x = 8\n' > "$W8/a.py"; $WT fork T8 7 --repo "$W8" > /dev/null 2>&1; F7="$M/.claude/worktrees/T8-p7"; [ -d "$F7" ] || setup_failed "fork 7"
 printf 'x = 10\n' > "$F7/a.py"; git -C "$F7" add a.py; printf 'x = 11\n' > "$F7/a.py"
 $WT join T8 7 --repo "$W8" --ungraded > "$T/j7.txt" 2>&1; RJ7=$?
 [ $RJ7 -ne 0 ] && [ -d "$F7" ] && [ "$(cat "$W8/a.py")" = "x = 8" ] && ok "join with staged content that differs from the working file is refused, the fork kept" \
@@ -402,7 +382,7 @@ $WT join T8 7 --repo "$W8" --ungraded > "$T/j7c.txt" 2>&1; RJ7C=$?
   && ok "join with a committed deletion whose path exists again in the fork is refused, the fork kept, the path named" \
   || { bad "committed deletion of a recreated path rc=$RJ7C"; cat "$T/j7c.txt"; }
 git -C "$F7" reset -q HEAD~1; $WT join T8 7 --repo "$W8" --ungraded > /dev/null 2>&1
-$WT fork T8 8 --repo "$W8" > /dev/null 2>&1; F8="$M/.claude/worktrees/T8-p8"; [ -d "$F8" ] || { echo "setup failed: fork 8"; exit 1; }
+$WT fork T8 8 --repo "$W8" > /dev/null 2>&1; F8="$M/.claude/worktrees/T8-p8"; [ -d "$F8" ] || setup_failed "fork 8"
 printf 'x = 12\n' > "$F8/a.py"; mkdir -p "$F8/build"; printf 'o\n' > "$F8/build/only-here.o"
 $WT join T8 8 --repo "$W8" --ungraded > "$T/j8.txt" 2>&1; RJ8=$?
 [ $RJ8 -ne 0 ] && [ -d "$F8" ] && [ -f "$F8/build/only-here.o" ] && grep -q "build" "$T/j8.txt" \
@@ -410,19 +390,19 @@ $WT join T8 8 --repo "$W8" --ungraded > "$T/j8.txt" 2>&1; RJ8=$?
 $WT join T8 8 --repo "$W8" --force --ungraded > "$T/j8f.txt" 2>&1; RJ8F=$?
 [ $RJ8F -eq 0 ] && [ ! -e "$F8" ] && grep -q "^dropped (--force):" "$T/j8f.txt" && grep -q "only-here.o" "$T/j8f.txt" \
   && ok "join --force joins anyway and prints 'dropped (--force):' naming the ignored file it dropped" || { bad "join --force rc=$RJ8F"; cat "$T/j8f.txt"; }
-$WT fork T8 9 --repo "$W8" > /dev/null 2>&1; F9B="$M/.claude/worktrees/T8-p9"; [ -d "$F9B" ] || { echo "setup failed: fork 9"; exit 1; }
+$WT fork T8 9 --repo "$W8" > /dev/null 2>&1; F9B="$M/.claude/worktrees/T8-p9"; [ -d "$F9B" ] || setup_failed "fork 9"
 printf 'o9 = 1\n' > "$F9B/only9.py"; rm -f "$(git -C "$F9B" rev-parse --path-format=absolute --git-dir)/.wt-fork"
 $WT join T8 9 --repo "$W8" --ungraded > "$T/j9.txt" 2>&1; RJ9=$?
 [ $RJ9 -ne 0 ] && [ -d "$F9B" ] && [ ! -e "$W8/only9.py" ] && grep -q "before 3.0" "$T/j9.txt" \
   && ok "a fork without .wt-fork (made by an older wt.py) is refused and kept, with the reason" || { bad "fork without .wt-fork rc=$RJ9"; cat "$T/j9.txt"; }
 $WT join T8 9 --repo "$W8" --force --ungraded > /dev/null 2>&1
-$WT fork T8 10 --repo "$W8" > /dev/null 2>&1; F10B="$M/.claude/worktrees/T8-p10"; [ -d "$F10B" ] || { echo "setup failed: fork 10"; exit 1; }
+$WT fork T8 10 --repo "$W8" > /dev/null 2>&1; F10B="$M/.claude/worktrees/T8-p10"; [ -d "$F10B" ] || setup_failed "fork 10"
 printf 'x = 13\n' > "$F10B/a.py"; mkdir -p "$F10B/build"; printf 'precious\n' > "$F10B/build/out.txt"; git -C "$F10B" add -f build/out.txt
 $WT join T8 10 --repo "$W8" --ungraded > "$T/j10.txt" 2>&1; RJ10=$?
 [ $RJ10 -ne 0 ] && [ -d "$F10B" ] && [ -f "$F10B/build/out.txt" ] && grep -q 'build/out\.txt' "$T/j10.txt" \
   && ok "join with an ignored file staged in the fork (git add -f) is refused, the fork kept, the file named" || { bad "staged ignored file rc=$RJ10"; cat "$T/j10.txt"; }
 git -C "$F10B" reset -q build/out.txt; $WT join T8 10 --repo "$W8" --force --ungraded > /dev/null 2>&1
-$WT fork T8 11 --repo "$W8" > /dev/null 2>&1; F11="$M/.claude/worktrees/T8-p11"; [ -d "$F11" ] || { echo "setup failed: fork 11"; exit 1; }
+$WT fork T8 11 --repo "$W8" > /dev/null 2>&1; F11="$M/.claude/worktrees/T8-p11"; [ -d "$F11" ] || setup_failed "fork 11"
 printf 'o11 = 1\n' > "$F11/only11.py"; printf 'x = 11\n' > "$F11/a.py"; git -C "$M" worktree lock "$F11"
 B11=$(cd "$W8" && git status --porcelain -uall; cat a.py)
 $WT join T8 11 --repo "$W8" --ungraded > "$T/j11.txt" 2>&1; RJ11=$?
@@ -439,7 +419,7 @@ fi
 if sel O; then
 echo "== done and join do not over-refuse: tracked .claude files, cache folders, unchanged copies, copies of an older wt.py"
 # mkr DIR [TRACKED_CLAUDE]: a repo with mod.py, an ignored __pycache__/ and, with the argument, a tracked .claude/settings.json
-mkr(){ rm -rf "$1"; mkdir -p "$1"; ( cd "$1" && git init -q -b main && git config user.email t@t && git config user.name t
+mkr(){ rm -rf "$1"; mkdir -p "$1"; ( cd "$1" && git init -q
   printf 'x = 1\n' > mod.py; printf '__pycache__/\n' > .gitignore
   if [ -n "${2:-}" ]; then mkdir -p .claude; printf '{}\n' > .claude/settings.json; else printf '.claude/\n' >> .gitignore; fi
   git add -A && git commit -qm init ); }
@@ -474,7 +454,7 @@ $WT new T9L --repo "$T/r9" --no-fetch --link data > /dev/null 2>&1; W9L="$T/r9/.
 fork9() { $WT fork T9L "$1" --repo "$W9L" > /dev/null 2>&1; F9L="$T/r9/.claude/worktrees/T9L-p$1"
   printf 'x = 5\n' > "$F9L/mod.py"; ln -s "$T/elsewhere.txt" "$F9L/scratch.lnk"
   { [ -L "$F9L/data" ] && [ -L "$F9L/scratch.lnk" ] && git -C "$F9L" status --porcelain --ignored | grep -q '^!! scratch.lnk$'; } \
-    || { echo "setup failed: fork $1 with an ignored user symlink"; exit 1; }; }
+    || setup_failed "fork $1 with an ignored user symlink"; }
 fork9 1
 $WT join T9L 1 --repo "$W9L" --ungraded > "$T/j9l1.txt" 2>&1; RJ9L1=$?
 [ $RJ9L1 -ne 0 ] && [ -d "$F9L" ] && [ -L "$F9L/scratch.lnk" ] && [ "$(cat "$W9L/mod.py")" = "x = 1" ] && grep -q "scratch.lnk" "$T/j9l1.txt" && ! grep -q "^  data" "$T/j9l1.txt" \
@@ -507,7 +487,7 @@ $WT done T9R --repo "$T/r9" --force > /dev/null 2>&1
 mkr "$T/r10"; mkdir "$T/extdir"; printf 'keep\n' > "$T/extdir/f"
 $WT new T10D --repo "$T/r10" --no-fetch > /dev/null 2>&1; W10D="$T/r10/.claude/worktrees/T10D"
 mkdir -p "$W10D/.claude"; ln -s "$T/extdir" "$W10D/.claude/extdir"; ln -s "$T/extdir/f" "$W10D/.claude/extfile"
-{ [ -L "$W10D/.claude/extdir" ] && [ -L "$W10D/.claude/extfile" ] && [ -z "$(git -C "$W10D" status --porcelain)" ]; } || { echo "setup failed: a worktree with symlinks under .claude"; exit 1; }
+{ [ -L "$W10D/.claude/extdir" ] && [ -L "$W10D/.claude/extfile" ] && [ -z "$(git -C "$W10D" status --porcelain)" ]; } || setup_failed "a worktree with symlinks under .claude"
 $WT done T10D --repo "$T/r10" > "$T/d10d.txt" 2>&1; RD10D=$?
 [ $RD10D -ne 0 ] && [ -L "$W10D/.claude/extdir" ] && grep -q ".claude/extdir" "$T/d10d.txt" && [ -f "$T/extdir/f" ] \
   && ok "done with a user symlink to a directory under an ignored .claude/ is refused without --force, the link kept and named" || { bad "done with a symlink to a directory under .claude rc=$RD10D"; cat "$T/d10d.txt"; }
@@ -517,7 +497,7 @@ $WT done T10D --repo "$T/r10" --force > /dev/null 2>&1
 $WT done T9L --repo "$T/r9" --force > /dev/null 2>&1
 echo "== join checks the branch; done and join compare permission bits; file names stay literal (3.0.5)"
 mkr "$T/r11"; $WT new T11B --repo "$T/r11" --no-fetch > /dev/null 2>&1; W11B="$T/r11/.claude/worktrees/T11B"
-$WT fork T11B 1 --repo "$W11B" > /dev/null 2>&1; F11B="$T/r11/.claude/worktrees/T11B-p1"; [ -d "$F11B" ] || { echo "setup failed: fork for the branch check"; exit 1; }
+$WT fork T11B 1 --repo "$W11B" > /dev/null 2>&1; F11B="$T/r11/.claude/worktrees/T11B-p1"; [ -d "$F11B" ] || setup_failed "fork for the branch check"
 printf 'x = 2\n' > "$F11B/mod.py"; git -C "$W11B" switch -q -c elsewhere
 $WT join T11B 1 --repo "$W11B" --ungraded > "$T/j11c.txt" 2>&1; RJ11C=$?
 [ $RJ11C -ne 0 ] && [ -d "$F11B" ] && [ "$(cat "$W11B/mod.py")" = "x = 1" ] && [ "$(git -C "$W11B" branch --show-current)" = "elsewhere" ] \
@@ -558,8 +538,8 @@ echo "== a closed plan is closed for its ticket checkout and its forks, not for 
 $WT new TCA --repo "$M" --no-fetch --base main > /dev/null 2>&1; WCA="$M/.claude/worktrees/TCA"
 $WT new TCB --repo "$M" --no-fetch --base main > /dev/null 2>&1; WCB="$M/.claude/worktrees/TCB"
 for w in "$WCA" "$WCB"; do plan "$w"; mv "$w/PLAN_T.md" "$w/PLAN_C.md"; done
-approve PLAN_C.md "$WCA" || exit 1; approve PLAN_C.md "$WCB" || exit 1       # each ticket has its own approval
-$DP --report --plan PLAN_C.md --repo "$WCA" > "$T/c1.txt" 2>&1 || { echo "setup failed: --report in TCA"; cat "$T/c1.txt"; exit 1; }
+approve PLAN_C.md "$WCA"; approve PLAN_C.md "$WCB"       # each ticket has its own approval
+$DP --report --plan PLAN_C.md --repo "$WCA" > "$T/c1.txt" 2>&1 || setup_failed "--report in TCA" "$T/c1.txt"
 $DP --begin 1 --label implementer --plan PLAN_C.md --repo "$WCB" > "$T/c2.txt" 2>&1; RCB=$?; [ $RCB -eq 0 ] && $DP --abort last --repo "$WCB" > /dev/null 2>&1
 $DP --begin 1 --label implementer --plan PLAN_C.md --repo "$WCA" > "$T/c3.txt" 2>&1; RCA=$?
 $WT fork TCA 1 --repo "$WCA" > /dev/null 2>&1; FCA="$M/.claude/worktrees/TCA-p1"
@@ -568,8 +548,8 @@ $DP --begin 1 --label implementer --plan PLAN_C.md --repo "$FCA" > "$T/c4.txt" 2
   && ok "after --report in one ticket checkout: its --begin and its fork's exit 10; a sibling ticket checkout's --begin starts" \
   || { bad "report closure scope: sibling rc=$RCB, same checkout rc=$RCA, fork rc=$RCF"; tail -2 "$T/c2.txt"; }
 # 3.0.3 and earlier keyed a closure by the plan alone: such an entry still closes that plan, in every checkout
-plan "$WCB"; mv "$WCB/PLAN_T.md" "$WCB/PLAN_L.md"; approve PLAN_L.md "$WCB" || exit 1
-python3 - "$M/.git/concord/drift.json" <<'EOF' || { echo "setup failed: legacy closure entry"; exit 1; }
+plan "$WCB"; mv "$WCB/PLAN_T.md" "$WCB/PLAN_L.md"; approve PLAN_L.md "$WCB"
+python3 - "$M/.git/concord/drift.json" <<'EOF' || setup_failed "legacy closure entry"
 import json, sys, time
 p = sys.argv[1]; d = json.load(open(p)); d.setdefault("reports", {})["PLAN_L.md"] = time.time(); json.dump(d, open(p, "w"))
 EOF
@@ -580,11 +560,11 @@ $DP --begin 1 --label implementer --plan PLAN_L.md --repo "$WCB" > "$T/c5.txt" 2
 git -C "$M" worktree remove --force "$FCA" > /dev/null 2>&1
 echo "== a wt.py fork runs under its origin's approval and records its origin's ticket"
 $WT new TFK --repo "$M" --no-fetch --base main > /dev/null 2>&1; WFK="$M/.claude/worktrees/TFK"
-plan "$WFK"; approve PLAN_T.md "$WFK" || exit 1
+plan "$WFK"; approve PLAN_T.md "$WFK"
 $WT fork TFK 1 --repo "$WFK" > /dev/null 2>&1; FFK="$M/.claude/worktrees/TFK-p1"
 gd(){ git -C "$1" rev-parse --path-format=absolute --git-dir; }
 tid(){ python3 -I -c 'import hashlib,sys; print(hashlib.sha256(("%s::%s" % (open(sys.argv[1]+"/concord-id").read().strip(), sys.argv[2])).encode()).hexdigest()[:16])' "$(gd "$1")" "$2"; }
-stt(){ python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1] + "/.git/concord/" + sys.argv[3] + "/state.json")).get("ticket"))' "$M" x "$(sed -n 's/^BEGIN \(.*\)$/\1/p' "$1" | head -1)"; }
+stt(){ python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1] + "/.git/concord/" + sys.argv[3] + "/state.json")).get("ticket"))' "$M" x "$(bid "$1")"; }
 $DP --begin 1 --label implementer --plan PLAN_T.md --repo "$FFK" > "$T/k1.txt" 2>&1; RK1=$?; TK1=$(stt "$T/k1.txt"); [ $RK1 -eq 0 ] && $DP --abort last --repo "$FFK" > /dev/null 2>&1
 [ $RK1 -eq 0 ] && [ -f "$(gd "$FFK")/concord-id" ] && cmp -s "$(gd "$FFK")/concord-id" "$(gd "$WFK")/concord-id" && [ "$TK1" = "$(tid "$WFK" PLAN_T.md)" ] \
   && ok "a fork made by wt.py gets its origin's checkout id, runs under the origin's approval and records the origin's ticket" \
@@ -604,4 +584,4 @@ $WT done TCA --repo "$M" --force > /dev/null 2>&1; $WT done TCB --repo "$M" --fo
 fi
 # every section removes the worktrees it made in the main repository
 [ "$(git -C "$M" worktree list --porcelain | grep -c 'worktrees/T')" = 0 ] && ok "worktree list clean" || bad "worktrees left"
-echo; echo "passed $pass, failed $fail"; rm -rf "$T"; [ $fail -eq 0 ]
+finish

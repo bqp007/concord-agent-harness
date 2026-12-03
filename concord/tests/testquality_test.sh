@@ -5,40 +5,20 @@
 # seeded, bounded mutation testing of a run's own changed lines in an isolated copy of the checkout; each mutant
 # stops at its first failing non-characterization acceptance command). No network, fake qwen executor.
 # Run: bash ~/.claude/concord/tests/testquality_test.sh
-set -u
-SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
-T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/tq-test.XXXXXX")" && pwd -P)"; export T
-trap 'rm -rf "$T"' EXIT
-mkdir -p "$T/bin" "$T/concord" "$T/home/.claude"
-bash "$SRC/tests/copy_concord.sh" "$T/concord"
-printf '#!/bin/sh\nsh -c "${FAKE_ACTIONS:-true}"\n' > "$T/bin/qwen"; chmod +x "$T/bin/qwen"
-# The /usr/bin git and python3 are xcrun shims; inside the macOS sandbox xcrun cannot write its cache and prints
-# "couldn't create cache file" on stderr, which pollutes captured output. Prefer the developer dir's real binaries.
-XDEV="$(xcode-select -p 2>/dev/null)"; [ -n "$XDEV" ] && [ -x "$XDEV/usr/bin/git" ] && [ -x "$XDEV/usr/bin/python3" ] && export PATH="$XDEV/usr/bin:$PATH"
-export PATH="$T/bin:$PATH" HOME="$T/home"
-DP="python3 $T/concord/concord.py"
-R="$T/repo"; export R
-. "$(dirname "$0")/lib.sh"
-pass=0; fail=0
-ok(){ pass=$((pass+1)); echo "  ok   $1"; }
-bad(){ fail=$((fail+1)); echo "  FAIL $1"; }
-has(){ grep -F -- "$1" "$T/out.txt" > /dev/null; }
-rid(){ sed -n 's/^DELEGATE RESULT \([^ ]*\).*/\1/p' "$T/out.txt" | head -1; }
-mj(){ python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); print(eval(sys.argv[2], {"m": m}))' "$1" "$2" 2>&1; }
 # newrepo PLAN_BODY: a.py, tests/test_a.py (passes) and a plan whose phase 1 text is PLAN_BODY (printf format), approved.
 # The committed repository is made on the first call and kept as $T/tpl before anything else touches it; later calls
 # copy that to the same path and write their plan.
+. "$(dirname "$0")/lib.sh"; fixture
 newrepo(){ rm -rf "$R"
-  if [ -d "$T/tpl" ]; then cp -Rp "$T/tpl" "$R" || { echo "setup failed: copy of $T/tpl"; exit 1; }
+  if [ -d "$T/tpl" ]; then cp -Rp "$T/tpl" "$R" || setup_failed "copy of $T/tpl"
   else mkdir -p "$R/tests"; (
-    cd "$R" && git init -q -b main && git config user.email t@t && git config user.name t
+    cd "$R" && git init -q
     printf 'x = 1\n' > a.py; printf 'assert True\n' > tests/test_a.py; printf '.claude/\n' > .gitignore
-    git add -A && git commit -qm init ) && cp -Rp "$R" "$T/tpl" || { echo "setup failed: newrepo"; exit 1; }; fi
+    git add -A && git commit -qm init ) && cp -Rp "$R" "$T/tpl" || setup_failed "newrepo"; fi
   printf "# Plan\n## Phase 1 - change a\nExecutor: deepseek-flash\n$1" > "$R/PLAN_T.md"
-  approve PLAN_T.md "$R" || exit 1; }
+  approve PLAN_T.md "$R"; }
 run(){ FAKE_ACTIONS="$1" $DP 1 --plan PLAN_T.md --via qwen --model fake/m --repo "$R" > "$T/out.txt" 2>&1; }
 BASE='Files: a.py\nAcceptance:\n- `grep -q y a.py`\n- `python3 tests/test_a.py`%s\n'
-sha(){ shasum -a 256 "$1" | cut -d" " -f1; }
 mut(){ sed -n "s/^MUTATION .*$1 \([0-9]*\).*/\1/p" "$T/out.txt"; }
 
 echo "== per-command red run"
@@ -59,7 +39,6 @@ run 'echo y >> a.py'; RC=$?
   && ok "the green command marked (characterization), in any case: (Characterization) -> the run proceeds" || { bad "marked rc=$RC"; tail -4 "$T/out.txt"; }
 [ $RC -eq 0 ] && has "characterization command failed before the change: python3 tests/test_b.py" \
   && ok "a marked command that fails before the change -> run proceeds with a note" || { bad "marked-red rc=$RC"; grep -i "characterization" "$T/out.txt" | head -3; }
-# "marker is case-insensitive" is kept by "the green command marked (characterization), in any case: (Characterization) -> the run proceeds" (above) and the marker unit block's `ls` (Characterization)
 newrepo "$(printf "$BASE" "")"
 FAKE_ACTIONS='echo y >> a.py' $DP 1 --plan PLAN_T.md --via qwen --model fake/m --force --repo "$R" > "$T/out.txt" 2>&1; RC=$?
 [ $RC -eq 0 ] && has "forced: acceptance already green before the change" && has "python3 tests/test_a.py" \
@@ -73,41 +52,36 @@ run 'echo y >> a.py'; RC=$?
 newrepo "$(printf "$BASE" "")"
 $DP --begin 1 --label planner --plan PLAN_T.md --repo "$R" > "$T/out.txt" 2>&1; RC=$?
 [ $RC -eq 0 ] && ! has "NOT RUN" && has "baseline:" && ok "--begin (session run) with a green command: warning only, not refused" || { bad "begin rc=$RC"; tail -3 "$T/out.txt"; }
-BID=$(sed -n 's/.*concord.py --end \([^ ]*\).*/\1/p' "$T/out.txt" | tail -1); echo y >> "$R/a.py"; $DP --end "$BID" --repo "$R" > /dev/null 2>&1
+BID=$(bid); echo y >> "$R/a.py"; $DP --end "$BID" --repo "$R" > /dev/null 2>&1
 
 echo "== the (characterization) marker"
-python3 -I - "$T/concord/concord.py" <<'EOF'
-import importlib.util, sys
-sys.dont_write_bytecode = True
-spec = importlib.util.spec_from_file_location("d", sys.argv[1]); d = importlib.util.module_from_spec(spec); spec.loader.exec_module(d)
+unit "parse_acceptance_marked reads the (characterization) marker inline and in the body; a later field ends Acceptance" <<'EOF'
+import sys
+from concordlib.plan import parse_acceptance, parse_acceptance_marked
 p = []
 text = "## Phase 1 - x\nFiles: a.py\nAcceptance: `true` (characterization)\n- `python3 -m pytest tests/t.py::k`\n- `ls` (Characterization) note\nInputs:\n- n: `int` in `[0, 9]`; `None` -> ValueError\n"
 try:
-    if d.parse_acceptance(text) != ["true", "python3 -m pytest tests/t.py::k", "ls"]:
-        p.append(f"parse_acceptance swallows the backticks of a later field: {d.parse_acceptance(text)}")
-    got = d.parse_acceptance_marked(text)
+    if parse_acceptance(text) != ["true", "python3 -m pytest tests/t.py::k", "ls"]:
+        p.append(f"parse_acceptance swallows the backticks of a later field: {parse_acceptance(text)}")
+    got = parse_acceptance_marked(text)
     if got != [("true", True), ("python3 -m pytest tests/t.py::k", False), ("ls", True)]:
         p.append(f"parse_acceptance_marked: {got}")
-    bare = d.parse_acceptance_marked("Acceptance:\n- `pytest` # not a characterization, a real test\n- `ls` (characterization) ok\n")
+    bare = parse_acceptance_marked("Acceptance:\n- `pytest` # not a characterization, a real test\n- `ls` (characterization) ok\n")
     if bare != [("pytest", False), ("ls", True)]:
         p.append(f"bare word 'characterization' must not mark: {bare}")
 except AttributeError as exc:
     p.append(f"missing: {exc}")
-print("  ok   parse_acceptance_marked reads the (characterization) marker inline and in the body; a later field ends Acceptance"
-      if not p else "  FAIL fields: " + "; ".join(p))
-sys.exit(1 if p else 0)
+assert not p, "; ".join(p)
 EOF
-[ $? -eq 0 ] && pass=$((pass+1)) || fail=$((fail+1))
 
 echo "== mutation candidates (unit)"
-python3 -I - "$T/concord/concord.py" <<'EOF'
-import importlib.util, sys
-sys.dont_write_bytecode = True
-spec = importlib.util.spec_from_file_location("d", sys.argv[1]); d = importlib.util.module_from_spec(spec); spec.loader.exec_module(d)
+unit "mutation_candidates: every operator, True/False never numeric, compiling mutants, sorted, deterministic, range-bound" <<'EOF'
+import sys
+from concordlib.mutation import mutation_candidates
 p = []
 src = "def clamp(x, strict=True):\n    if x < 0 and strict:\n        return 0\n    y = x + 1\n    return not y\n"
 try:
-    c = d.mutation_candidates(src, [(1, 5)])
+    c = mutation_candidates(src, [(1, 5)])
     ops = sorted({(x["line"], x["operator"]) for x in c})
     for want in ((2, "compare"), (2, "boolop"), (2, "negate-if"), (3, "const"), (3, "return-none"), (4, "arith"), (4, "const"), (5, "not"), (5, "return-none")):
         if want not in ops:
@@ -121,30 +95,27 @@ try:
         p.append(f"compare mutant: {cmp['mutated']!r}")
     for x in c:
         compile(x["source"], "m", "exec")
-    if c != d.mutation_candidates(src, [(1, 5)]):
+    if c != mutation_candidates(src, [(1, 5)]):
         p.append("not deterministic")
     if [x["line"] for x in c] != sorted(x["line"] for x in c):
         p.append("not sorted by line")
-    if d.mutation_candidates(src, [(4, 4)]) and {x["line"] for x in d.mutation_candidates(src, [(4, 4)])} != {4}:
+    if mutation_candidates(src, [(4, 4)]) and {x["line"] for x in mutation_candidates(src, [(4, 4)])} != {4}:
         p.append("range not respected")
-    if d.mutation_candidates("def f(:\n", [(1, 1)]) != []:
+    if mutation_candidates("def f(:\n", [(1, 1)]) != []:
         p.append("syntax error not skipped")
     nonascii = 'msg = "Đã chặn"; ok = n > 0\n'
-    cm = [x for x in d.mutation_candidates(nonascii, [(1, 1)]) if x["operator"] == "compare"]
+    cm = [x for x in mutation_candidates(nonascii, [(1, 1)]) if x["operator"] == "compare"]
     if not cm or 'ok = n >= 0' not in cm[0]["source"] or '"Đã chặn"' not in cm[0]["source"]:
         p.append(f"non-ASCII before the node: {[x['source'] for x in cm]!r}")
-    nt = [x for x in d.mutation_candidates("r = not (a or b) and c\n", [(1, 1)]) if x["operator"] == "not"]
+    nt = [x for x in mutation_candidates("r = not (a or b) and c\n", [(1, 1)]) if x["operator"] == "not"]
     if not nt or "r = (a or b) and c" not in nt[0]["source"]:
         p.append(f"not without parentheses: {[x['source'] for x in nt]!r}")
 except AttributeError as exc:
     p.append(f"missing: {exc}")
 except SyntaxError as exc:
     p.append(f"mutant does not compile: {exc}")
-print("  ok   mutation_candidates: every operator, True/False never numeric, compiling mutants, sorted, deterministic, range-bound"
-      if not p else "  FAIL candidates: " + "; ".join(p))
-sys.exit(1 if p else 0)
+assert not p, "; ".join(p)
 EOF
-[ $? -eq 0 ] && pass=$((pass+1)) || fail=$((fail+1))
 
 echo "== --mutate on a run"
 newrepo 'Files: lib.py\nAcceptance:\n- `python3 -c "import lib; assert lib.clamp(5) == 5"`\n'
@@ -171,7 +142,6 @@ $DP --mutate "$RID" --max 0 --repo "$R" > "$T/out.txt" 2>&1; R1=$?
 $DP --mutate "$RID" --max -1 --repo "$R" > "$T/out.txt" 2>&1; R2=$?
 [ "$R1$R2" = "22" ] && ! has Traceback && [ "$(sha "$R/lib.py")" = "$H0" ] && ok "--max below 1: exit 2, nothing touched" || bad "max<1 exits $R1 $R2"
 $DP --mutate "$RID/../x" --repo "$R" > "$T/out.txt" 2>&1; [ $? -eq 2 ] && ok "a RUN with a path separator is refused" || bad "path run id accepted"
-# an edit after the run is kept by plan_dispatch_test.sh's "the mutants come from the graded candidate, not from the checkout's later edit; the live file is untouched"
 cp "$R/.git/concord/$RID/meta.json" "$T/meta.keep"; printf '{"run_id": ' > "$R/.git/concord/$RID/meta.json"
 $DP --mutate "$RID" --repo "$R" > "$T/out.txt" 2>&1; RC=$?; cp "$T/meta.keep" "$R/.git/concord/$RID/meta.json"
 [ $RC -eq 2 ] && has "not valid JSON" && ok "truncated meta.json: exit 2, no traceback" || { bad "bad meta rc=$RC"; head -2 "$T/out.txt"; }
@@ -245,5 +215,4 @@ FAKE_ACTIONS='printf "def f(x):\n    return x + 1\n" > lib.py' $DP 1 --plan PLAN
 $DP --mutate "$RID" --repo "$R" > "$T/out.txt" 2>&1; RC=$?
 [ $RC -eq 2 ] && ! has "unrecognized arguments" && ok "run without acceptance commands: exit 2" || { bad "no-acceptance rc=$RC"; head -2 "$T/out.txt"; }
 
-echo "passed $pass, failed $fail"
-[ $fail -eq 0 ]
+finish

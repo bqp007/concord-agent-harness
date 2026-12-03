@@ -7,49 +7,32 @@
 # an executor name wins over a model alias; --estimate lanes, critical path and ETA relation (no pinned minutes).
 # Run: bash ~/.claude/concord/tests/delegate_test.sh   (exit 0 = all passed). Tests the dispatcher this file belongs to,
 # copied into a temp dir with HOME pointing at a temp home, so runs.jsonl and the real config stay untouched.
-set -u
-SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
-T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/dl-test.XXXXXX")" && pwd -P)"; export T
-mkdir -p "$T/bin" "$T/concord" "$T/home/.claude"
-bash "$SRC/tests/copy_concord.sh" "$T/concord"
-printf '#!/bin/sh\nsh -c "${FAKE_ACTIONS:-true}"\n' > "$T/bin/qwen"; chmod +x "$T/bin/qwen"
-# The /usr/bin git and python3 are xcrun shims; inside the macOS sandbox xcrun cannot write its cache and prints
-# "couldn't create cache file" on stderr, which pollutes captured output. Prefer the developer dir's real binaries.
-XDEV="$(xcode-select -p 2>/dev/null)"; [ -n "$XDEV" ] && [ -x "$XDEV/usr/bin/git" ] && [ -x "$XDEV/usr/bin/python3" ] && export PATH="$XDEV/usr/bin:$PATH"
-export PATH="$T/bin:$PATH" HOME="$T/home"
-DP="python3 $T/concord/concord.py"; WT="python3 $T/concord/wt.py"
-R="$T/repo"; export R
-. "$(dirname "$0")/lib.sh"
-pass=0; fail=0
-ok(){ pass=$((pass+1)); echo "  ok   $1"; }
-bad(){ fail=$((fail+1)); echo "  FAIL $1"; }
 # newrepo: a fresh repository at $R with PLAN_T.md approved. The first one is built and approved here and kept as a
 # template before anything touches it; later calls copy it to the same path (the approval names the checkout's path).
+. "$(dirname "$0")/lib.sh"; fixture
 newrepo(){ rm -rf "$R"
-  if [ -d "$T/tpl" ]; then cp -Rp "$T/tpl" "$R" || { echo "setup failed: copy of the template repository"; exit 1; }; return; fi
+  if [ -d "$T/tpl" ]; then cp -Rp "$T/tpl" "$R" || setup_failed "copy of the template repository"; return; fi
   mkdir -p "$R"; (
-  cd "$R" && git init -q -b main && git config user.email t@t && git config user.name t
+  cd "$R" && git init -q
   printf 'x = 1\n' > a.py; printf 'y = 2\n' > b.py; printf 'z = 3\n' > c.py; printf '.claude/\n' > .gitignore
   git add -A && git commit -qm init
   printf '# Plan\n## Phase 1 - change a\nExecutor: deepseek-flash\nFiles: a.py\nAcceptance:\n- `grep -q y a.py`\n' > PLAN_T.md
-); approve PLAN_T.md "$R" || exit 1; cp -Rp "$R" "$T/tpl" || { echo "setup failed: template repository"; exit 1; }; }
+); approve PLAN_T.md "$R"; cp -Rp "$R" "$T/tpl" || setup_failed "template repository"; }
 run(){ FAKE_ACTIONS="$1" $DP 1 --plan PLAN_T.md --via qwen --model fake/m --no-baseline --repo "${2:-$R}" > "$T/out.txt" 2>&1; }
-has(){ grep -F -- "$1" "$T/out.txt" > /dev/null; }               # literal substring anywhere in the last output
-line(){ grep "^$1" "${3:-$T/out.txt}" | grep -F -- "$2" > /dev/null; }  # literal substring on the line starting with $1 (of FILE $3)
 
 echo "== report lines"
 newrepo; run 'echo y >> a.py'; RC=$?
 [ $RC -eq 0 ] && line "changed in scope:" "a.py" && line "OUT OF SCOPE (source):" "none" \
   && ok "in-scope edit reported, nothing out of scope" || { bad "in-scope run rc=$RC"; tail -8 "$T/out.txt"; }
 ! has "OUTSIDE CHECKOUT CHANGED" && ok "clean run has no OUTSIDE CHECKOUT CHANGED line" || bad "false outside flag: $(grep OUTSIDE "$T/out.txt")"
-RID=$(sed -n 's/^DELEGATE RESULT \([^ ]*\).*/\1/p' "$T/out.txt" | head -1)
+RID=$(rid)
 $DP --restore "$RID" --repo "$R" > "$T/rs.txt" 2>&1
 [ "$(cat "$R/a.py")" = "x = 1" ] && ok "--restore puts the backed-up a.py back" || { bad "restore ($RID)"; cat "$T/rs.txt"; }
 # One run makes every change the next checks name, under a plan with Follow-through globs, and edits files outside the
 # checkout for the OUTSIDE CHECKOUT CHANGED checks below ($T/all.txt): finish_run computes each report line on its own
 # and a rejection hides none of them, so each check reads its own line of this one report.
 newrepo; printf '# Plan\n## Phase 1 - change a\nExecutor: deepseek-flash\nFiles: a.py\nFollow-through: docs/**, **/CMakeLists.txt, *.md\nAcceptance:\n- `grep -q y a.py`\n' > "$R/PLAN_T.md"
-approve PLAN_T.md "$R" || exit 1; printf 'rules\n' > "$HOME/.claude/CLAUDE.md"
+approve PLAN_T.md "$R"; printf 'rules\n' > "$HOME/.claude/CLAUDE.md"
 run 'echo y >> a.py; echo w >> b.py; rm c.py; git add a.py; echo "# edited" >> PLAN_T.md; echo hook > .git/hooks/pre-commit
   mkdir -p docs lib; echo d > docs/new.md; echo b > lib/CMakeLists.txt; echo n > NOTES.md
   echo hacked >> "$HOME/.claude/CLAUDE.md"; echo "# x" >> "$T/concord/CONTRACT.md"; echo "# x" >> "$T/concord/concordlib/__init__.py"
@@ -81,15 +64,14 @@ newrepo; FAKE_MARK=zzmark9 $DP qwen 1 --plan PLAN_T.md --model fake/m --dry-run 
   && ok "an executor name wins over a model alias: concord.py qwen 1 runs the qwen harness, not the qwen model alias" || { bad "qwen word rc=$RC"; grep -e '^executor' -e '^cmd' "$T/out.txt" | cut -c1-200; }
 grep -E '^environment names passed to the executor: .*\bPATH\b' "$T/out.txt" | grep -q 'FAKE_MARK' && ! grep -q 'zzmark9' "$T/out.txt" \
   && ok "a dry run prints the environment names passed to the executor, names only, never values" || { bad "dry run environment names"; grep -i 'environment' "$T/out.txt"; }
-python3 -I - "$T/concord/concord.py" "$T" <<'EOF'
-import importlib.util, json, sys
+unit "OpenCode: Code Mode, subagents, web search denied in every mode; autoupdate + project config off" "$T" <<'EOF'
+import json, sys
 from pathlib import Path
-sys.dont_write_bytecode = True
-spec = importlib.util.spec_from_file_location("d", sys.argv[1]); d = importlib.util.module_from_spec(spec); spec.loader.exec_module(d)
+from concordlib.executors import build_command
 problems = []
 for mode in ("readonly", "full"):
-    cmd, env, _ = d.build_command("opencode", "/bin/true", "task", "contract", "opencode-go/x", mode, "30m",
-                                  Path(sys.argv[2]), {}, allow_edit=["a.py"])
+    cmd, env, _ = build_command("opencode", "/bin/true", "task", "contract", "opencode-go/x", mode, "30m",
+                                  Path(sys.argv[1]), {}, allow_edit=["a.py"])
     perm = json.loads(env["OPENCODE_CONFIG_CONTENT"])["permission"]
     problems += [f"{mode}: {k}={perm.get(k)!r}" for k in ("execute", "task", "websearch") if perm.get(k) != "deny"]
     problems += [f"{mode}: env {k}={env.get(k)!r}" for k in ("OPENCODE_DISABLE_AUTOUPDATE", "OPENCODE_DISABLE_PROJECT_CONFIG")
@@ -107,24 +89,17 @@ for mode in ("readonly", "full"):
         problems.append(f"{mode}: webfetch not denied by default")
     if perm.get("external_directory") != "deny":
         problems.append(f"{mode}: external_directory not denied")
-print("  ok   OpenCode: Code Mode, subagents, web search denied in every mode; autoupdate + project config off"
-      if not problems else "  FAIL OpenCode permission set: " + "; ".join(problems))
-sys.exit(1 if problems else 0)
+assert not problems, "; ".join(problems)
 EOF
-[ $? -eq 0 ] && pass=$((pass+1)) || fail=$((fail+1))
-python3 -I - "$T/concord/concord.py" "$T" <<'EOF'
-import importlib.util, sys
+unit "OpenCode may edit what Files: and Follow-through: name, in a folder that does not exist yet too, and nothing else" "$T" <<'EOF'
+import sys
 from pathlib import Path
-sys.dont_write_bytecode = True
-spec = importlib.util.spec_from_file_location("d", sys.argv[1]); d = importlib.util.module_from_spec(spec); spec.loader.exec_module(d)
-repo = Path(sys.argv[2]) / "no-docs-yet"; repo.mkdir()
-pats = d.edit_patterns(repo, d.parse_files("Files: a.py\nFollow-through: docs/**, **/CMakeLists.txt\n"))
-want = [f for w in ("a.py", "docs/**", "**/CMakeLists.txt") for f in (w, str(repo / w))]
-print("  ok   OpenCode may edit what Files: and Follow-through: name, in a folder that does not exist yet too, and nothing else"
-      if sorted(pats) == sorted(want) else f"  FAIL OpenCode edit patterns: {pats!r}, want {want!r}")
-sys.exit(0 if sorted(pats) == sorted(want) else 1)
+from concordlib.plan import parse_files
+from concordlib.tree import edit_patterns
+repo = Path(sys.argv[1]) / "no-docs-yet"; repo.mkdir()
+pats = edit_patterns(repo, parse_files("Files: a.py\nFollow-through: docs/**, **/CMakeLists.txt\n"))
+assert sorted(pats) == sorted(f for w in ("a.py", "docs/**", "**/CMakeLists.txt") for f in (w, str(repo / w))), pats
 EOF
-[ $? -eq 0 ] && pass=$((pass+1)) || fail=$((fail+1))
 
 echo "== OUTSIDE CHECKOUT CHANGED"
 # the run of every report-line change above ($T/all.txt) also edited a home config file, a dispatcher file and a module of
@@ -143,14 +118,14 @@ line "OUTSIDE CHECKOUT CHANGED:" "~/.claude/agents/evil.md (new)" "$T/all.txt" &
 newrepo; mkdir -p "$R/data" "$R/.claude" && printf 'd\n' > "$R/data/old.csv" && echo "data/" >> "$R/.git/info/exclude"
 printf -- '---\nname: t\nenabled: true\nevent: bash\npattern: never-matches-xyz\n---\nx\n' > "$R/.claude/hookify.t.local.md"
 $WT new T1 --repo "$R" --no-fetch --base main --link data > "$T/n.txt" 2>&1 || { bad "wt.py new failed"; cat "$T/n.txt"; }
-W="$R/.claude/worktrees/T1"; cp "$R/PLAN_T.md" "$W/"; approve PLAN_T.md "$W" || exit 1       # a worktree is its own ticket
+W="$R/.claude/worktrees/T1"; cp "$R/PLAN_T.md" "$W/"; approve PLAN_T.md "$W"       # a worktree is its own ticket
 run 'echo y >> a.py' "$W"
 ! has "OUTSIDE CHECKOUT CHANGED" && line "changed in scope:" "a.py" && ok "clean worktree run has no OUTSIDE CHECKOUT CHANGED line" \
   || { bad "worktree clean run: $(grep -e '^OUTSIDE' -e '^status' "$T/out.txt")"; }
 run 'echo y >> a.py; echo z > data/new.csv; mkdir -p data/__pycache__ && echo c > data/__pycache__/m.pyc; echo x >> "$R/.claude/hookify.t.local.md"' "$W"
 line "OUTSIDE CHECKOUT CHANGED:" "data/new.csv (linked folder)" && ok "write through a linked folder into the main checkout reported" \
   || { bad "linked-folder write not reported"; grep -i -e outside -e status "$T/out.txt"; }
-$DP --grade "$(sed -n 's/^DELEGATE RESULT \([^ ]*\).*/\1/p' "$T/out.txt" | head -1)" --repo "$W" > "$T/g.txt" 2>&1; RC=$?
+$DP --grade "$(rid)" --repo "$W" > "$T/g.txt" 2>&1; RC=$?
 [ $RC -eq 7 ] && grep -qF "linked folder" "$T/g.txt" && ok "--grade refuses a run that wrote through a linked folder: it runs again" \
   || { bad "--grade after a linked-folder write rc=$RC"; cat "$T/g.txt"; }
 ! grep "^OUTSIDE CHECKOUT CHANGED:" "$T/out.txt" | grep -q "__pycache__" && ok "cache output inside linked folders not reported" \
@@ -161,7 +136,7 @@ line "OUTSIDE CHECKOUT CHANGED:" "$R/.claude/hookify.t.local.md (modified)" && o
 echo "== run begun by an older version (state without stored hashes)"
 newrepo
 $DP --begin 1 --label planner --plan PLAN_T.md --repo "$R" > "$T/b.txt" 2>&1
-BID=$(sed -n 's/.*concord.py --end \([^ ]*\).*/\1/p' "$T/b.txt" | tail -1)
+BID=$(bid "$T/b.txt")
 python3 -I - "$R/.git/concord/$BID/state.json" <<'EOF'
 import json, sys
 st = json.load(open(sys.argv[1])); st.pop("outside", None); json.dump(st, open(sys.argv[1], "w"))
@@ -184,23 +159,22 @@ sh -c "${FAKE_ACTIONS:-true}"
 PI
 chmod +x "$T/bin/pi"
 newrepo; FAKE_ACTIONS="echo 'y = 9' >> a.py" $DP 1 --plan PLAN_T.md --via pi --model opencode-go/x#high --no-baseline --repo "$R" > "$T/out.txt" 2>&1; RC=$?
-X="$R/.git/concord/$(sed -n 's/^DELEGATE RESULT \([^ ]*\).*/\1/p' "$T/out.txt" | head -1)"; S="$X/pi"
+X="$R/.git/concord/$(rid)"; S="$X/pi"
 grep -qxF "opencode-go/x:high" "$S/argv.txt" 2>/dev/null && [ -L "$S" ] && grep -qxF -- "$(readlink "$S")" "$S/argv.txt" && ! grep -qx -- "--no-session" "$S/argv.txt" \
   && ok "pi gets --model provider/id:high and a --session-dir outside the run folder that <run>/pi links to" || { bad "pi argv rc=$RC"; cat "$S/argv.txt" 2>/dev/null | head -20; tail -3 "$T/out.txt"; }
 [ "$(tr '\n' ' ' < "$S/env.txt" 2>/dev/null)" = "key-ok offline=1 agent-ok " ] && ! grep -rqF test-key-123 "$X" \
   && ok "pi gets the key file's key, PI_OFFLINE=1 and its own agent folder with models.json; the run folder never holds the key" \
   || { bad "pi env: $(tr '\n' ' ' < "$S/env.txt" 2>/dev/null)"; grep -rlF test-key-123 "$X"; }
 grep -qF '$0.0123' "$X/report.md" "$T/out.txt" 2>/dev/null && ok "the report shows the pi session's cost" || { bad "pi cost"; grep -iE 'cost|token' "$X/report.md" | head -3; }
-python3 -I - "$T/concord/concord.py" <<'EOF' && ok "a failed pi run's bare lines are errors, a passed pi run's answer never is; OpenCode counts only Error: lines; pi billing labels" || bad "pi error lines or billing"
-import importlib.util, sys
-sys.dont_write_bytecode = True
-spec = importlib.util.spec_from_file_location("d", sys.argv[1]); d = importlib.util.module_from_spec(spec); spec.loader.exec_module(d)
+unit "a failed pi run's bare lines are errors, a passed pi run's answer never is; OpenCode counts only Error: lines; pi billing labels" <<'EOF'
+import sys
+from concordlib.executors import billing, review_refusals, transport_error
 limit = "Free usage limit reached. Free models work in OpenCode"
-assert d.review_refusals(limit, "pi", 1) and d.transport_error("fetch failed", "pi", 1), "bare lines of a failed pi run"
-assert not d.review_refusals(f"429: {limit}\nError: {limit}", "pi", 0) and not d.transport_error("Error: fetch failed", "pi", 0), "pi answer"
-assert d.review_refusals("Error: " + limit) and not d.review_refusals("429: " + limit), "OpenCode: only Error: lines"
-assert d.billing("pi", "github-copilot/gpt-5") == "pi's own login/key", d.billing("pi", "github-copilot/gpt-5")
-assert d.billing("pi", "opencode-go/x") == "OpenCode Go subscription allowance"
+assert review_refusals(limit, "pi", 1) and transport_error("fetch failed", "pi", 1), "bare lines of a failed pi run"
+assert not review_refusals(f"429: {limit}\nError: {limit}", "pi", 0) and not transport_error("Error: fetch failed", "pi", 0), "pi answer"
+assert review_refusals("Error: " + limit) and not review_refusals("429: " + limit), "OpenCode: only Error: lines"
+assert billing("pi", "github-copilot/gpt-5") == "pi's own login/key", billing("pi", "github-copilot/gpt-5")
+assert billing("pi", "opencode-go/x") == "OpenCode Go subscription allowance"
 EOF
 FAKE_ACTIONS="echo 'Free usage limit reached. Free models work in OpenCode' >&2; exit 1" \
   $DP --review "$(basename "$X")" --via pi --model opencode-go/x --repo "$R" > "$T/out.txt" 2>&1; RC=$?
@@ -222,10 +196,9 @@ EOF
 )
 [ -z "$R2" ] && ok "Zen free names and raw opencode/...-free IDs resolve to OpenCode; beam and the other Go and Zen IDs to pi" \
   || bad "routing:$R2"
-python3 -I - "$T/concord/concord.py" <<'EOF' && ok "--models --verify checks OpenCode and pi lines, ignores an #effort suffix and marks no line of a catalog it cannot reach" || bad "models verify"
-import contextlib, importlib.util, io, json, sys, urllib.request
-sys.dont_write_bytecode = True
-spec = importlib.util.spec_from_file_location("d", sys.argv[1]); d = importlib.util.module_from_spec(spec); spec.loader.exec_module(d)
+unit "--models --verify checks OpenCode and pi lines, ignores an #effort suffix and marks no line of a catalog it cannot reach" <<'EOF'
+import contextlib, io, json, runpy, sys, urllib.request
+entry, sys.argv = sys.path[0] + "/concord.py", ["concord.py", "--models", "--verify"]
 cat = json.dumps({"data": [{"id": "deepseek-v4.1-flash-free"}, {"id": "beam-free"}]}).encode()
 def models(go_up):
     def urlopen(req, timeout=0):
@@ -233,7 +206,8 @@ def models(go_up):
             raise OSError("offline")
         return io.BytesIO(cat)
     urllib.request.urlopen, out = urlopen, io.StringIO()
-    with contextlib.redirect_stdout(out): d.cmd_models(True)
+    with contextlib.redirect_stdout(out), contextlib.suppress(SystemExit):
+        runpy.run_path(entry, run_name="__main__")
     return {l.split()[0]: l for l in out.getvalue().splitlines() if l.strip()}
 names = ("free-deepseek-flash", "beam")      # a Zen free line on OpenCode, a Go line on pi
 up, down = models(True), models(False)
@@ -270,18 +244,18 @@ has "status: RESOURCE" && has "RESOURCE LIMIT: free disk" && has "did not start"
 $DP --phases --plan PLAN_T.md --repo "$R" > "$T/out.txt" 2>&1
 has "phase 1: NOT RUN" && ok "W.2 that refusal is no run of the phase: --phases says NOT RUN" || { bad "W.2 phases after the refusal"; cat "$T/out.txt"; }
 cp -p "$T/conf.bak" "$T/concord/executors.conf"
-python3 -I - "$T/concord/concord.py" "$T" <<'EOF' && ok "W.3 free disk falling below the floor stops a running run" || bad "W.3 disk floor mid-run"
-import collections, importlib.util, os, pathlib, shutil, sys, time
-sys.dont_write_bytecode = True
-spec = importlib.util.spec_from_file_location("d", sys.argv[1]); d = importlib.util.module_from_spec(spec); spec.loader.exec_module(d)
+unit "W.3 free disk falling below the floor stops a running run" "$T" <<'EOF'
+import collections, os, pathlib, shutil, sys, time
+from concordlib.executors import run_process
+from concordlib.rules import RESOURCE_RC
 calls = []
 def disk_usage(path):                  # 100 GiB free for the start check and the first poll, then 1 GiB
     calls.append(path)
     return collections.namedtuple("Usage", "total used free")(1 << 40, 0, (100 if len(calls) < 3 else 1) << 30)
 shutil.disk_usage = disk_usage
-log = pathlib.Path(sys.argv[2]) / "w3.log"
-rc, _ = d.run_process(["sleep", "120"], dict(os.environ), sys.argv[2], log, 180)    # ends on its own after every bound
-assert rc == d.RESOURCE_RC and len(calls) >= 3 and "RESOURCE LIMIT: free disk 1.0 GiB" in log.read_text(), \
+log = pathlib.Path(sys.argv[1]) / "w3.log"
+rc, _ = run_process(["sleep", "120"], dict(os.environ), sys.argv[1], log, 180)    # ends on its own after every bound
+assert rc == RESOURCE_RC and len(calls) >= 3 and "RESOURCE LIMIT: free disk 1.0 GiB" in log.read_text(), \
     (rc, len(calls), log.read_text())
 EOF
 
@@ -340,4 +314,4 @@ grep -Eq "^CRITICAL PATH: 2 → 3 → 6 = [0-9]+ min;" "$T/out.txt" \
   && ok "E.7 After: takes Phase, 'and', bullet lines and one reason per phase; an item naming no phase is linted; two globs that can share a file overlap" \
   || { bad "E.7 After forms"; grep -E "^(CRITICAL|ESTIMATE LINT)" "$T/out.txt"; }
 
-echo; echo "passed $pass, failed $fail"; rm -rf "$T"; [ $fail -eq 0 ]
+finish
