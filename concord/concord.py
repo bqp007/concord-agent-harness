@@ -18,6 +18,7 @@ Usage:
               [--user-approved QUOTE]          # with --exclude: the owner's words waive an excluded file only by naming it
                                               # read-only review of an open GitHub PR at its head (N | owner/repo#N | URL)
                                               # --delta: review only the fix commits since the latest reviewed head
+                                              # --findings FILE: with --delta, another reviewer's findings for the PR's ledger
   concord.py --pr-status PR [--repo DIR]                                 # recorded PR reviews and the gate state of the current head
                                               # (exit 0 only when it is REVIEWED)
   concord.py --begin PHASE [--label NAME] [--plan PLAN.md] [--repo DIR] [--user-approved QUOTE]
@@ -121,10 +122,10 @@ from concordlib.plan import (PHASE_HEAD, PHASE_WORD, FIELD_NAMES, FIELD, MARKED,
                              extract_phase as _plan_extract_phase)
 from concordlib import records
 from concordlib.records import (RecordError, read_json, read_meta, read_state, read_jsonl, read_checkout_id,
-                                read_fork_record, pr_key)
+                                read_fork_record, pr_key, pr_evaluations)
 from concordlib.rules import (NOTHING_RAN_RE, failing_test, nothing_ran, red_result, nothing_flags, acceptance_expect,
-                              acceptance_problems, baseline_failing, acceptance_tally, counted_run, run_open, committed,
-                              superseded, stale_reason, scope_line, verdict_word, phase_states, _coerce_str, _FLAT_MAP,
+                              acceptance_problems, baseline_failing, acceptance_tally, RESOURCE_RC, counted_run, run_open,
+                              committed, superseded, stale_reason, scope_line, verdict_word, phase_states, _coerce_str, _FLAT_MAP,
                               _flat, derive as _derive)
 CONTRACT = HERE / "CONTRACT.md"
 CONF = HERE / "executors.conf"
@@ -176,7 +177,6 @@ CHECK_TIMEOUT_S = 300          # per baseline / characterization command (execut
 CHECK_DRAIN_S = 5              # after a check times out and its group is killed: the wait for its exit
 MEM_CAP_MIB = 8192             # run watchdog: memory of the run's process tree and free disk on its volume
 DISK_FLOOR_GIB = 5             # (executors.conf: mem_cap_mib, disk_floor_gib; 0 turns a check off)
-RESOURCE_RC = 125              # run_process: the watchdog stopped the run, or free disk was too low to start it
 CAUSES = ("EXECUTOR", "PLAN_GAP", "TEST_DEFECT", "FLAKY", "PROVIDER", "BLOCKED")
 STATUS_LINE = re.compile(r"^[\s*_\x60>#-]*STATUS:[\s*_\x60]*(PASS|FAIL|BLOCKED)\b(?![\s*_\x60]*\|)", re.M)
 QUESTIONS_LINE = re.compile(r"^[\s*_\x60>#-]*QUESTIONS:[\s*_\x60]*(.*)$")
@@ -4810,8 +4810,10 @@ REVIEW_DISCRIMINATES = ("yes", "no", "unknown")
 REVIEW_OPEN_STATUSES = ("BLOCKER", "HIGH", "MEDIUM")
 REVIEW_VERDICTS = ("CLEAN", "FIX", "BLOCK")
 # The findings that hold the PR gate until a later review resolves them: the status, the packets' open list, the answers
-# that resolve and the report read this one set. A MEDIUM or a NOTE is recorded and reported, and holds nothing.
+# that resolve and the report read this one set. A MEDIUM or a NOTE is recorded and reported, and holds nothing; a delta
+# also lists and resolves the open MEDIUMs, so the fix of one explains its hunk.
 GATE_SEVERITIES = ("BLOCKER", "HIGH", "CLAUSE")
+DELTA_SEVERITIES = (*GATE_SEVERITIES, "MEDIUM")
 _NO_REPRO_LABEL = "no reproduction, was "
 
 
@@ -5040,12 +5042,12 @@ def filter_finding_dicts(findings, diff_text, tolerance=3):
 
 
 def review_verdict(findings, clauses=None):
-    """BLOCK if any BLOCKER, FIX if any HIGH, MEDIUM or clause FAIL, else CLEAN (the dispatcher's verdict wins over the
-    model's)."""
+    """BLOCK if any BLOCKER, FIX if any HIGH or clause FAIL, else CLEAN: a MEDIUM is reported and does not change it
+    (the dispatcher's verdict wins over the model's)."""
     sevs = {f.get("severity") for f in findings or []}
     if "BLOCKER" in sevs:
         return "BLOCK"
-    if sevs & {"HIGH", "MEDIUM"} or any(c.get("status") == "FAIL" for c in clauses or []):
+    if "HIGH" in sevs or any(c.get("status") == "FAIL" for c in clauses or []):
         return "FIX"
     return "CLEAN"
 
@@ -5786,12 +5788,13 @@ def is_ancestor(repo, a, b):
 
 def pr_apply_answer(repo, root, meta, run_id, reviewer, result, entry):
     """A PR review's resolutions and hunks. An entry fixed=yes with evidence (no entry of the same answer saying
-    otherwise) for a finding the packet listed (its files hold the finding's scope within the diff) is stored beside the
-    finding, under the PR's ledger lock; whether it counts is the history rule (pr_finding_resolution). A hunk of a
-    delta is explained only by a finding this answer closes and only when the hunk's file lies in that finding's scope
-    (pr_finding_files: its file, the files of the review that raised a clause FAIL, or the whole diff for a path that
-    names no file of it); a file is covered by the delta only when each of its hunks is explained. Stores the closed
-    ids, the explained files and the base branch of the diff identity (pr_valid_entries) on the entry."""
+    otherwise) for a finding the packet listed (its files hold the finding's scope within the diff, and a MEDIUM only in
+    a delta) is stored beside the finding, under the PR's ledger lock; whether it counts is the history rule
+    (pr_finding_resolution). A hunk of a delta is explained only by a finding this answer closes and only when the hunk's
+    file lies in that finding's scope (pr_finding_files: its file, the files of the review that raised a clause FAIL, or
+    the whole diff for a path that names no file of it); a file is covered by the delta only when each of its hunks is
+    explained. Stores the closed ids, the explained files and the base branch of the diff identity (pr_valid_entries) on
+    the entry."""
     head, mb, key = meta.get("head"), meta.get("merge_base"), ledger_key(meta)
     entry["base"] = meta.get("base")
     review_files, diff_files = set(meta.get("files") or []), set(meta.get("pr_files") or [])
@@ -5803,7 +5806,7 @@ def pr_apply_answer(repo, root, meta, run_id, reviewer, result, entry):
         ledger = load_ledger(root, key)
         for f in ledger["findings"]:
             rs = answers.get(f.get("id"))
-            if not rs or f.get("severity") not in GATE_SEVERITIES:
+            if not rs or f.get("severity") not in (DELTA_SEVERITIES if meta.get("since") else GATE_SEVERITIES):
                 continue
             if not all(r["fixed"] == "yes" and r["evidence"] for r in rs):
                 continue
@@ -6395,6 +6398,8 @@ def cmd_review_pr(args, target, conf):
     if args.delta and (args.files or args.exclude):
         die("--delta cannot be combined with --files/--exclude (a delta covers every file changed since the "
             "reviewed head)", code=2)
+    if args.findings and not args.delta:
+        die("--findings needs --delta: the delta of the fix explains its hunks by them", code=2)
     remote = pr_remote(repo, asked)
     if remote is None:
         die(f"PR {asked}#{n}: no remote of this repository names {asked}, and origin is {remote_slug(repo)} "
@@ -6463,11 +6468,15 @@ def cmd_review_pr(args, target, conf):
             changed, rewritten = delta_changes(repo, h0, head)
             if not changed:
                 die(f"nothing changed since {str(h0)[:8]}", code=2)
-            if rewritten:                              # only a rewrite refuses the delta (before any model call)
-                die(f"delta review not sufficient for PR {n}: "
-                    + "; ".join(f"{p} rewritten since {str(h0)[:8]} ({a}+/{d}- of {k} lines)"
-                                for p, a, d, k in rewritten)
-                    + "; run a full review", code=2)
+            apart = [p for p, _a, _d, _k in rewritten]     # a rewritten file needs a full review of its own
+            counts = "; ".join(f"{p} rewritten since {str(h0)[:8]} ({a}+/{d}- of {k} lines)" for p, a, d, k in rewritten)
+            changed = [f for f in changed if f not in apart]
+            if not changed:                                # before any model call
+                die(f"delta review not sufficient for PR {n}: {counts}; run a full review", code=2)
+            if apart:
+                print(f"note: {counts}: not in this delta; once the delta is recorded, it needs a full review: "
+                      f"--review-pr {n} --files {','.join(apart)}")
+            outside = outside_findings(args.findings, all_files) if args.findings else []
             since, delta_files = h0, changed
             files, excluded, waived = changed, [], []
             fix_texts = fix_block_text(repo, root, h0, head, changed)
@@ -6502,18 +6511,23 @@ def cmd_review_pr(args, target, conf):
                 return 8
             if len(diff) > REVIEW_DIFF_CAP:            # a full PR over the cap: refuse, no model call
                 pr_cap_exit(files, parts, len(diff))
-        open_f = [f for f in pr_open_findings(repo, root, n, slug, head)
+        ledger = load_ledger(root, pr_key(n, slug))
+        if since and outside:
+            ledger = enter_outside_findings(root, n, slug, outside, args.reviewer or "outside review", save=not args.dry_run,
+                                            extra={"head": since, "merge_base": mb, "review_files": all_files,
+                                                   "pr_files": all_files, "origin_files": all_files})
+        open_f = [f for f in pr_open_findings(repo, root, ledger, head, DELTA_SEVERITIES if since else GATE_SEVERITIES)
                   if pr_finding_listed(f, set(all_files), set(files))]
         open_ids = {f["id"] for f in open_f}
         carried = {f["id"] for f in open_f if not is_ancestor(repo, f.get("head"), head)}
-        ledger = ledger_text(load_ledger(root, pr_key(n, slug)), only=open_ids, carried=carried)
+        ledger = ledger_text(ledger, only=open_ids, carried=carried)
         delta_line = ""
         if since:
             delta_line = (f"Delta review since {str(since)[:8]}: files {', '.join(delta_files)}\n"
                           "Hunks of this delta (answer each one in \"hunks\"):\n"
                           + "\n".join(f"{k} {v['file']} {v['header']}" for k, v in hunks.items()))
         lead = (APPROVE_ONLY + "\n\n") if tier == "low" else ""
-        plans = pr_plan_snapshots(root, runs)
+        plans = "" if since else pr_plan_texts(root, runs)     # a delta's ledger block holds the clauses it answers
         task = lead + pr_task(n, slug, head, base_branch, tier, info, files, excluded, diff, ledger=ledger,
                               delta=delta_line, notes=notes, plans=plans)
         ident = {"merge_base": mb, "head_ref": head_ref, "waived": waived,
@@ -7033,9 +7047,10 @@ def pr_finding_resolution(repo, f, head):
 
 def pr_with_origin(root, f):
     """A copy of ledger finding `f` with what its originating review (meta.json of run f["run"]) knows: its head when the
-    finding has none (a 2.4 ledger stored the run only) and `_origin`, that review's PR file list. Without a readable
-    meta the finding keeps no head (it is carried) and no file list. The ledger on disk is never changed."""
-    g = dict(f)
+    finding has none (a 2.4 ledger stored the run only) and `_origin`, that review's PR file list (an outside finding has
+    no review and holds its own list, `origin_files`). Without a readable meta the finding keeps no head (it is carried)
+    and no file list. The ledger on disk is never changed."""
+    g = dict(f, _origin=f.get("origin_files"))
     try:
         meta = json.loads((Path(root) / str(f.get("run")) / "meta.json").read_text())
     except (OSError, ValueError):
@@ -7048,12 +7063,42 @@ def pr_with_origin(root, f):
     return g
 
 
-def pr_open_findings(repo, root, n, slug, head):
-    """The BLOCKER, HIGH and clause FAIL findings of this PR that are open at `head`: the one place that decides it,
-    for the status, the packets and the report. A finding without a head (a 2.4 ledger) takes it from its run's meta, or
-    stays open as carried; each is returned with the originating file list (pr_with_origin)."""
-    found = [pr_with_origin(root, f) for f in load_ledger(root, pr_key(n, slug))["findings"]
-             if f.get("severity") in GATE_SEVERITIES]
+def outside_findings(path, files):
+    """The findings of `--findings FILE`: a JSON list of {"path", "severity", "problem"} with optional line, fix and
+    repro (REVIEW.md's object, or a text, which becomes its input), what another reviewer or tool found in this PR. Exit 2
+    when the file is no such list."""
+    try:
+        found = json.loads(Path(path).read_text())
+    except (OSError, ValueError) as exc:
+        die(f"--findings {path} unreadable: {exc}", code=2)
+    if not isinstance(found, list) or not all(
+            isinstance(f, dict) and f.get("path") in files and f.get("severity") in REVIEW_OPEN_STATUSES
+            and str(f.get("problem") or "").strip() for f in found):
+        die(f"--findings {path}: a JSON list whose entries each hold a path of the PR diff, a severity "
+            f"({', '.join(REVIEW_OPEN_STATUSES)}) and a problem, not {json.dumps(found)[:300]}", code=2)
+    return [{"line": 1, "fix": "", **f, "problem": str(f["problem"]),
+             "repro": f["repro"] if isinstance(f.get("repro"), dict) else {"input": str(f.get("repro") or "")}} for f in found]
+
+
+def enter_outside_findings(root, n, slug, found, reviewer, extra, save):
+    """Add another reviewer's findings to the PR's ledger as open findings of the run id pr<N>-outside, the ones that id
+    already holds (a repeated command) aside, and return the ledger; without `save` (a dry run) the file stays as it is."""
+    run_id, key = f"pr{n}-outside", pr_key(n, slug)
+    with ledger_lock(root, key):
+        ledger = load_ledger(root, key)
+        held = {(f.get("path"), f.get("problem")) for f in ledger["findings"] if f.get("run") == run_id}
+        ledger_add(ledger, [f for f in found if (f["path"], f["problem"]) not in held], reviewer, run_id, extra)
+        if save:
+            save_ledger(root, ledger)
+    return ledger
+
+
+def pr_open_findings(repo, root, ledger, head, severities=GATE_SEVERITIES):
+    """The findings of a PR's `ledger` with one of `severities` (BLOCKER, HIGH and clause FAIL; a delta also answers the
+    MEDIUMs) that are open at `head`: the one place that decides it, for the status and the packets. A finding without a
+    head (a 2.4 ledger) takes it from its run's meta, or stays open as carried; each is returned with the originating
+    file list (pr_with_origin)."""
+    found = [pr_with_origin(root, f) for f in ledger["findings"] if f.get("severity") in severities]
     return [f for f in found if not pr_finding_resolution(repo, f, head)]
 
 
@@ -7067,14 +7112,50 @@ def pr_valid_entries(repo, entries, base, mb, head):
             and is_ancestor(repo, e["head"], head)]
 
 
-def pr_coverage(repo, entries, base, mb, head, other_only=False):
+def phase_review_credits(repo, root, runs):
+    """What the phase reviews of the PR's runs (`runs`, pr_attributable_runs) count for at the gate: for each answer that
+    counts and recorded the files it read, one credit per file of the diff it showed, {"file", "states": the file's
+    state in the run's start tree and in the candidate the answer saw (tree_states), "rank": the lower of the phase's
+    tier and the reviewer's rank, "reviewer", "other": another model family}. Trees that git no longer stores give none,
+    and neither does a submodule, whose state names no commit. A BLOCKER, HIGH or clause FAIL of one of these answers
+    withholds every credit that ends at the state its file has in that answer's candidate, whether or not the answer read
+    the file (all the files the answer read when the finding names no file there; whatever their content when git no
+    longer stores the trees): phase findings live in the ticket's ledger, so the gate's own review must judge that
+    content. A review recorded by 3.3.0 or earlier names no files and gives none."""
+    found, flagged, unknown = [], set(), set()
+    for m in runs:
+        tier, graded = required_tier_rank(repo, m), m.get("verdict_candidate") or m.get("candidate")
+        ledger = {f["id"]: f for f in load_ledger(root, ledger_key(m))["findings"]}
+        for r in m.get("reviews") or []:
+            if not review_counts(r) or "files" not in r:
+                continue
+            cand = r.get("candidate", graded)
+            raised = [f for f in (ledger.get(i) or {} for i in r.get("finding_ids") or [])
+                      if f.get("severity") in GATE_SEVERITIES]
+            try:
+                states = tree_states(repo, m["start_tree"], cand)
+            except TreeError:
+                unknown |= {p for f in raised for p in (f.get("path"), *r["files"])}
+                continue
+            read = {f for f in r["files"] if f in states and "other" not in states[f]} \
+                - set(r.get("binary") or []) - set(r.get("truncated") or [])
+            for f in raised:
+                at = pr_blob_state(repo, cand, f["path"]) if f.get("path") else ("missing", None)
+                flagged |= {(f["path"], *at)} if at[0] != "missing" else {(p, *states[p][2:]) for p in read}
+            found += [{"file": p, "states": states[p], "rank": min(tier, reviewer_rank(r.get("reviewer"))),
+                       "reviewer": f"{r.get('reviewer')} (run {m.get('run_id')})", "other": other_family(r)} for p in read]
+    return [c for c in found if c["file"] not in unknown and (c["file"], *c["states"][2:]) not in flagged]
+
+
+def pr_coverage(repo, entries, base, mb, head, credits, other_only=False):
     """{path: (tier rank, reviewer)} of the files of the PR diff at `head` that a review covers. A file is covered when
-    (a) a review of that head read it, or (b) it is covered at an ancestor head and either unchanged since or read by
-    a delta review of this head that explained every hunk of it (D15: a delta covers only a file that was covered at its
-    base; a file new since then needs a review of its own). A binary file is never covered (D12): it is dropped from
-    the coverage of every head (`cov`), so credit never passes through a head where the file was binary. With
-    other_only, only the full reviews from another model family (other_family) cover a file; a delta review still
-    carries the coverage of its base, whoever ran it."""
+    (a) a review of that head read it, or a phase review read the same change of it (`credits`, phase_review_credits: its
+    start and end states are the file's at the merge base and at that head), or (b) it is covered at an ancestor head and
+    either unchanged since or read by a delta review of this head that explained every hunk of it (D15: a delta covers
+    only a file that was covered at its base; a file new since then needs a review of its own). A binary file is never
+    covered (D12): it is dropped from the coverage of every head (`cov`), so credit never passes through a head where the
+    file was binary. With other_only, only the full and phase reviews from another model family (other_family) cover a
+    file; a delta review still carries the coverage of its base, whoever ran it."""
     valid = pr_valid_entries(repo, entries, base, mb, head)
     memo = {}
 
@@ -7098,6 +7179,10 @@ def pr_coverage(repo, entries, base, mb, head, other_only=False):
             if not e["since"] and (not other_only or other_family(e)):
                 for f in e["scope"]:
                     put(f, e["counted"], e["reviewer"])
+        states = tree_states(repo, mb, h) if credits else {}
+        for c in credits:
+            if c["states"] == states.get(c["file"]) and (not other_only or c["other"]):
+                put(c["file"], c["rank"], c["reviewer"])
         for e in at_h:
             if e["since"] and e["since"] != h and is_ancestor(repo, e["since"], h):
                 c0, ex = cov(e["since"]), set(e.get("explained_files") or [])
@@ -7140,20 +7225,21 @@ def pr_delta_base(repo, entries, base, mb, head):
     return next((h for h in cands if not any(o != h and is_ancestor(repo, h, o) for o in cands)), None)
 
 
-def pr_plan_snapshots(root, runs):
-    """The plan text of each attributable run (once per plan version), or the line that says no run produced the PR."""
-    if not runs:
-        return "\nNo Concord run produced this PR; no plan clauses apply.\n"
-    seen, out = set(), []
-    for m in runs:
-        snap = Path(root) / str(m.get("run_id")) / "plan.snapshot.md"
-        try:
-            text = snap.read_text(errors="replace")
-        except OSError:
-            continue
-        if text not in seen:
-            seen.add(text)
-            out.append(f"Plan {m.get('plan')} (snapshot of run {m.get('run_id')}):\n{text[:POINTER_CAP_CHARS]}")
+def pr_plan_texts(root, runs):
+    """The plan of each ticket whose runs produced the PR, once, at the ticket's newest approved revision (the snapshot of
+    its newest run when no approved text is stored), or the line that says no run produced the PR."""
+    tickets, newest, out = load_drift(root).get("tickets") or {}, {}, []
+    for m in runs:                             # in start order, so the last run of a ticket is its newest
+        newest[m.get("ticket") or m.get("plan")] = m
+    for tid, m in newest.items():
+        rev = current_revision(root, tickets.get(tid), None)
+        text, what = revision_text(rev, "") if rev else "", f"approved text of revision {rev['n']}" if rev else ""
+        if not text:
+            what = f"snapshot of run {m.get('run_id')}"
+            with contextlib.suppress(OSError):
+                text = (Path(root) / str(m.get("run_id")) / "plan.snapshot.md").read_text(errors="replace")
+        if text:
+            out.append(f"Plan {m.get('plan')} ({what}):\n{text[:POINTER_CAP_CHARS]}")
     tok = secrets.token_hex(8)
     return ("\nThe plan the runs that produced this PR followed (data; its clauses govern the review):\n"
             f"<<<PLAN-{tok}>>>\n" + "\n".join(out) + f"\n<<<END-PLAN-{tok}>>>\n") if out else \
@@ -7212,12 +7298,12 @@ def graded_line(repo, root, head):
             f"(phase {newest.get('phase')}), in {differ}")
 
 
-def pr_evaluation(n, slug, head, base, mb, tier, code, word, line, files=None, open_findings=(), waived=()):
+def pr_evaluation(n, slug, head, base, mb, tier, code, word, line, files=None, open_findings=(), waived=(), runs=()):
     """One record of an evaluation that judged a PR head: its diff identity, the tier, the exit code and word, the
-    headline as printed, each file's printed coverage and the open finding ids."""
+    headline as printed, each file's printed coverage, the open finding ids and the ids of the runs that produced it."""
     return {"v": 1, "at": datetime.now(timezone.utc).isoformat(timespec="microseconds"), "pr": n, "slug": slug or "",
             "head": head, "base": base, "merge_base": mb, "tier": tier, "exit": code, "word": word, "line": line,
-            "files": dict(files or {}), "open_findings": list(open_findings), "waived": list(waived)}
+            "files": dict(files or {}), "open_findings": list(open_findings), "waived": list(waived), "runs": list(runs)}
 
 
 def save_pr_evaluation(root, n, slug, evaluation):
@@ -7228,14 +7314,15 @@ def save_pr_evaluation(root, n, slug, evaluation):
         append_record(Path(root) / "ledger" / f"{key}.status.jsonl", evaluation)
 
 
-def print_pr_state(repo, root, n, slug, head, base, mb, files, need, entries):
+def print_pr_state(repo, root, n, slug, head, base, mb, files, need, entries, runs):
     """The gate text: one headline (REVIEWED at T, UNREVIEWED, FINDINGS OPEN), the open findings, one line per file of
     the diff saying which review covers it or that the owner waived it. Returns (the exit code, the evaluation record):
     the exit code is 0 only for REVIEWED."""
     valid = pr_valid_entries(repo, entries, base, mb, head)
-    cover = pr_coverage(repo, entries, base, mb, head)
+    credits = phase_review_credits(repo, root, runs)
+    cover = pr_coverage(repo, entries, base, mb, head, credits)
     high = TIER_RANK["high"]
-    other = pr_coverage(repo, entries, base, mb, head, other_only=True) if high in need.values() else {}
+    other = pr_coverage(repo, entries, base, mb, head, credits, other_only=True) if high in need.values() else {}
 
     def wants(f):                     # what file f still needs, or "" when its reviews cover it
         if f not in cover or cover[f][0] < need[f]:
@@ -7244,7 +7331,7 @@ def print_pr_state(repo, root, n, slug, head, base, mb, files, need, entries):
 
     waived = sorted({f for m in [e["meta"] for e in valid if e["head"] == head] + pr_waiver_metas(root, n, slug, base, mb, head)
                      for f in (m.get("waived") or []) if f in files})
-    open_ = pr_open_findings(repo, root, n, slug, head)
+    open_ = pr_open_findings(repo, root, load_ledger(root, pr_key(n, slug)), head)
     binary = pr_binary_files(repo, mb, head, [f for f in files if f not in waived])
     uncovered = [f for f in files if f not in waived and (f in binary or wants(f))]
     tier = TIER_NAME[max(need.values(), default=TIER_RANK["medium"])]
@@ -7288,7 +7375,8 @@ def print_pr_state(repo, root, n, slug, head, base, mb, files, need, entries):
     print(graded_line(repo, root, head))
     code = 0 if not open_ and not uncovered else 1
     evaluation = pr_evaluation(n, slug, head, base, mb, tier, code, word, head_line,
-                               files=file_lines, open_findings=[f["id"] for f in open_], waived=waived)
+                               files=file_lines, open_findings=[f["id"] for f in open_], waived=waived,
+                               runs=[m.get("run_id") for m in runs])
     return code, evaluation
 
 
@@ -7360,9 +7448,9 @@ def cmd_pr_status(args):
             save_pr_evaluation(root, n, slug, pr_evaluation(n, slug, current, base_branch, mb, "", 1, "NO CHANGES",
                                                            line))
             return 1
-        ranks, _runs = pr_attributable_runs(repo, root, mb, current)
+        ranks, runs = pr_attributable_runs(repo, root, mb, current)
         code, evaluation = print_pr_state(repo, root, n, slug, current, base_branch, mb, files,
-                                          pr_needed_tiers(repo, files, ranks), entries)
+                                          pr_needed_tiers(repo, files, ranks), entries, runs)
         save_pr_evaluation(root, n, slug, evaluation)
         return code
     finally:
@@ -8055,25 +8143,18 @@ def test_line_deltas(repo, base, plan_rel):
 
 
 def report_prs(repo, root, base):
-    """The PRs, as (number, repository slug in lower case), whose reviewed heads are this ticket's commits: on the
-    first-parent line from HEAD back to the drift base, so the PRs that a merge of main brings in stay out."""
+    """The PRs, as (number, repository slug in lower case), with a reviewed or evaluated head (--review-pr, --pr-status)
+    among this ticket's commits: on the first-parent line from HEAD back to the drift base, so the PRs that a merge of
+    main brings in stay out."""
     if not isinstance(base, str) or not re.fullmatch(r"[0-9a-f]{40}", base):
         return []
     own = set(run_git(["rev-list", "--first-parent", f"{base}..HEAD"], repo, timeout=PR_TIMEOUT).stdout.split())
-    prs = set()
+    recs = [e for path in (Path(root) / "ledger").glob("pr*.status.jsonl") for e in read_jsonl(path)]
     for path in Path(root).glob("pr*-*/meta.json"):
-        try:
-            meta = json.loads(path.read_text())
-        except (OSError, ValueError):
-            continue
-        if not isinstance(meta, dict) or meta.get("kind") != "pr-review" or not isinstance(meta.get("pr"), int):
-            continue
-        head = meta.get("head")
-        if not isinstance(head, str) or not re.fullmatch(r"[0-9a-f]{40}", head):
-            continue
-        if head in own:
-            prs.add((meta["pr"], str(meta.get("slug") or "").lower()))
-    return sorted(prs)
+        with contextlib.suppress(OSError, ValueError):
+            recs.append(json.loads(path.read_text()))
+    return sorted({(r["pr"], str(r.get("slug") or "").lower()) for r in recs
+                   if isinstance(r, dict) and isinstance(r.get("pr"), int) and r.get("head") in own})
 
 
 def ticket_approved(root, tid, text):
@@ -8103,13 +8184,14 @@ def cmd_phases(args):
     return 0
 
 
-def report_overrides(repo, root, runs, plan_rel, changed):
+def report_overrides(repo, root, runs, plan_rel, changed, covered):
     """The places where the gate was passed on someone's word: each forced PASS with its failed commands beside its
     reason, each PASS with no acceptance command or (a session run) no change, each verdict that replaced an earlier
     verdict of the same run (verdict_history), each --user-approved text and what it was used for, each exclusion
-    waiver, each red run skipped (--no-baseline, `Baseline: skip`, `baseline = no`) or forced over (--force), each
-    unsandboxed executor run, each PASS over out-of-scope changes, each phase whose PASS a later revision changed
-    (`changed`: {phase: detail}), and each phase reviewed below its Risk: or not reviewed."""
+    waiver, each red run skipped (--no-baseline, `Baseline: skip` unless every command is expected red, `baseline = no`)
+    or forced over (--force), each unsandboxed executor run, each PASS over out-of-scope changes, each phase whose PASS a
+    later revision changed (`changed`: {phase: detail}), and each phase reviewed below its Risk: or not reviewed, unless a
+    PR that holds its run's work is REVIEWED (`covered`: those run ids)."""
     out = []
     last_by_phase = {}
 
@@ -8136,7 +8218,7 @@ def report_overrides(repo, root, runs, plan_rel, changed):
         skipped = meta.get("red_run_skipped")         # absent before it was recorded: only --no-baseline is known
         if skipped is None:
             skipped = "--no-baseline" if meta.get("no_baseline") else ""
-        if skipped:
+        if skipped and not (skipped == "Baseline: skip" and set(acceptance_expect(meta)) == {"red"}):
             out.append(f"- {_flat(skipped)}: run {run} (phase {phase}) skipped the red run")
         if meta.get("baseline_forced"):
             out.append(f"- --force over a green red run: run {run} (phase {phase}) started although these acceptance "
@@ -8148,7 +8230,7 @@ def report_overrides(repo, root, runs, plan_rel, changed):
                        f"(phase {phase})")
     out += [f"- phase {number}: {detail}, so that PASS does not cover it" for number, detail in changed.items()]
     for run, phase, meta in last_by_phase.values():
-        if meta.get("executor") in (None, ""):
+        if meta.get("executor") in (None, "") or run in covered:
             continue
         out += [f"- phase {phase} (run {run}) {_flat(gap)}" for gap in phase_review_gaps(repo, meta)]
     for meta_path in sorted(Path(root).glob("pr*-*/meta.json")):
@@ -8207,8 +8289,17 @@ def cmd_report(args):
     entry = (load_drift(root).get("tickets") or {}).get(tid) or {}
     changed = {n: detail for n, (word, detail) in phase_states(root, approved, rev and rev["n"], runs, gov=der).items()
                if word == "CHANGED"}
+    # each PR's current head, settled as --pr-status settles it: a finding is open there or not, and the newest judgment
+    # of the PR stands for the reviews of its runs while it says REVIEWED for that head
+    prs, tips, covered = report_prs(repo, root, entry.get("base")), {}, set()
+    for n, s in prs:
+        tips[n, s] = settle_pr_head(repo, n, s or None, "headRefOid", lambda _i: pr_current_head(repo, n, s, "report"),
+                                    fatal=False)
+        judged = [e for e in pr_evaluations(root, n, s) if e.get("word") in ("REVIEWED", "UNREVIEWED", "FINDINGS OPEN")]
+        if judged and judged[-1]["word"] == "REVIEWED" and judged[-1].get("head") == tips[n, s][0]:
+            covered |= set(judged[-1].get("runs") or [])
     lines = [f"# Test report: {ticket}", ""]
-    lines += ["## Overrides", ""] + report_overrides(repo, root, runs, plan_rel, changed) + [""]
+    lines += ["## Overrides", ""] + report_overrides(repo, root, runs, plan_rel, changed, covered) + [""]
 
     lines += ["## Phases", "", "| Phase | Executor | Runs | Last verdict | Acceptance re-run | Revision | Candidate | Phase review |",
               "|---|---|---|---|---|---|---|---|"]
@@ -8265,7 +8356,6 @@ def cmd_report(args):
         lines.append("")
     lines.append(f"Total: +{added} -{deleted} lines; plan Tests: {tests_line or 'none'}")
 
-    prs = report_prs(repo, root, entry.get("base"))
     legacy = [ledger_key({"plan": plan_rel})] if any(not st.get("ticket") for st, _ in runs) else []   # 3.0.x runs' ledger
     keys = [ledger_key({"plan": plan_rel, "ticket": tid})] + legacy + [pr_key(n, s) for n, s in prs]
     by_key = {key: [f for f in load_ledger(root, key)["findings"] if isinstance(f, dict)] for key in keys}
@@ -8290,18 +8380,16 @@ def cmd_report(args):
         for e in pr_ents:
             if e["head"] not in heads:
                 heads.append(e["head"])
-        # the PR's current head, settled as --pr-status settles it: the finding is open there or not
-        tip, why, _info, gh_head, fetched = settle_pr_head(
-            repo, n, s or None, "headRefOid", lambda _i: pr_current_head(repo, n, s, "report"), fatal=False)
+        tip, why, _info, gh_head, fetched = tips[n, s]
         rnd = lambda h: heads.index(h) + 1 if h in heads else "?"
         for f in by_key[pr_key(n, s)]:
-            if str(f.get("severity") or "").upper() not in GATE_SEVERITIES:
-                continue
             g = pr_with_origin(root, f)             # a copy: the ledger entry `f` stays the key of fixed_ids
             found = f"round {rnd(g.get('head'))}, head {str(g.get('head'))[:8]}, {_flat(f.get('reviewer'))}"
             c = pr_finding_resolution(repo, g, tip) if tip else None   # the same rule as the status and the packets
             if c:
                 fixed_ids.add(id(f))
+            if str(f.get("severity") or "").upper() not in GATE_SEVERITIES:
+                continue
             outcomes.append(f"- PR {n} {_flat(f.get('id'))} {_flat(f.get('severity'))}: {_trim(f.get('problem'))}. Found in "
                             + found + (f"; closed in round {rnd(c.get('head'))}, head {str(c.get('head'))[:8]}, by review "
                                        f"{_flat(c.get('run'))} ({_flat(c.get('reviewer'))}): {_trim(c.get('evidence'))}"
@@ -9275,11 +9363,15 @@ def main():
                         help="with --review: write the review prompt for a Claude reviewer subagent, call no model")
     parser.add_argument("--review-record", metavar="RUN_ID", help="store a Claude reviewer's output on the run")
     parser.add_argument("--reviewer", help="with --review-record: reviewer name (e.g. reviewer-opus55; the "
-                        "plugin's concord:reviewer-opus55 is stored without its prefix)")
+                        "plugin's concord:reviewer-opus55 is stored without its prefix); with --findings: who found them")
     parser.add_argument("--file", help="with --review-record: file holding the reviewer's REVIEW-JSON answer")
     parser.add_argument("--review-pr", metavar="PR", help="review an open GitHub PR at its head (N, owner/repo#N or URL)")
     parser.add_argument("--delta", action="store_true",
-                        help="with --review-pr: review only the fix commits since the latest reviewed head")
+                        help="with --review-pr: review only the fix commits since the latest reviewed head; a file they "
+                             "rewrite for the most part stays out and needs a full review")
+    parser.add_argument("--findings", metavar="FILE", help="with --review-pr --delta: a JSON list of findings from "
+                        "another reviewer, {path, severity (BLOCKER, HIGH or MEDIUM), problem, line?, fix?, repro?}, to "
+                        "enter in the PR's ledger, so the delta can resolve them and explain the fix by them")
     parser.add_argument("--pr-status", metavar="PR", help="list recorded PR reviews and whether the current head has one")
     parser.add_argument("--files", help="with --review or --review-pr: comma-separated globs to keep (default: all)")
     parser.add_argument("--exclude", help="with --review or --review-pr: comma-separated globs to drop "

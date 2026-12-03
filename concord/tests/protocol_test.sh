@@ -166,7 +166,8 @@ try:
             or n[3]["auto"] != ["no reproduction, was BLOCKER"] or n[1]["auto"] or n[2]["auto"]:
         p.append(f"normalize: {[(x['severity'], x['auto']) for x in n]}")
     if (d.review_verdict([]), d.review_verdict([F("NOTE", "a.py", 1, "n")]), d.review_verdict([F("MEDIUM", "a.py", 1, "m", repro=R)]),
-            d.review_verdict([F("HIGH", "a.py", 1, "h", repro=R), F("BLOCKER", "a.py", 2, "b", repro=R)])) != ("CLEAN", "CLEAN", "FIX", "BLOCK"):
+            d.review_verdict([F("HIGH", "a.py", 1, "h", repro=R)]),
+            d.review_verdict([F("HIGH", "a.py", 1, "h", repro=R), F("BLOCKER", "a.py", 2, "b", repro=R)])) != ("CLEAN", "CLEAN", "CLEAN", "FIX", "BLOCK"):
         p.append("review_verdict")
     rendered = d.render_review(
         {"clauses": [{"clause": "c1", "status": "PASS", "note": "ok"}], "tests": [{"test": "t1", "discriminates": "no", "why": "w"}]},

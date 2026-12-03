@@ -4,8 +4,8 @@
 # and kept per reviewer and file set. (3) A head is REVIEWED only when every file is covered at its needed tier by a
 # review whose reviewer ranks that high, or waived by name by the owner; --pr-status exits 0 only for REVIEWED. (4) A
 # BLOCKER, HIGH or clause FAIL stays open until a review of a later head resolves it; a second answer at the same head
-# closes nothing. (5) The needed tier of a file comes from the Concord runs that produced it. (6) A phase review does not
-# count at the PR gate. (7) A retarget that moves the merge base leaves earlier reviews uncredited. (8) A full review of a
+# closes nothing. (5) The needed tier of a file comes from the Concord runs that produced it. (6) A phase review
+# covers a file at the PR gate when it read the PR's own diff of it and no phase review left a finding on it. (7) A retarget that moves the merge base leaves earlier reviews uncredited. (8) A full review of a
 # 4th head of a PR is refused (exit 8) unless --user-approved. (9) Reviews recorded at the same time lose no finding.
 # (10) A finding belongs to the PR: a fix on a sibling branch closes nothing, a force-push or a moved merge base keeps it
 # open (carried), a finding whose file left the diff is resolved by a review of the other files, and a clause FAIL of one
@@ -407,7 +407,7 @@ refused $RC && grep -qF "needed tier of :(top)guide.txt (medium): " "$T/out.txt"
 WT="python3 $T/concord/wt.py"
 $WT new T94 --no-fetch --branch pr94 --repo "$C" > "$T/new94.txt" 2>&1 || { echo "setup failed: wt new"; cat "$T/new94.txt"; exit 1; }
 W94="$C/.claude/worktrees/T94"
-printf '# Plan\n## Phase 1 - run 94\nExecutor: deepseek-flash\nRisk: high\nPurpose: PLAN-MARK-94\nFiles: core.py\nAcceptance:\n- `true`\n' > "$W94/PLAN_T94.md"
+printf '# Plan\nTier: S\nSize: ~10 lines\nETA: 30 min\n\n## Phase 1 - run 94\nExecutor: deepseek-flash\nRisk: high\nPurpose: PLAN-MARK-94\nFiles: core.py\nAcceptance:\n- `true`\n' > "$W94/PLAN_T94.md"
 approve PLAN_T94.md "$W94" || exit 1
 $WT fork T94 1 --repo "$W94" > "$T/fork94.txt" 2>&1 || { echo "setup failed: wt fork"; cat "$T/fork94.txt"; exit 1; }
 FAKE_ACTIONS="echo 'c = 94' > core.py" $DP 1 --plan PLAN_T94.md --via qwen --model fake/m --no-baseline --repo "$C/.claude/worktrees/T94-p1" > "$T/out.txt" 2>&1
@@ -429,20 +429,38 @@ $DP --report --plan PLAN_T94.md --repo "$W94" > "$T/rep94.txt" 2>&1; REP94=$(sed
 OV94=$(sed -n '/^## Overrides/,/^## Phases/p' "$REP94" 2>/dev/null)
 case "$OV94" in *"owner words for PR 94"*) IN=1;; *) IN=0;; esac; case "$OV94" in *"owner words for PR 95"*) OUT=1;; *) OUT=0;; esac
 [ $IN -eq 1 ] && [ $OUT -eq 0 ] && ok "8 the report's Overrides lists the approved PR review of a PR the plan's run produced, and not one of an unrelated PR" || { bad "8 report overrides: PR 94 listed=$IN PR 95 listed=$OUT"; printf '%s\n' "$OV94"; }
+opus 94 high concord:reviewer-opus55 "$T/clean.txt" && flash 94 fake/m --tier high; st 94
+has "REVIEWED at high" && [ $RC -eq 0 ] || { echo "setup failed: PR 94 is not REVIEWED at high"; cat "$T/out.txt"; exit 1; }
+$DP --report --plan PLAN_T94.md --repo "$W94" > "$T/rep94.txt" 2>&1; GAP="- phase 1 (run $RUN94) not reviewed"
+printf '%s\n' "$OV94" | grep -qF -- "$GAP" && ! grep -qF -- "$GAP" "$REP94" \
+  && ok "8 the report lists the phase as not reviewed while its PR is not REVIEWED, and no longer once it is" || { bad "8 phase gap beside a REVIEWED PR"; sed -n '/^## Overrides/,/^## Phases/p' "$REP94"; }
 fi
 
 if sel 9; then
-echo "== 9 a phase review does not count at the PR gate"
+echo "== 9 a phase review covers a file at the PR gate when it read the PR's own diff of it"
 runpr 97 medium m.py "echo 'm = 97' > m.py"; RUN97=$RUNID
-git -C "$C" fetch -q origin refs/pull/97/head && git -C "$C" checkout -q FETCH_HEAD     # a phase review stores the blobs of the working tree it is recorded in
 record "$RUN97" concord:reviewer-opus55 "$T/clean.txt" "$C" > "$T/out.txt" 2>&1 || { echo "setup failed: phase review"; cat "$T/out.txt"; exit 1; }
-git -C "$C" checkout -q main
-C0=$(calls); flash 97 fake/m --tier medium; st 97
-[ "$(calls)" = "$((C0+1))" ] && has "UNREVIEWED" && [ $RC -eq 1 ] \
-  && ok "9 a clean phase review of the run that made the PR covers nothing: the PR review runs the model, the head is UNREVIEWED (exit 1)" \
-  || bad "9 phase review alone rc=$RC calls $C0 -> $(calls)"
-opus 97 medium concord:reviewer-opus55 "$T/clean.txt"; st 97
-has "REVIEWED at" && ! has "UNREVIEWED" && [ $RC -eq 0 ] && ok "9 a qualified PR review then covers it: REVIEWED (exit 0)" || { bad "9 pr review rc=$RC"; tail -3 "$T/out.txt"; }
+st 97
+has "REVIEWED at medium" && has "  m.py: medium by reviewer-opus55 (run $RUN97)" && [ $RC -eq 0 ] \
+  && ok "9 the clean phase review of the run that made the PR's change covers the file: REVIEWED at medium, naming the run (exit 0)" || { bad "9 phase review rc=$RC"; tail -3 "$T/out.txt"; }
+pushpr 97 n97.py 'n = 97'; st 97
+has "UNREVIEWED (n97.py needs medium)" && has "  m.py: medium by reviewer-opus55 (run $RUN97)" && [ $RC -eq 1 ] \
+  && ok "9 a later commit on another file leaves that coverage and needs its own review" || { bad "9 later commit rc=$RC"; tail -4 "$T/out.txt"; }
+pushpr 97 m.py 'm = 98'; st 97
+has "  m.py: needs medium" && [ $RC -eq 1 ] && ok "9 a file that changed after its phase review needs the gate's review" || { bad "9 changed file rc=$RC"; tail -4 "$T/out.txt"; }
+# PR 971 holds two runs: 971 changes m.py (a clean review), then 972 adds n972.py and the nested repository vendor, and
+# its review raises a HIGH on m.py
+SUB='git init -q vendor && git -C vendor -c user.email=t@t -c user.name=t commit -q --allow-empty -m sub'
+MID='sed "s/Files: m.py/Files: n972.py, vendor/" "$C/.claude/PLAN_971.md" > "$C/.claude/PLAN_972.md" && approve .claude/PLAN_972.md "$C" \
+  && FAKE_ACTIONS="echo n > n972.py; $SUB" $DP 1 --plan .claude/PLAN_972.md --via qwen --model fake/m --no-baseline --repo "$C" > "$T/mid.txt" 2>&1
+  RUN972=$(sed -n "s/^DELEGATE RESULT \([^ ]*\).*/\1/p" "$T/mid.txt" | head -1); [ -n "$RUN972" ]' \
+  runpr 971 medium m.py "echo 'm = 971' > m.py" 2> /dev/null; RUN971=$RUNID; mfinding HIGH m.py M971 "$T/m971.txt"; rm -rf "$C/vendor"
+record "$RUN971" concord:reviewer-opus55 "$T/clean.txt" "$C" > "$T/out.txt" 2>&1 && record "$RUN972" concord:reviewer-opus55 "$T/m971.txt" "$C" > "$T/out.txt" 2>&1 \
+  || { echo "setup failed: phase reviews of runs 971 and 972"; cat "$T/out.txt"; exit 1; }
+st 971
+has "  m.py: needs medium" && has "  n972.py: medium by reviewer-opus55 (run $RUN972)" && [ $RC -eq 1 ] \
+  && ok "9 a later phase's review that raised a HIGH on m.py, outside its own diff, withholds the earlier clean review of m.py" || { bad "9 HIGH of a later phase rc=$RC"; tail -4 "$T/out.txt"; }
+has "  vendor: needs medium" && ok "9 a submodule, whose state names no commit, gets no credit from a phase review" || { bad "9 submodule"; tail -4 "$T/out.txt"; }
 fi
 
 # Section 10 (a retarget that moves the merge base leaves earlier reviews uncredited) is section 14's PR 115 check

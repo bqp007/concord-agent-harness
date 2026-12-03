@@ -265,6 +265,8 @@ fi
 newrepo; printf 'disk_floor_gib = 1000000\n' >> "$T/concord/executors.conf"; run 'touch ran.txt'
 has "status: RESOURCE" && has "RESOURCE LIMIT: free disk" && has "did not start" && [ ! -e "$R/ran.txt" ] \
   && ok "W.2 free disk below the floor: the run does not start" || { bad "W.2 disk floor at start"; head -5 "$T/out.txt"; }
+$DP --phases --plan PLAN_T.md --repo "$R" > "$T/out.txt" 2>&1
+has "phase 1: NOT RUN" && ok "W.2 that refusal is no run of the phase: --phases says NOT RUN" || { bad "W.2 phases after the refusal"; cat "$T/out.txt"; }
 cp -p "$T/conf.bak" "$T/concord/executors.conf"
 python3 -I - "$T/concord/concord.py" "$T" <<'EOF' && ok "W.3 free disk falling below the floor stops a running run" || bad "W.3 disk floor mid-run"
 import collections, importlib.util, os, pathlib, shutil, sys, time

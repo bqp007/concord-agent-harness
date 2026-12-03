@@ -8,11 +8,12 @@
 #   P  a finding path is stored without ./
 #   S  a finding closes only by a resolution; a hunk is covered only when a closed finding explains it (also at high tier)
 #   F  a cheap delta closes F1 and leaves F2 open; a later full review covers the file and closes nothing
-#   B  the fix block is the whole delta context of a big file; a rewrite needs a full review
+#   B  the fix block is the whole delta context of a big file; a rewritten file needs a full review of its own while the
+#      delta covers the others, and another reviewer's finding, entered with --findings, explains the fix it asked for
 #   C  a delta chain: a delta that raises a new HIGH, then a delta that resolves it
 #   E  a delta covers only what its answer explains: a file uncovered at H0, a hunk listed twice, header-like lines
 #   X  a delta that deletes a file shows its removed lines
-#   L  a low-tier delta review is approve-only
+#   L  a low-tier delta review is approve-only; a full review holds the newest approved plan once, a delta holds none
 #   N  a file new since the reviewed head needs a review at its own tier
 #   R  a rename lists both paths; a head missing from this clone gets a status
 #   Y  credit never passes through a head where the file was binary
@@ -194,6 +195,12 @@ s23 87 'policy(retries=3, timeout=10)'
 dans "$T/d.txt" "$YES" '[{"hunk": "H1", "explained_by": "F1"}]'; opus 87 medium reviewer-delta "$T/d.txt" --delta; st 87
 has "REVIEWED at" && ! has "UNREVIEWED" && ! has "FINDINGS OPEN" && [ $RC -eq 0 ] \
   && ok "a fix that changes only retries: F1 closes, the hunk is explained by it, the file is covered (REVIEWED, exit 0)" || { bad "explained hunk rc=$RC"; tail -4 "$T/out.txt"; }
+newpr 92 "printf 'policy(retries=2, timeout=10)\n' > a.py"; hfinding "$T/f1.txt" a.py 1 "retries too low"; sed 's/"HIGH"/"MEDIUM"/' "$T/f1.txt" > "$T/m1.txt"
+opus 92 medium concord:reviewer-opus55 "$T/m1.txt" || { echo "setup failed: PR 92 review"; cat "$T/out.txt"; exit 1; }
+pushn 92 "printf 'policy(retries=3, timeout=10)\n' > a.py"
+dans "$T/d.txt" "$YES" '[{"hunk": "H1", "explained_by": "F1"}]'; opus 92 medium reviewer-delta "$T/d.txt" --delta; st 92
+has "REVIEWED at medium" && [ $RC -eq 0 ] \
+  && ok "the same fix of an open MEDIUM: the delta resolves it and the hunk is explained by it (REVIEWED, exit 0)" || { bad "MEDIUM in a delta rc=$RC"; tail -4 "$T/out.txt"; }
 # a high-tier file also needs a review from another model family; a reviewer-delta (Claude) delta carries that one too
 printf -- '- Risk floor high: a.py\n' > "$T/concord/repo-notes/clone.md"
 newpr 89 "printf 'policy(retries=2, timeout=10)\n' > a.py"; hfinding "$T/f1.txt" a.py 1 "retries too low"
@@ -223,7 +230,7 @@ grep -qE '^  f\.py: medium by reviewer-opus55$' "$T/out.txt" \
 fi
 
 if sel B; then
-echo "== the fix block is the whole delta context; a rewrite needs a full review"
+echo "== the fix block is the whole delta context; a rewritten file needs a full review of its own; an outside finding"
 printf '%s\n' "open('big.py', 'w').write(''.join('v_%04d = %r\\n' % (i, 'x' * 30) for i in range(2000)))" > "$T/gen.py"
 newpr 9 "python3 $T/gen.py; printf 's = 1\\n' > s.py"; Q0=$(headn 9)
 opus 9 medium concord:reviewer-opus55 "$T/clean.txt" || { echo "setup failed: PR 9 review"; cat "$T/out.txt"; exit 1; }
@@ -243,6 +250,25 @@ PK=$(sed -n 's/^PACKET \([^ ]*\).*/\1/p' "$T/out.txt" | head -1)
 pushn 9 "sed -i.bak 's/x/y/g' big.py && rm big.py.bak"
 FAKE_CLEAN=1 $DP --review-pr 9 --delta --via qwen --model fake/m --tier medium --repo "$R" > "$T/out.txt" 2>&1; RC=$?
 [ $RC -eq 2 ] && has "big.py rewritten since ${Q0:0:8} (2000+/2000- of 2000 lines); run a full review" && ok "every line of big.py rewritten: --delta refuses (exit 2)" || { bad "rewrite rc=$RC"; tail -3 "$T/out.txt"; }
+pushn 9 "printf 's = 2\n' > s.py"          # the fix of another reviewer's finding, beside the rewritten big.py
+printf '[{"path": "other.py", "severity": "HIGH", "problem": "s must be 2", "repro": "python3 s.py"}]' > "$T/fi.json"
+$DP --review-pr 9 --delta --packet --findings "$T/fi.json" --repo "$R" > "$T/out.txt" 2>&1; RC=$?
+[ $RC -eq 2 ] && has "other.py" && [ "$(mj "$RUNS/ledger/pr9.json" 'm["findings"]')" = "[]" ] \
+  && ok "--findings with a path outside the PR diff: exit 2, no ledger entry" || { bad "outside path rc=$RC"; tail -3 "$T/out.txt"; }
+sed 's/other.py/s.py/' "$T/fi.json" > "$T/fi2.json"
+dans "$T/d.txt" '[{"finding": "F1", "fixed": "yes", "evidence": "s.py:1 s is 2"}]' '[{"hunk": "H1", "explained_by": "F1"}]'
+for _ in 1 2; do $DP --review-pr 9 --delta --packet --findings "$T/fi2.json" --reviewer codex --repo "$R" > "$T/out.txt" 2>&1; done
+[ "$(mj "$RUNS/ledger/pr9.json" '[(f["id"], f["severity"], f["path"], f["reviewer"]) for f in m["findings"]]')" = "[('F1', 'HIGH', 's.py', 'codex')]" ] \
+  && ok "--findings enters the outside finding in the PR's ledger under its reviewer, once over a retried command" || { bad "ledger: $(mj "$RUNS/ledger/pr9.json" 'm["findings"]' | head -c 300)"; tail -3 "$T/out.txt"; }
+opus 9 medium reviewer-delta "$T/d.txt" --delta; st 9
+grep -qE '^  s\.py: medium by ' "$T/out.txt" && has "UNREVIEWED (big.py needs medium)" && [ $RC -eq 1 ] \
+  && ok "the delta covers s.py, its fix explained by the outside finding; the rewritten big.py alone still needs medium" || { bad "delta beside a rewrite rc=$RC"; tail -4 "$T/out.txt"; }
+opus 9 medium concord:reviewer-opus55 "$T/clean.txt" --files big.py; st 9
+has "REVIEWED at medium" && [ $RC -eq 0 ] && ok "a full review of big.py alone then makes the head REVIEWED (exit 0)" || { bad "full review of the rewrite rc=$RC"; tail -4 "$T/out.txt"; }
+newpr 9 "printf 'b = 1\n' > b.py; printf 't = 1\n' > t.py"      # a rebuilt history without s.py
+$DP --review-pr 9 --packet --tier medium --files b.py --repo "$R" > "$T/out.txt" 2>&1; PK=$(sed -n 's/^PACKET \([^ ]*\).*/\1/p' "$T/out.txt" | head -1)
+grep 'F1 \[HIGH\] s.py' "$PK" 2>/dev/null | grep -qF 'input python3 s.py' \
+  && ok "after a force-push that drops s.py, a review of any file lists the outside finding, with its text reproduction" || { bad "carried outside finding"; tail -3 "$T/out.txt"; }
 fi
 
 if sel C; then
@@ -321,7 +347,7 @@ grep -qx -- '-g = 1' "$PK" && grep -qx -- '-g2 = 2' "$PK" \
 fi
 
 if sel L; then
-echo "== a low-tier delta review is approve-only like a low-tier full review"
+echo "== a low-tier delta review is approve-only like a low-tier full review; one plan text per full review, none per delta"
 mkdir -p "$R/.claude"; printf '# Plan\n## Phase 1 - low run\nExecutor: deepseek-flash\nRisk: low\nPurpose: PLAN-MARK-99\nFiles: a.py\nAcceptance:\n- `true`\n' > "$R/.claude/PLAN_99.md"
 ( set -e; cd "$R"; git checkout -q main; git checkout -qb pr99 ) || { echo "setup failed: branch pr99"; exit 1; }
 approve .claude/PLAN_99.md "$R" || exit 1
@@ -332,6 +358,7 @@ RUN99=$(sed -n 's/^DELEGATE RESULT \([^ ]*\).*/\1/p' "$T/out.txt" | head -1)
 prjson 99; opus 99 low concord:reviewer-opus55 "$T/clean.txt" || { echo "setup failed: PR 99 low review"; cat "$T/out.txt"; exit 1; }
 # the fix commit is a second low run that passed, so the runs account for a.py's whole change and the needed tier stays low
 ( set -e; cd "$R"; git fetch -q origin refs/pull/99/head; git checkout -qb pr99 FETCH_HEAD ) || { echo "setup failed: branch pr99 fix"; exit 1; }
+sed 's/PLAN-MARK-99/PLAN-MARK-NEW/' "$R/.claude/PLAN_99.md" > "$T/p99.md" && cp "$T/p99.md" "$R/.claude/PLAN_99.md" && approve .claude/PLAN_99.md "$R" || exit 1   # the fix run follows the plan's second revision
 FAKE_ACTIONS='printf "x = 100\n" > a.py' $DP 1 --plan .claude/PLAN_99.md --via qwen --model fake/m --no-baseline --repo "$R" > "$T/out.txt" 2>&1
 RUN99=$(sed -n 's/^DELEGATE RESULT \([^ ]*\).*/\1/p' "$T/out.txt" | head -1)
 [ -n "$RUN99" ] && $DP --verdict "$RUN99" PASS --repo "$R" > "$T/v99.txt" 2>&1 || { echo "setup failed: fix run for PR 99 and its PASS"; cat "$T/out.txt" "$T/v99.txt"; exit 1; }
@@ -343,6 +370,10 @@ FAKE_SEV=MEDIUM FAKE_PATH=a.py $DP --review-pr 99 --delta --via qwen --model fak
 REP=$(mj "$RD/meta.json" 'm["reviews"][-1]["report"]')
 grep -qxF "VERDICT: CLEAN at low (BLOCKER and HIGH only)" "$REP" && grep -q 'wrong constant' "$REP" \
   && ok "a low-tier delta review's MEDIUM is kept as a note and the verdict reads CLEAN at low (BLOCKER and HIGH only)" || { bad "low-tier delta MEDIUM: verdict line or note missing"; cat "$REP"; }
+$DP --review-pr 99 --packet --tier low --repo "$R" > "$T/out.txt" 2>&1; PK=$(sed -n 's/^PACKET \([^ ]*\).*/\1/p' "$T/out.txt" | head -1)
+[ -f "$PK" ] && [ "$(grep -c 'PLAN-MARK-NEW' "$PK")" = 1 ] && ! grep -q 'PLAN-MARK-99' "$PK" && ! grep -q 'PLAN-MARK' "$RD/prompt.txt" \
+  && ok "a full review of two runs' work holds their plan once, at its newest approved revision; the delta held no plan text" \
+  || { bad "plan texts: full $(grep -o 'PLAN-MARK-[A-Z0-9]*' "$PK" | tr '\n' ' '), delta $(grep -o 'PLAN-MARK-[A-Z0-9]*' "$RD/prompt.txt" | tr '\n' ' ')"; }
 fi
 
 if sel N; then

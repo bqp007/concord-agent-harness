@@ -647,11 +647,11 @@ def kind_of(run_id: str) -> str:
 
 def counted_at(kind: str, f: RunAtCutoff) -> Optional[bool]:
     """Whether the run counts as one of its plan's phase runs at the cutoff (rules.counted_run under the view's
-    three-valued placement): a phase run with no abort marker placed before the cutoff. A dry run, lint or review
-    never counts; a refusal that did not write a marker counts as the dispatcher counts it."""
+    three-valued placement): a phase run with no abort marker placed before the cutoff that was not refused before it
+    started. A dry run, lint or review never counts."""
     if kind != "phase":
         return False
-    return not3(f.aborted)
+    return not3(or3(f.aborted, refused(f)))
 
 
 def pr_review_state(folder: RunFolder, cutoff: float, horizon: float) -> Tuple[str, str, str]:

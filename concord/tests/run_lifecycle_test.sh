@@ -326,12 +326,14 @@ newrepo l3 "$(phase 1 'Acceptance:\n- `true`')"
 run 1 --force; L3=$(rid); verdict "$L3" FAIL --cause EXECUTOR; report
 overrides | grep -qF -- "- --force over a green red run: run $L3 (phase 1) started although these acceptance commands passed before the change: true" \
   && ok "L --force over an acceptance command that passed before the change is listed under Overrides" || { bad "L --force"; overrides; }
-newrepo l4 "$(phase 1 'Acceptance:\n- `python3 red.py` (fails until phase 2)')"
+newrepo l4 "$(phase 1 'Acceptance:\n- `python3 red.py` (fails until phase 2)' 'Baseline: skip\n')"
 printf 'import sys\nsys.exit(1)\n' > "$R/red.py"; ( cd "$R" && git add red.py && git commit -qm red ) || { echo "setup failed: red"; exit 1; }
-run 1 --no-baseline; L4=$(rid); cp "$T/out.txt" "$T/l4.txt"; verdict "$L4" PASS --note "red.py fails until phase 2"; report
+run 1; L4=$(rid); cp "$T/out.txt" "$T/l4.txt"; verdict "$L4" PASS --note "red.py fails until phase 2"; report
 grep -qF "acceptance after run: 1/1 as expected" "$T/l4.txt" && row 1 | grep -qE '^\| 1 \| [^|]+ \| 1 \| PASS \| 1/1 as expected \|' \
   && ok "L an expected-red command that fails as expected counts as an expected result in the run report and the test report" \
   || { bad "L expected-red count"; grep -i "after run" "$T/l4.txt"; row 1; }
+! overrides | grep -qF "skipped the red run" \
+  && ok "L Baseline: skip on a phase whose every command is expected red is no override" || { bad "L expected-red phase with Baseline: skip"; overrides; }
 fi
 
 if sel M; then echo "== M. --check exits non-zero when a required tool is missing"
