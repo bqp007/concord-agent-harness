@@ -68,7 +68,7 @@ class Flow:
     columns: List[Tuple[str, str, str]]     # (kind, label, sub): plan, fork, attempt, join, other, pr, close; a stage's
                                             # attempt columns after its first have the label ""
     nodes: List[FlowNode]
-    edges: List[List[str]]                  # [src, dst, kind, label]; kind: flow, future, retry, ask, answer or decision
+    edges: List[List[str]]                  # [src, dst, kind, label]; kind: flow, future, retry, ask, answer, decision
     chips: List[Tuple[str, str]]            # (data-chip, text): progress, running, needs, decisions
     needs: int                              # open asks
     done: int                               # phases done
@@ -196,86 +196,87 @@ def review_gaps_current(meta: dict, rec: dict, cutoff: float, horizon: float) ->
     return type(rec.get("reviews")) is int and rec["reviews"] == len(reviews)
 
 
-def flow_model(proj: Projection, t: TaskView, decisions: Optional[List[dict]] = None,
-               views: Optional[List["AssignmentView"]] = None) -> Flow:
-    """The task's flow: columns left to right (plan; per stage a fork column when it holds more than one phase, as
-    many attempt columns as its longest row of drawn attempts plus a pending card, a join column; other runs; PR;
-    close), the nodes in four lanes and the edges between them. Pure: the static export passes the decision records
-    placed at its cutoff and no views, a live page the task's records and its assignment views; only records whose
-    task is t's are read (assignment ids repeat across tasks). The rules are the plan's (PLAN_gov-a3.md): an attempt
-    is superseded when more committed amends list its assignment than its start state's instruction_rev, else blocked
-    when its report holds an EXECUTOR BLOCKED line, else its verdict, else its run state; an ask is open until a later
-    counted run of its phase (phase_run True) or an answering amend; a phase is done when rules.phase_states gives it
-    PASS (PhaseView.state)."""
-    decs = [d for d in (decisions or []) if d.get("task") == t.task_id]
-    amends = sorted((d for d in decs if d.get("kind") == "amend" and type(d.get("seq")) is int), key=lambda d: d["seq"])
-    folders = {f.run_id: f for f in proj.records.runs}
-    by_key: Dict[str, PhaseView] = {}
-    for ph in t.phases:
-        by_key.setdefault(ph.key, ph)
+class TaskEvidence:
+    """What the records placed at the cutoff say about a task's phases: the runs of each phase, the assignment and the
+    amends each run is under, and the state its records give an attempt. Only decisions whose task is t's count
+    (assignment ids repeat across tasks)."""
 
-    def start(rv: RunView) -> dict:
-        f = folders.get(rv.run_id)
+    def __init__(self, proj: Projection, t: TaskView, decisions: Optional[List[dict]],
+                 views: Optional[List["AssignmentView"]]):
+        self.proj, self.t, self.views = proj, t, views
+        self.decs = [d for d in (decisions or []) if d.get("task") == t.task_id]
+        self.amends = sorted((d for d in self.decs if d.get("kind") == "amend" and type(d.get("seq")) is int),
+                             key=lambda d: d["seq"])
+        self.folders = {f.run_id: f for f in proj.records.runs}
+        self.by_key: Dict[str, PhaseView] = {}
+        for ph in t.phases:
+            self.by_key.setdefault(ph.key, ph)
+        self.derived = _derived(self.decs, {self.aid_of(rv) for rv in t.runs})
+        self.runs = {k: [rv for rv in t.runs if rv.kind == "phase" and rv.phase == k] for k in self.by_key}
+        self.aid_phase: Dict[str, str] = {}
+        for v in views or []:
+            if v.phases and v.phases[0] in self.by_key:
+                self.aid_phase.setdefault(v.aid, v.phases[0])
+        for rv in t.runs:
+            if self.aid_of(rv) and rv.phase in self.by_key:
+                self.aid_phase.setdefault(self.aid_of(rv), rv.phase)
+        self.phase_aid = {k: next((a for a, p in self.aid_phase.items() if p == k), "") for k in self.by_key}
+        self.held = {v.aid: v.holds for v in views or []}
+
+    def start(self, rv: RunView) -> dict:
+        """The run's start state ({} when it has none)."""
+        f = self.folders.get(rv.run_id)
         return f.state if f is not None and isinstance(f.state, dict) else {}
 
-    def aid_of(rv: RunView) -> str:
-        a = start(rv).get("assignment")
+    def aid_of(self, rv: RunView) -> str:
+        a = self.start(rv).get("assignment")
         return a if isinstance(a, str) else ""
 
-    derived = _derived(decs, {aid_of(rv) for rv in t.runs})
+    def amends_of(self, aid: str) -> List[dict]:
+        return [d for d in self.amends if aid and isinstance(d.get("affected"), list) and aid in d["affected"]]
 
-    def amends_of(aid: str) -> List[dict]:
-        return [d for d in amends if aid and isinstance(d.get("affected"), list) and aid in d["affected"]]
-
-    def superseder(rv: RunView) -> Optional[dict]:
-        state = _at_rev(start(rv))
+    def superseder(self, rv: RunView) -> Optional[dict]:
+        """The committed amend that superseded the run: the first one after its instruction revision."""
+        state = _at_rev(self.start(rv))
         k = state["instruction_rev"]
-        if not rules.superseded(state, derived):
+        if not rules.superseded(state, self.derived):
             return None
-        info = derived.get(aid_of(rv)) or {}
+        info = self.derived.get(self.aid_of(rv)) or {}
         later = info.get("decisions") or []
         nxt = later[max(k, 0)] if len(later) > max(k, 0) else None
-        return next((d for d in decs if d.get("id") == nxt), None)
+        return next((d for d in self.decs if d.get("id") == nxt), None)
 
-    runs = {k: [rv for rv in t.runs if rv.kind == "phase" and rv.phase == k] for k in by_key}
-
-    def try_no(rv: RunView) -> int:
+    def try_no(self, rv: RunView) -> int:
         """The run's try number within its phase: its position among the phase's counted runs; 0 when it is not a
         counted run (a refusal before launch, an aborted run, a dry run, a lint or a review)."""
         if rv.phase_run is not True:
             return 0
-        counted = [o for o in runs.get(rv.phase or "", []) if o.phase_run is True]
+        counted = [o for o in self.runs.get(rv.phase or "", []) if o.phase_run is True]
         return counted.index(rv) + 1 if rv in counted else 0
 
-    other = [rv for rv in t.runs if rv.kind == "phase" and rv.phase not in by_key][-ATTEMPT_CAP:]
-    aid_phase: Dict[str, str] = {}
-    for v in views or []:
-        if v.phases and v.phases[0] in by_key:
-            aid_phase.setdefault(v.aid, v.phases[0])
-    for rv in t.runs:
-        if aid_of(rv) and rv.phase in by_key:
-            aid_phase.setdefault(aid_of(rv), rv.phase)
-    phase_aid = {k: next((a for a, p in aid_phase.items() if p == k), "") for k in by_key}
-    held = {v.aid: v.holds for v in views or []}
+    def holds_note(self, k: str) -> str:
+        hs = self.held.get(self.phase_aid[k]) or []
+        return " Assignment %s is %s." % (self.phase_aid[k], ", ".join(_hold_text(x) for x in hs)) if hs else ""
 
-    def holds_note(k: str) -> str:
-        hs = held.get(phase_aid[k]) or []
-        return " Assignment %s is %s." % (phase_aid[k], ", ".join(_hold_text(x) for x in hs)) if hs else ""
+    def done(self, k: str) -> bool:
+        return self.by_key[k].state == "PASS"
 
-    def done(k: str) -> bool:
-        return by_key[k].state == "PASS"
-
-    def next_amend(k: str) -> Optional[dict]:
-        pend = [d for d in amends_of(phase_aid[k]) if runs[k] and not any(
-            rv.started is not None and num(d.get("at")) is not None and rv.started >= num(d.get("at")) for rv in runs[k])]
+    def next_amend(self, k: str) -> Optional[dict]:
+        """The newest amend of the phase's assignment that no attempt has started under yet."""
+        runs = self.runs[k]
+        pend = [d for d in self.amends_of(self.phase_aid[k]) if runs and not any(
+            rv.started is not None and num(d.get("at")) is not None and rv.started >= num(d.get("at")) for rv in runs)]
         return pend[-1] if pend else None
 
-    def attempt(rv: RunView) -> Tuple[str, str]:
-        sup = superseder(rv)
+    def attempt(self, rv: RunView) -> Tuple[str, str]:
+        """(state, why) of an attempt: superseded when more committed amends list its assignment than its start state's
+        instruction_rev, else blocked when its report holds an EXECUTOR BLOCKED line, else its verdict, else its run
+        state."""
+        sup = self.superseder(rv)
         if sup is not None:
             return "superseded", ("Decision %s amended assignment %s after this run started at instruction revision %d "
-                                  "(now %d); its result earns no credit." % (sup["id"], aid_of(rv),
-                                  start(rv)["instruction_rev"], len(amends_of(aid_of(rv)))))
+                                  "(now %d); its result earns no credit." % (sup["id"], self.aid_of(rv),
+                                  self.start(rv)["instruction_rev"], len(self.amends_of(self.aid_of(rv)))))
         q = blocked_question(rv.report_excerpt)
         if q is not None:
             return "blocked", "The executor stopped with a question: " + q
@@ -288,275 +289,364 @@ def flow_model(proj: Projection, t: TaskView, decisions: Optional[List[dict]] = 
                  else "fail" if s in FAIL_SLUGS else "unknown")
         return state, why
 
-    nodes: List[FlowNode] = []
-    edges: List[List[str]] = []
-    cols: List[Tuple[str, str, str]] = [("plan", "Plan", "")]
-    asks: List[Tuple[FlowNode, Optional[dict]]] = []
 
-    def exe(rv: RunView) -> str:
-        return _fact_value(rv.facts, "executor").split(" (", 1)[0] or "executor unknown"
+def _no_pass_yet(waits: List[str]) -> str:
+    return "Waits for phase%s %s: no PASS yet." % ("s" if len(waits) > 1 else "", ", ".join(waits))
 
-    def add(n: FlowNode) -> FlowNode:
-        nodes.append(n)
+
+def _executor(rv: RunView) -> str:
+    return _fact_value(rv.facts, "executor").split(" (", 1)[0] or "executor unknown"
+
+
+class FlowMap:
+    """The columns, nodes and edges of a task's flow while they are drawn left to right. `exit` is the node that the
+    next stage follows."""
+
+    def __init__(self, ev: TaskEvidence):
+        self.ev = ev
+        self.stages = flow_stages(ev.t.phases)
+        self.cols: List[Tuple[str, str, str]] = []
+        self.nodes: List[FlowNode] = []
+        self.edges: List[List[str]] = []
+        self.asks: List[Tuple[FlowNode, Optional[dict]]] = []     # each ask and the amend that answered it
+        self.prs: List[FlowNode] = []
+        self.exit = "verify"
+
+    def add(self, n: FlowNode) -> FlowNode:
+        self.nodes.append(n)
         return n
 
-    def edge(a: str, b: str, kind: str = "flow", label: str = "") -> None:
-        edges.append([a, b, kind, label])
+    def edge(self, a: str, b: str, kind: str = "flow", label: str = "") -> None:
+        self.edges.append([a, b, kind, label])
 
-    plan_state = "done" if t.mandate_source else "unknown"
-    add(FlowNode("plan", "plan", "concord", 0, 0, "Plan", plan_state,
-                 "The plan text is on record." if t.mandate_source else "No plan text is on record at the cutoff.",
-                 facts=list(t.facts), sub=os.path.basename(t.plan or t.mandate_source) or "no plan text on record",
-                 chip="GOVERNED" if views is not None else "ON RECORD" if t.mandate_source else "",
-                 meta=_count(len(by_key), "phase")))
-    rev = next((f for f in t.facts if f.name == "revision"), None)
-    add(FlowNode("verify", "verify", "reviewers", 0, 0, "Plan approved", "pass" if rev else "unknown",
-                 rev.value if rev else "No approved plan revision with its plan read is placed at or before the cutoff; "
-                 "Concord 3.3.0 records no verifier rejection.", facts=[rev] if rev else [], sub="plan verifier",
-                 chip="APPROVED" if rev else ""))
-    edge("plan", "verify")
-    if not t.phases:
-        add(FlowNode("note", "note", "executors", 0, 0, "No phases", "unknown",
-                     "No phase is on record: the plan text is missing or holds no phase heading.",
-                     sub="no phase heading on record"))
-    stages = flow_stages(t.phases)
-    pos = {k: i for stage in stages for i, k in enumerate(stage)}
-    exit_ = "verify"
-    for si, stage in enumerate(stages, 1):
-        par = len(stage) > 1
-        if par:
-            cols.append(("fork", "Fork", ""))
-            fork = add(FlowNode("fork-%d" % si, "fork", "concord", len(cols) - 1, 0, "Fork · %d" % len(stage),
-                                "done" if any(runs[k] for k in stage) else "future",
-                                "Phases %s run side by side." % ", ".join(stage)))
-            edge(exit_, fork.nid)
-        width = max([len(runs[k][-ATTEMPT_CAP:]) + (1 if not runs[k] or next_amend(k) else 0) for k in stage] + [1])
-        first = len(cols)
-        afters = [a for a in dict.fromkeys(a for k in stage for a in by_key[k].after) if a in by_key and a not in stage]
-        after = ("after the plan" if not afters else "after phase " + afters[0] if len(afters) == 1
-                 else "after phases %s and %s" % (", ".join(afters[:-1]), afters[-1]))
-        if par:
-            subs = ["in parallel"] + ["retries"] * (width - 1)
-        else:
-            drawn0 = runs[stage[0]][-ATTEMPT_CAP:]
-            subs = [after] + [("try %d" % try_no(rv) if try_no(rv) else "no try") for rv in drawn0[1:]]
-            subs += ["next try"] * (width - len(subs))
-        label = "Phases " + ", ".join(stage) if par else "Phase " + stage[0]
-        cols += [("attempt", label if j == 0 else "", subs[j]) for j in range(width)]
+    def plan(self) -> None:
+        """The plan's column: the plan text, its approved revision, and a note when it holds no phase."""
+        t, on_record = self.ev.t, self.ev.t.mandate_source
+        self.cols.append(("plan", "Plan", ""))
+        self.add(FlowNode("plan", "plan", "concord", 0, 0, "Plan", "done" if on_record else "unknown",
+                          "The plan text is on record." if on_record else "No plan text is on record at the cutoff.",
+                          facts=list(t.facts), sub=os.path.basename(t.plan or on_record) or "no plan text on record",
+                          chip="GOVERNED" if self.ev.views is not None else "ON RECORD" if on_record else "",
+                          meta=_count(len(self.ev.by_key), "phase")))
+        rev = next((f for f in t.facts if f.name == "revision"), None)
+        self.add(FlowNode("verify", "verify", "reviewers", 0, 0, "Plan approved", "pass" if rev else "unknown",
+                          rev.value if rev else "No approved plan revision with its plan read is placed at or before "
+                          "the cutoff; Concord 3.3.0 records no verifier rejection.", facts=[rev] if rev else [],
+                          sub="plan verifier", chip="APPROVED" if rev else ""))
+        self.edge("plan", "verify")
+        if not t.phases:
+            self.add(FlowNode("note", "note", "executors", 0, 0, "No phases", "unknown",
+                              "No phase is on record: the plan text is missing or holds no phase heading.",
+                              sub="no phase heading on record"))
+
+    def stage(self, number: int, stage: List[str]) -> None:
+        """One stage: a row of attempts per phase, between a fork and a join when its phases run side by side."""
+        ev, parallel, entry = self.ev, len(stage) > 1, self.exit
+        if parallel:
+            self.cols.append(("fork", "Fork", ""))
+            entry = self.add(FlowNode("fork-%d" % number, "fork", "concord", len(self.cols) - 1, 0,
+                                      "Fork · %d" % len(stage), "done" if any(ev.runs[k] for k in stage) else "future",
+                                      "Phases %s run side by side." % ", ".join(stage))).nid
+            self.edge(self.exit, entry)
+        first = len(self.cols)
+        self.cols += self.attempt_columns(stage)
         lasts = []
-        for i, k in enumerate(stage):
-            drawn = runs[k][-ATTEMPT_CAP:]
-            cards: List[str] = []
-            for j, rv in enumerate(drawn):
-                state, why = attempt(rv)
-                no, sup = try_no(rv), superseder(rv)
-                n = add(FlowNode("run-" + anchor_id("", rv.run_id), "attempt", "executors", first + j, i,
-                                 _phase_name(by_key[k]), state, why, phase=k, run=rv, loop=loop_of(rv),
-                                 assignment=aid_of(rv), earlier=len(runs[k]) - len(drawn) if j == 0 else 0,
-                                 facts=list(rv.facts), no=no,
-                                 sub=" · ".join(x for x in (("try %d" % no, exe(rv)) if no > 1 else (exe(rv), aid_of(rv)))
-                                                if x),
+        for row, k in enumerate(stage):
+            cards = self.phase_cards(k, first, row)
+            self.edge(entry, cards[0])
+            lasts.append(cards[-1])
+        self.exit = self.join(number, stage, lasts) if parallel else lasts[0]
+
+    def attempt_columns(self, stage: List[str]) -> List[Tuple[str, str, str]]:
+        """As many attempt columns as the stage's longest row of drawn attempts plus a pending card."""
+        ev = self.ev
+        width = max([len(ev.runs[k][-ATTEMPT_CAP:]) + (1 if not ev.runs[k] or ev.next_amend(k) else 0) for k in stage]
+                    + [1])
+        if len(stage) > 1:
+            label, subs = "Phases " + ", ".join(stage), ["in parallel"] + ["retries"] * (width - 1)
+        else:
+            afters = [a for a in dict.fromkeys(ev.by_key[stage[0]].after) if a in ev.by_key and a not in stage]
+            after = ("after the plan" if not afters else "after phase " + afters[0] if len(afters) == 1
+                     else "after phases %s and %s" % (", ".join(afters[:-1]), afters[-1]))
+            tries = [ev.try_no(rv) for rv in ev.runs[stage[0]][-ATTEMPT_CAP:][1:]]
+            label, subs = "Phase " + stage[0], [after] + ["try %d" % no if no else "no try" for no in tries]
+            subs += ["next try"] * (width - len(subs))
+        return [("attempt", label if j == 0 else "", subs[j]) for j in range(width)]
+
+    def phase_cards(self, k: str, first: int, row: int) -> List[str]:
+        """The phase's row: its newest attempts with their asks and reviews, then a card for the attempt to come.
+        Returns the ids of the row's cards."""
+        drawn, cards = self.ev.runs[k][-ATTEMPT_CAP:], []
+        for j, rv in enumerate(drawn):
+            n = self.attempt_card(k, rv, first + j, row, len(self.ev.runs[k]) - len(drawn) if j == 0 else 0)
+            if cards:
+                self.edge(cards[-1], n.nid, "retry")
+            cards.append(n.nid)
+            self.ask_card(n)
+            self.review_card(n)
+        pending = self.pending_card(k, first + len(drawn), row)
+        if pending is not None:
+            if cards:
+                self.edge(cards[-1], pending.nid, "future")
+            cards.append(pending.nid)
+        return cards
+
+    def attempt_card(self, k: str, rv: RunView, col: int, row: int, earlier: int) -> FlowNode:
+        ev = self.ev
+        state, why = ev.attempt(rv)
+        no, sup, aid = ev.try_no(rv), ev.superseder(rv), ev.aid_of(rv)
+        return self.add(FlowNode("run-" + anchor_id("", rv.run_id), "attempt", "executors", col, row,
+                                 _phase_name(ev.by_key[k]), state, why, phase=k, run=rv, loop=loop_of(rv),
+                                 assignment=aid, earlier=earlier, facts=list(rv.facts), no=no,
+                                 sub=" · ".join(x for x in (("try %d" % no, _executor(rv)) if no > 1
+                                                            else (_executor(rv), aid)) if x),
                                  meta=_fact_value(rv.facts, "executor_cost"),
                                  badge="by " + str(sup["id"]) if state == "superseded" and sup is not None else ""))
-                if cards:
-                    edge(cards[-1], n.nid, "retry")
-                cards.append(n.nid)
-                q = blocked_question(rv.report_excerpt)
-                if q is not None:
-                    later = next((r for r in runs[k][runs[k].index(rv) + 1:] if r.phase_run is True), None)
-                    sup = superseder(rv) if later is None else None
-                    st, w = (("done", "Retried by %s." % later.run_id) if later is not None else
-                             ("done", "Answered by %s: %s" % (sup["id"], first_line(str(sup.get("text") or ""))))
-                             if sup is not None else ("needs", "The executor asks: " + q))
-                    report = folders[rv.run_id].files.get("report.md", "") if rv.run_id in folders else ""
-                    a = add(FlowNode("ask-" + anchor_id("", rv.run_id), "ask", "you", first + j, 2 * i,
-                                     "Phase %s asks" % k, st, w, phase=k, run=rv, ask=q, assignment=aid_of(rv),
-                                     answerable=views is not None and st == "needs"
-                                     and aid_of(rv) in [v.aid for v in views],
-                                     facts=[Fact("question", "Question", q, report, "EXECUTOR BLOCKED")] if report else [],
-                                     sub="“%s”" % q, chip="ANSWERED" if st == "done" else ""))
-                    edge(n.nid, a.nid, "ask")
-                    asks.append((a, sup))
-                f = folders.get(rv.run_id)
-                meta = f.meta if f is not None and isinstance(f.meta, dict) and f.meta.get("run_id") in (None, rv.run_id) else {}
-                gaps_record = meta.get("review_gaps") if isinstance(meta.get("review_gaps"), dict) else None
-                gaps_placed = (gaps_record is not None
-                               and placed_at(_epoch(gaps_record.get("at")), proj.cutoff, proj.horizon) is True)
-                reviews = meta.get("reviews") if isinstance(meta.get("reviews"), list) else []
-                placed = [e for e in reviews if isinstance(e, dict) and isinstance(e.get("verdict"), str)
-                          and placed_at(_epoch(e.get("at")), proj.cutoff, proj.horizon) is True]
-                if gaps_placed and (placed or rv.verdict == "PASS"):
-                    gaps = gaps_record.get("gaps") if isinstance(gaps_record.get("gaps"), list) else []
-                    current = review_gaps_current(meta, gaps_record, proj.cutoff, proj.horizon)
-                    state = ("fail" if gaps else "pass") if current else "unknown"
-                    why = ("Review coverage: every file is reviewed at the needed tier." if state == "pass"
-                           else "; ".join(str(g) for g in gaps) if state == "fail"
-                           else "unknown at the cutoff: the stored review coverage is behind the run's reviews")
-                    r = add(FlowNode("review-" + anchor_id("", rv.run_id), "review", "reviewers", first + j, i, "Review",
-                                     state, why, phase=k, run=rv,
-                                     facts=[Fact("review", "Review", "%s by %s" % (e["verdict"], e.get("reviewer")
-                                                 or e.get("model") or "unknown reviewer"), f.files["meta.json"], "reviews")
-                                            for e in placed] if f is not None and "meta.json" in f.files else [],
-                                     sub="review coverage", chip={"pass": "COVERED", "fail": "GAPS"}.get(state, "")))
-                    edge(n.nid, r.nid)
-                elif placed and f is not None and "meta.json" in f.files:
-                    last = placed[-1]["verdict"]
-                    r = add(FlowNode("review-" + anchor_id("", rv.run_id), "review", "reviewers", first + j, i, "Review",
-                                     {"CLEAN": "pass", "FIX": "fail", "BLOCK": "fail"}.get(last, "unknown"),
-                                     "Review verdict %s." % last, phase=k, run=rv,
-                                     facts=[Fact("review", "Review", "%s by %s" % (e["verdict"], e.get("reviewer")
-                                                 or e.get("model") or "unknown reviewer"), f.files["meta.json"], "reviews")
-                                            for e in placed],
-                                     sub=str(placed[-1].get("reviewer") or placed[-1].get("model") or "reviewer unknown"),
-                                     chip=last.upper()))
-                    edge(n.nid, r.nid)
-            pend = next_amend(k)
-            if not runs[k]:
-                waits = [a for a in by_key[k].after if a in by_key and a != k and not done(a)]
-                why = ("Waits for phase%s %s: no PASS yet." % ("s" if len(waits) > 1 else "", ", ".join(waits)) if waits
-                       else "Ready: every phase it waits for passed (or it waits for none); no run is on record yet.")
-                cards.append(add(FlowNode("future-" + anchor_id("", k), "future", "executors", first, i,
-                                          _phase_name(by_key[k]), "future", why + holds_note(k),
-                                          phase=k, assignment=phase_aid[k],
-                                          sub=" · ".join(x for x in (by_key[k].planned.get("Executor", ""),
-                                                                     phase_aid[k]) if x) or "not started")).nid)
-            elif pend is not None:
-                n = add(FlowNode("next-" + anchor_id("", k), "next", "executors", first + len(drawn), i,
-                                 _phase_name(by_key[k]), "future", "Decision %s amended assignment %s (now revision %d); "
-                                 "no attempt has started since." % (pend["id"], phase_aid[k],
-                                                                    len(amends_of(phase_aid[k]))) + holds_note(k),
-                                 phase=k, assignment=phase_aid[k], sub="next try · " + phase_aid[k],
-                                 chip="REV %d" % len(amends_of(phase_aid[k]))))
-                edge(cards[-1], n.nid, "future")
-                cards.append(n.nid)
-            if par:
-                edge(fork.nid, cards[0])
-            else:
-                edge(exit_, cards[0])
-            lasts.append(cards[-1])
-        if par:
-            cols.append(("join", "Join", ""))
-            waiting = [k for k in stage if not done(k)]
-            join_ = add(FlowNode("join-%d" % si, "join", "concord", len(cols) - 1, 0,
-                                 "Join · %d/%d" % (len(stage) - len(waiting), len(stage)),
-                                 "future" if waiting else "pass",
-                                 ("Waits for phase%s %s: no PASS yet." % ("s" if len(waiting) > 1 else "",
-                                                                          ", ".join(waiting))) if waiting
-                                 else "Every phase of the stage passed."))
-            for c in lasts:
-                edge(c, join_.nid)
-            exit_ = join_.nid
+
+    def ask_card(self, n: FlowNode) -> None:
+        """The question the attempt stopped with, open until a later counted run of its phase or an answering amend."""
+        ev, rv, k = self.ev, n.run, n.phase
+        q = blocked_question(rv.report_excerpt)
+        if q is None:
+            return
+        later = next((r for r in ev.runs[k][ev.runs[k].index(rv) + 1:] if r.phase_run is True), None)
+        sup = ev.superseder(rv) if later is None else None
+        state, why = (("done", "Retried by %s." % later.run_id) if later is not None else
+                      ("done", "Answered by %s: %s" % (sup["id"], first_line(str(sup.get("text") or ""))))
+                      if sup is not None else ("needs", "The executor asks: " + q))
+        report = ev.folders[rv.run_id].files.get("report.md", "") if rv.run_id in ev.folders else ""
+        ask = self.add(FlowNode("ask-" + anchor_id("", rv.run_id), "ask", "you", n.col, 2 * n.row, "Phase %s asks" % k,
+                                state, why, phase=k, run=rv, ask=q, assignment=n.assignment,
+                                answerable=ev.views is not None and state == "needs"
+                                and n.assignment in [v.aid for v in ev.views],
+                                facts=[Fact("question", "Question", q, report, "EXECUTOR BLOCKED")] if report else [],
+                                sub="“%s”" % q, chip="ANSWERED" if state == "done" else ""))
+        self.edge(n.nid, ask.nid, "ask")
+        self.asks.append((ask, sup))
+
+    def review_card(self, n: FlowNode) -> None:
+        """The attempt's review coverage as recorded at the cutoff, else its last placed review."""
+        proj, rv, f = self.ev.proj, n.run, self.ev.folders.get(n.run.run_id)
+        own = f is not None and isinstance(f.meta, dict) and f.meta.get("run_id") in (None, rv.run_id)
+        meta = f.meta if own else {}
+        record = meta.get("review_gaps") if isinstance(meta.get("review_gaps"), dict) else None
+        recorded = record is not None and placed_at(_epoch(record.get("at")), proj.cutoff, proj.horizon) is True
+        reviews = meta.get("reviews") if isinstance(meta.get("reviews"), list) else []
+        placed = [e for e in reviews if isinstance(e, dict) and isinstance(e.get("verdict"), str)
+                  and placed_at(_epoch(e.get("at")), proj.cutoff, proj.horizon) is True]
+        source = f.files.get("meta.json") if f is not None else None
+        if recorded and (placed or rv.verdict == "PASS"):
+            gaps = record.get("gaps") if isinstance(record.get("gaps"), list) else []
+            current = review_gaps_current(meta, record, proj.cutoff, proj.horizon)
+            state = ("fail" if gaps else "pass") if current else "unknown"
+            why = ("Review coverage: every file is reviewed at the needed tier." if state == "pass"
+                   else "; ".join(str(g) for g in gaps) if state == "fail"
+                   else "unknown at the cutoff: the stored review coverage is behind the run's reviews")
+            sub, chip = "review coverage", {"pass": "COVERED", "fail": "GAPS"}.get(state, "")
+        elif placed and source is not None:
+            last = placed[-1]["verdict"]
+            state = {"CLEAN": "pass", "FIX": "fail", "BLOCK": "fail"}.get(last, "unknown")
+            why = "Review verdict %s." % last
+            sub, chip = str(placed[-1].get("reviewer") or placed[-1].get("model") or "reviewer unknown"), last.upper()
         else:
-            exit_ = lasts[0]
-    if other:
-        cols.append(("other", "Other runs", "phase not in the plan"))
+            return
+        facts = [Fact("review", "Review", "%s by %s" % (e["verdict"], e.get("reviewer") or e.get("model")
+                                                        or "unknown reviewer"), source, "reviews")
+                 for e in placed] if source is not None else []
+        r = self.add(FlowNode("review-" + anchor_id("", rv.run_id), "review", "reviewers", n.col, n.row, "Review",
+                              state, why, phase=n.phase, run=rv, facts=facts, sub=sub, chip=chip))
+        self.edge(n.nid, r.nid)
+
+    def pending_card(self, k: str, col: int, row: int) -> Optional[FlowNode]:
+        """The attempt to come: the first one of a phase with no run, or the one an amend asks for."""
+        ev, ph, aid = self.ev, self.ev.by_key[k], self.ev.phase_aid[k]
+        pend = ev.next_amend(k)
+        if not ev.runs[k]:
+            waits = [a for a in ph.after if a in ev.by_key and a != k and not ev.done(a)]
+            why = (_no_pass_yet(waits) if waits
+                   else "Ready: every phase it waits for passed (or it waits for none); no run is on record yet.")
+            return self.add(FlowNode("future-" + anchor_id("", k), "future", "executors", col, row, _phase_name(ph),
+                                     "future", why + ev.holds_note(k), phase=k, assignment=aid,
+                                     sub=" · ".join(x for x in (ph.planned.get("Executor", ""), aid) if x)
+                                     or "not started"))
+        if pend is None:
+            return None
+        revision = len(ev.amends_of(aid))
+        return self.add(FlowNode("next-" + anchor_id("", k), "next", "executors", col, row, _phase_name(ph), "future",
+                                 "Decision %s amended assignment %s (now revision %d); no attempt has started since."
+                                 % (pend["id"], aid, revision) + ev.holds_note(k), phase=k, assignment=aid,
+                                 sub="next try · " + aid, chip="REV %d" % revision))
+
+    def join(self, number: int, stage: List[str], lasts: List[str]) -> str:
+        self.cols.append(("join", "Join", ""))
+        waiting = [k for k in stage if not self.ev.done(k)]
+        n = self.add(FlowNode("join-%d" % number, "join", "concord", len(self.cols) - 1, 0,
+                              "Join · %d/%d" % (len(stage) - len(waiting), len(stage)), "future" if waiting else "pass",
+                              _no_pass_yet(waiting) if waiting else "Every phase of the stage passed."))
+        for card in lasts:
+            self.edge(card, n.nid)
+        return n.nid
+
+    def other_runs(self) -> None:
+        """The newest runs of a phase the plan does not hold."""
+        ev = self.ev
+        other = [rv for rv in ev.t.runs if rv.kind == "phase" and rv.phase not in ev.by_key][-ATTEMPT_CAP:]
+        if other:
+            self.cols.append(("other", "Other runs", "phase not in the plan"))
         for i, rv in enumerate(other):
-            state, why = attempt(rv)
-            add(FlowNode("run-" + anchor_id("", rv.run_id), "attempt", "executors", len(cols) - 1, i, rv.run_id, state,
-                         why, run=rv, loop=loop_of(rv), facts=list(rv.facts), sub=exe(rv),
-                         meta=_fact_value(rv.facts, "executor_cost")))
-    cols.append(("pr", "PR", ""))
-    mine, prs = {rv.run_id for rv in t.runs}, []
-    for rv in proj.pr_reviews:
-        f = next((x for x in proj.records.pr_folders if x.run_id == rv.run_id), None)
-        named = f.meta.get("runs") if f is not None and isinstance(f.meta, dict) else None
-        if rv.slug != "unknown" and isinstance(named, list) and any(isinstance(r, str) and r in mine for r in named):
-            state = ("pass" if rv.slug == "current" and rv.verdict == "REVIEWED"
-                     else "fail" if rv.slug == "current" and rv.verdict == "FINDINGS OPEN"
-                     else {"PASS": "pass", "FAIL": "fail"}.get(rv.verdict, "awaiting"))
-            prs.append(add(FlowNode("pr-" + anchor_id("", rv.run_id), "pr", "reviewers", len(cols) - 1, len(prs),
-                                    "PR gate", state,
-                                    rv.label + ".", facts=[Fact("pr_gate", "PR gate", "%s: %s" % (rv.run_id, rv.label),
-                                                                _folder_source(proj, rv.run_id), "runs")],
-                                    sub=rv.label)))
-    if not prs:
-        prs.append(add(FlowNode("pr-none", "pr", "reviewers", len(cols) - 1, 0, "PR gate", "future",
-                                "No PR gate record placed at the cutoff names a run of this task.",
-                                sub="must print REVIEWED")))
-    cols.append(("close", "Close", ""))
-    rep = next((f for f in t.facts if f.name == "test_report"), None)
-    rstate = ("done" if rep is not None and not rep.value.startswith("unknown") else
-              "unknown" if t.state == "closed" else "future")
-    add(FlowNode("report", "report", "concord", len(cols) - 1, 0, "Test report", rstate,
-                 {"done": "The test report is on record.", "unknown": "The ticket is closed, but no test report is placed "
-                  "at the cutoff.", "future": "Written when the ticket closes."}[rstate], facts=[rep] if rep else [],
-                 sub=rep.value if rstate == "done" else "when the ticket closes",
-                 chip="ON FILE" if rstate == "done" else ""))
-    add(FlowNode("merge", "merge", "you", len(cols) - 1, 0, "Merge", "outside",
-                 "Concord keeps no record of a merge: you merge the PR once --pr-status prints REVIEWED.",
-                 sub="yours alone", chip="YOURS"))
-    for n in prs:
-        edge(exit_, n.nid)
-        edge(n.nid, "merge", "future", "REVIEWED")
-    edge(exit_, "report")
+            state, why = ev.attempt(rv)
+            self.add(FlowNode("run-" + anchor_id("", rv.run_id), "attempt", "executors", len(self.cols) - 1, i,
+                              rv.run_id, state, why, run=rv, loop=loop_of(rv), facts=list(rv.facts),
+                              sub=_executor(rv), meta=_fact_value(rv.facts, "executor_cost")))
 
-    groups: Dict[Tuple[str, int], List[dict]] = {}
-    for d in decs:
-        k = aid_phase.get(d.get("assignment")) if isinstance(d.get("assignment"), str) else None
-        cards_k = [n for n in nodes if n.phase == k and n.lane == "executors"]
-        if not cards_k:
-            continue
-        at = num(d.get("at"))
-        later = [n for n in cards_k if n.kind == "attempt" and at is not None and n.run.started is not None
-                 and n.run.started >= at]
-        pending = [n for n in cards_k if n.kind in ("next", "future")]
-        groups.setdefault((k, (later or pending or cards_k[-1:])[0].col), []).append(d)
-    for (k, c), ds in groups.items():
-        labels = [("rev %d" % (1 + [x["id"] for x in amends_of(d["assignment"])].index(d["id"]))
-                   if d.get("kind") == "amend" and type(d.get("seq")) is int and d in amends_of(d["assignment"])
-                   else d.get("kind") if d.get("kind") in ("hold", "release") and type(d.get("seq")) is int
-                   else "refused") for d in ds]
-        src = os.path.join(proj.records.root, "governance", "decisions.jsonl")
-        dn = add(FlowNode("decision-" + ds[0]["id"], "decision", "you", c, 2 * pos[k] + 1,
-                          "Decision " + ", ".join(str(d["id"]) for d in ds),
-                          "refused" if all(x == "refused" for x in labels) else "decision",
-                          " ".join("%s (%s): %s" % (d["id"], x, first_line(str(d.get("text") or ""))) for d, x in zip(ds, labels)),
-                          phase=k, decisions=ds, sub=first_line(str(ds[-1].get("text") or "")),
-                          chip=(labels[0].upper() if len(labels) == 1 else
-                                "%d %s" % (len(labels), "REFUSED" if all(x == "refused" for x in labels) else "DECISIONS")),
-                          facts=[Fact("decision", "Decision", "%s (%s): %s" % (d["id"], x, d.get("text") or ""), src,
-                                      "id " + d["id"]) for d, x in zip(ds, labels)]))
-        card = next((n for n in nodes if n.lane == "executors" and n.col == c and n.row == pos[k]), None)
-        if card is not None:
-            edge(dn.nid, card.nid, "decision", ", ".join(labels))
-    for a, sup in asks:
-        if a.state == "done" and sup is not None:
-            dn = next((n for n in nodes if n.kind == "decision" and sup in n.decisions), None)
-            if dn is not None:
-                edge(a.nid, dn.nid, "answer")
-    state = {n.nid: n.state for n in nodes}
-    for e in edges:
-        if e[2] not in ("retry", "ask", "answer", "decision") and "future" in (state[e[0]], state[e[1]]):
-            e[2] = "future"
+    def pr_column(self) -> None:
+        """The PR gate records that name a run of this task."""
+        proj, mine = self.ev.proj, {rv.run_id for rv in self.ev.t.runs}
+        self.cols.append(("pr", "PR", ""))
+        col = len(self.cols) - 1
+        for rv in proj.pr_reviews:
+            f = next((x for x in proj.records.pr_folders if x.run_id == rv.run_id), None)
+            named = f.meta.get("runs") if f is not None and isinstance(f.meta, dict) else None
+            if rv.slug != "unknown" and isinstance(named, list) and any(
+                    isinstance(r, str) and r in mine for r in named):
+                state = ("pass" if rv.slug == "current" and rv.verdict == "REVIEWED"
+                         else "fail" if rv.slug == "current" and rv.verdict == "FINDINGS OPEN"
+                         else {"PASS": "pass", "FAIL": "fail"}.get(rv.verdict, "awaiting"))
+                self.prs.append(self.add(FlowNode(
+                    "pr-" + anchor_id("", rv.run_id), "pr", "reviewers", col, len(self.prs), "PR gate", state,
+                    rv.label + ".", facts=[Fact("pr_gate", "PR gate", "%s: %s" % (rv.run_id, rv.label),
+                                                _folder_source(proj, rv.run_id), "runs")], sub=rv.label)))
+        if not self.prs:
+            self.prs.append(self.add(FlowNode("pr-none", "pr", "reviewers", col, 0, "PR gate", "future",
+                                              "No PR gate record placed at the cutoff names a run of this task.",
+                                              sub="must print REVIEWED")))
 
-    needs = sum(1 for n in nodes if n.kind == "ask" and n.state == "needs")
-    running = sum(1 for n in nodes if n.kind == "attempt" and n.state == "running")
-    passed = sum(1 for k in by_key if done(k))
-    chips = [("progress", "%d of %d phases passed" % (passed, len(by_key)))]
+    def close_column(self) -> None:
+        """The test report and the merge, and the edges that lead to them."""
+        t, col = self.ev.t, len(self.cols)
+        self.cols.append(("close", "Close", ""))
+        rep = next((f for f in t.facts if f.name == "test_report"), None)
+        state = ("done" if rep is not None and not rep.value.startswith("unknown") else
+                 "unknown" if t.state == "closed" else "future")
+        self.add(FlowNode("report", "report", "concord", col, 0, "Test report", state,
+                          {"done": "The test report is on record.",
+                           "unknown": "The ticket is closed, but no test report is placed at the cutoff.",
+                           "future": "Written when the ticket closes."}[state], facts=[rep] if rep else [],
+                          sub=rep.value if state == "done" else "when the ticket closes",
+                          chip="ON FILE" if state == "done" else ""))
+        self.add(FlowNode("merge", "merge", "you", col, 0, "Merge", "outside",
+                          "Concord keeps no record of a merge: you merge the PR once --pr-status prints REVIEWED.",
+                          sub="yours alone", chip="YOURS"))
+        for n in self.prs:
+            self.edge(self.exit, n.nid)
+            self.edge(n.nid, "merge", "future", "REVIEWED")
+        self.edge(self.exit, "report")
+
+    def decision_groups(self) -> Dict[Tuple[str, int], List[dict]]:
+        """{(phase, column): its decisions}: a decision stands above the first attempt that started after it, else above
+        the pending card, else above the phase's last card."""
+        groups: Dict[Tuple[str, int], List[dict]] = {}
+        for d in self.ev.decs:
+            k = self.ev.aid_phase.get(d.get("assignment")) if isinstance(d.get("assignment"), str) else None
+            cards = [n for n in self.nodes if n.phase == k and n.lane == "executors"]
+            if not cards:
+                continue
+            at = num(d.get("at"))
+            later = [n for n in cards if n.kind == "attempt" and at is not None and n.run.started is not None
+                     and n.run.started >= at]
+            pending = [n for n in cards if n.kind in ("next", "future")]
+            groups.setdefault((k, (later or pending or cards[-1:])[0].col), []).append(d)
+        return groups
+
+    def decision_label(self, d: dict) -> str:
+        """rev N for a committed amend (its place among the assignment's amends), hold, release or refused."""
+        placed = type(d.get("seq")) is int
+        if d.get("kind") == "amend" and placed and d in self.ev.amends_of(d["assignment"]):
+            return "rev %d" % (1 + [x["id"] for x in self.ev.amends_of(d["assignment"])].index(d["id"]))
+        return d["kind"] if d.get("kind") in ("hold", "release") and placed else "refused"
+
+    def decision_cards(self) -> None:
+        row_of = {k: i for stage in self.stages for i, k in enumerate(stage)}
+        src = os.path.join(self.ev.proj.records.root, "governance", "decisions.jsonl")
+        for (k, col), ds in self.decision_groups().items():
+            labels, texts = [self.decision_label(d) for d in ds], [first_line(str(d.get("text") or "")) for d in ds]
+            refused = all(x == "refused" for x in labels)
+            dn = self.add(FlowNode(
+                "decision-" + ds[0]["id"], "decision", "you", col, 2 * row_of[k] + 1,
+                "Decision " + ", ".join(str(d["id"]) for d in ds), "refused" if refused else "decision",
+                " ".join("%s (%s): %s" % (d["id"], x, text) for d, x, text in zip(ds, labels, texts)),
+                phase=k, decisions=ds, sub=texts[-1],
+                chip=labels[0].upper() if len(labels) == 1 else "%d %s" % (len(labels),
+                                                                           "REFUSED" if refused else "DECISIONS"),
+                facts=[Fact("decision", "Decision", "%s (%s): %s" % (d["id"], x, d.get("text") or ""), src,
+                            "id " + d["id"]) for d, x in zip(ds, labels)]))
+            card = next((n for n in self.nodes if n.lane == "executors" and n.col == col and n.row == row_of[k]), None)
+            if card is not None:
+                self.edge(dn.nid, card.nid, "decision", ", ".join(labels))
+
+    def finish_edges(self) -> None:
+        """Each answered ask leads to its decision; an edge to or from a node that has not started is a future one."""
+        for a, sup in self.asks:
+            if a.state == "done" and sup is not None:
+                dn = next((n for n in self.nodes if n.kind == "decision" and sup in n.decisions), None)
+                if dn is not None:
+                    self.edge(a.nid, dn.nid, "answer")
+        state = {n.nid: n.state for n in self.nodes}
+        for e in self.edges:
+            if e[2] not in ("retry", "ask", "answer", "decision") and "future" in (state[e[0]], state[e[1]]):
+                e[2] = "future"
+
+    def stage_state(self, keys: List[str]) -> str:
+        mine = [n for n in self.nodes if n.phase in keys]
+        return ("needs" if any(n.kind == "ask" and n.state == "needs" for n in mine) else
+                "pass" if all(self.ev.done(k) for k in keys) else
+                "running" if any(n.kind == "attempt" and n.state in ("running", "open") for n in mine) else
+                "fail" if any(self.ev.by_key[k].state == "FAIL" for k in keys) else "future")
+
+    def rail(self) -> List[Tuple[str, str, str, List[str]]]:
+        state = {n.nid: n.state for n in self.nodes}
+        steps = [("plan", state["plan"], "Plan", []), ("verified", state["verify"], "Verified", [])]
+        for number, stage in enumerate(self.stages, 1):
+            label = "Phases " + ", ".join(stage) if len(stage) > 1 else "Phase " + stage[0]
+            steps.append(("stage-%d" % number, self.stage_state(stage), label,
+                          [self.stage_state([k]) for k in stage] if len(stage) > 1 else []))
+        return steps + [("pr", self.prs[-1].state, "PR", []), ("report", state["report"], "Report", [])]
+
+    def lenses(self) -> List[Tuple[str, str]]:
+        """At most one question each about a running retry, a waiting join and a waiting phase."""
+        retried = {e[1] for e in self.edges if e[2] == "retry"}
+        ordered = sorted(self.nodes, key=lambda n: (n.col, LANES.index(n.lane), n.row))
+        return ([(n.nid, "Why is phase %s running again?" % n.phase) for n in ordered
+                 if n.kind == "attempt" and n.state in ("running", "open") and n.nid in retried][:1]
+                + [(n.nid, "What is the join of stage %s waiting for?" % n.nid.split("-", 1)[1]) for n in ordered
+                   if n.kind == "join" and n.state == "future"][:1]
+                + [(n.nid, "What is phase %s waiting for?" % n.phase) for n in ordered if n.kind == "future"][:1])
+
+
+def flow_model(proj: Projection, t: TaskView, decisions: Optional[List[dict]] = None,
+               views: Optional[List["AssignmentView"]] = None) -> Flow:
+    """The task's flow: columns left to right (plan; per stage a fork column when it holds more than one phase, its
+    attempt columns, a join column; other runs; PR; close), the nodes in four lanes and the edges between them. Pure:
+    the static export passes the decision records placed at its cutoff and no views, a live page the task's records and
+    its assignment views. A phase is done when rules.phase_states gives it PASS (PhaseView.state)."""
+    ev = TaskEvidence(proj, t, decisions, views)
+    m = FlowMap(ev)
+    m.plan()
+    for number, stage in enumerate(m.stages, 1):
+        m.stage(number, stage)
+    m.other_runs()
+    m.pr_column()
+    m.close_column()
+    m.decision_cards()
+    m.finish_edges()
+    needs = sum(1 for n in m.nodes if n.kind == "ask" and n.state == "needs")
+    running = sum(1 for n in m.nodes if n.kind == "attempt" and n.state == "running")
+    passed = sum(1 for k in ev.by_key if ev.done(k))
+    chips = [("progress", "%d of %d phases passed" % (passed, len(ev.by_key)))]
     chips += [("running", "%d running" % running)] if running else []
     chips += [("needs", _count(needs, "question") + " for you")] if needs else []
-    chips += [("decisions", _count(len(decs), "decision"))] if decs else []
-
-    def stage_state(keys: List[str]) -> str:
-        mine_ = [n for n in nodes if n.phase in keys]
-        return ("needs" if any(n.kind == "ask" and n.state == "needs" for n in mine_) else
-                "pass" if all(done(k) for k in keys) else
-                "running" if any(n.kind == "attempt" and n.state in ("running", "open") for n in mine_) else
-                "fail" if any(by_key[k].state == "FAIL" for k in keys) else "future")
-
-    rail = [("plan", plan_state, "Plan", []), ("verified", state["verify"], "Verified", [])]
-    for si, stage in enumerate(stages, 1):
-        rail.append(("stage-%d" % si, stage_state(stage), ("Phases " + ", ".join(stage)) if len(stage) > 1
-                     else "Phase " + stage[0], [stage_state([k]) for k in stage] if len(stage) > 1 else []))
-    rail += [("pr", prs[-1].state, "PR", []), ("report", rstate, "Report", [])]
-    retried = {e[1] for e in edges if e[2] == "retry"}
-    ordered = sorted(nodes, key=lambda n: (n.col, LANES.index(n.lane), n.row))
-    lenses = [(n.nid, "Why is phase %s running again?" % n.phase) for n in ordered
-              if n.kind == "attempt" and n.state in ("running", "open") and n.nid in retried][:1]
-    lenses += [(n.nid, "What is the join of stage %s waiting for?" % n.nid.split("-", 1)[1]) for n in ordered
-               if n.kind == "join" and n.state == "future"][:1]
-    lenses += [(n.nid, "What is phase %s waiting for?" % n.phase) for n in ordered if n.kind == "future"][:1]
-    return Flow(cols, nodes, edges, chips, needs, passed, len(by_key), rail, lenses)
+    chips += [("decisions", _count(len(ev.decs), "decision"))] if ev.decs else []
+    return Flow(m.cols, m.nodes, m.edges, chips, needs, passed, len(ev.by_key), m.rail(), m.lenses())
 
 
 def flow_causes(flow: Flow, nid: str) -> List[str]:
@@ -602,7 +692,8 @@ def _px(v: float) -> str:
 
 
 ICONS = {   # 16-unit line icons, drawn by the .ico rules
-    "doc": (("path", {"d": "M4 1.5h5.5L13 5v9.5H4z"}), ("path", {"d": "M9.5 1.5V5H13"}), ("path", {"d": "M6 8.5h5M6 11h5"})),
+    "doc": (("path", {"d": "M4 1.5h5.5L13 5v9.5H4z"}), ("path", {"d": "M9.5 1.5V5H13"}),
+            ("path", {"d": "M6 8.5h5M6 11h5"})),
     "shield": (("path", {"d": "M8 1.5l5.5 2v4.3c0 3.2-2.3 5.6-5.5 6.7-3.2-1.1-5.5-3.5-5.5-6.7V3.5z"}),
                ("path", {"d": "M5.5 8l1.8 1.8 3.5-3.5"})),
     "cpu": (("rect", {"x": 4, "y": 4, "width": 8, "height": 8, "rx": 1.5}),
@@ -610,8 +701,8 @@ ICONS = {   # 16-unit line icons, drawn by the .ico rules
     "fork": (("circle", {"cx": 4.5, "cy": 3, "r": 1.6}), ("circle", {"cx": 4.5, "cy": 13, "r": 1.6}),
              ("circle", {"cx": 11.5, "cy": 5, "r": 1.6}), ("path", {"d": "M4.5 4.6v6.8M11.5 6.6c0 3-3 3.6-7 4.6"})),
     "join": (("path", {"d": "M2 3c5 0 6 5 11 5M2 13c5 0 6-5 11-5"}), ("path", {"d": "M10.5 5.6L13.5 8l-3 2.4"})),
-    "ask": (("path", {"d": "M2.5 3h11v8H8l-3 2.5V11H2.5z"}), ("path", {"d": "M6.4 5.6a1.6 1.6 0 1 1 2.1 1.5c-.5.2-.6.5-.6 1"}),
-            ("path", {"d": "M7.9 9.4v.1"})),
+    "ask": (("path", {"d": "M2.5 3h11v8H8l-3 2.5V11H2.5z"}),
+            ("path", {"d": "M6.4 5.6a1.6 1.6 0 1 1 2.1 1.5c-.5.2-.6.5-.6 1"}), ("path", {"d": "M7.9 9.4v.1"})),
     "eye": (("path", {"d": "M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z"}),
             ("circle", {"cx": 8, "cy": 8, "r": 2})),
     "flag": (("path", {"d": "M3.5 14.5V2"}), ("path", {"d": "M3.5 2.5h8l-1.8 3 1.8 3h-8"})),
@@ -620,8 +711,8 @@ ICONS = {   # 16-unit line icons, drawn by the .ico rules
     "pen": (("path", {"d": "M10.8 2.2l3 3L6 13H3v-3z"}), ("path", {"d": "M9.3 3.7l3 3"})),
 }
 KIND_ICON = {"plan": "doc", "report": "doc", "note": "doc", "verify": "shield", "attempt": "cpu", "future": "cpu",
-             "next": "cpu", "fork": "fork", "join": "join", "ask": "ask", "review": "eye", "pr": "flag", "merge": "merge",
-             "decision": "pen"}
+             "next": "cpu", "fork": "fork", "join": "join", "ask": "ask", "review": "eye", "pr": "flag",
+             "merge": "merge", "decision": "pen"}
 
 
 def _elbow(sx: float, sy: float, gx: float, ex: float, ey: float, r: float = 8) -> str:
@@ -634,167 +725,210 @@ def _elbow(sx: float, sy: float, gx: float, ex: float, ey: float, r: float = 8) 
         sx, sy, gx - h1 * r, gx, sy, gx, sy + v * r, ey - v * r, gx, ey, gx + h2 * r, ey, ex))
 
 
-def flow_svg(flow: Flow, lens: Optional[str] = None, causes: Tuple[str, ...] = ()) -> Raw:
-    """The map: four numbered lanes under a row of column heads (a stage's label spans its attempt columns; a column
-    holding a running, open or needed node is marked now), orthogonal edges with rounded corners and an arrowhead per
-    kind, and the nodes: cards (icon, title, second line, loop dots, status chip, small print), tall cards for
-    questions and decisions, pills for forks and joins. Each node is an <a> to its drawer carrying its data; a lens
-    page adds sel, cause or dim to each node and dim to each edge not between them."""
-    ctx = live_ctx()
-    colx: List[Tuple[int, int]] = []
-    x = COL_X0
-    for kind, _, _ in flow.columns:
-        colx.append((x, COL_PILL if kind in PILLS else COL_CARD))
-        x += colx[-1][1]
-    width = x + 10
-    # rows top to bottom; in the You lane the first phase's question sits lowest, next to the run that asks it
-    used = {lane: sorted({n.row for n in flow.nodes if n.lane == lane}, reverse=lane == "you") or [0] for lane in LANES}
-    slot = {lane: TALL_H if any(n.kind in TALLS for n in flow.nodes if n.lane == lane) else CARD_H for lane in LANES}
-    pitch = {lane: slot[lane] + (12 if slot[lane] == TALL_H else 10) for lane in LANES}
-    top: Dict[str, int] = {}
-    lane_h: Dict[str, int] = {}
-    y = HEAD_H
-    for lane in LANES:
-        top[lane], lane_h[lane] = y, 24 + len(used[lane]) * pitch[lane] - (pitch[lane] - slot[lane])
-        y += lane_h[lane]
-    height = y + 4
-    box: Dict[str, Tuple[int, int, int, int]] = {}
-    for n in flow.nodes:
-        left, w = colx[n.col]
-        bw, bh = (PILL_W, PILL_H) if n.kind in PILLS else (CARD_W, TALL_H if n.kind in TALLS else CARD_H)
-        row_top = top[n.lane] + 12 + used[n.lane].index(n.row) * pitch[n.lane]
-        box[n.nid] = (left + (w - bw) // 2, row_top + (slot[n.lane] - bh) // 2, bw, bh)
-    keep = {lens, *causes} if lens else None
-    state, col_of = {n.nid: n.state for n in flow.nodes}, {n.nid: n.col for n in flow.nodes}
-    now = {n.col for n in flow.nodes if n.state in ("running", "open", "needs")}
+class MapGrid:
+    """Where the map's columns, lanes and nodes lie, and which columns hold a running, open or needed node."""
+
+    def __init__(self, flow: Flow):
+        self.colx: List[Tuple[int, int]] = []               # each column's left edge and width
+        x = COL_X0
+        for kind, _, _ in flow.columns:
+            self.colx.append((x, COL_PILL if kind in PILLS else COL_CARD))
+            x += self.colx[-1][1]
+        # rows top to bottom; in the You lane the first phase's question sits lowest, next to the run that asks it
+        used = {lane: sorted({n.row for n in flow.nodes if n.lane == lane}, reverse=lane == "you") or [0]
+                for lane in LANES}
+        slot = {lane: TALL_H if any(n.kind in TALLS for n in flow.nodes if n.lane == lane) else CARD_H
+                for lane in LANES}
+        pitch = {lane: slot[lane] + (12 if slot[lane] == TALL_H else 10) for lane in LANES}
+        self.lanes: Dict[str, Tuple[int, int]] = {}         # each lane's top and height
+        y = HEAD_H
+        for lane in LANES:
+            self.lanes[lane] = y, 24 + len(used[lane]) * pitch[lane] - (pitch[lane] - slot[lane])
+            y += self.lanes[lane][1]
+        self.width, self.height = x + 10, y + 4
+        self.box: Dict[str, Tuple[int, int, int, int]] = {}     # each node's left edge, top, width and height
+        for n in flow.nodes:
+            left, w = self.colx[n.col]
+            bw, bh = (PILL_W, PILL_H) if n.kind in PILLS else (CARD_W, TALL_H if n.kind in TALLS else CARD_H)
+            row_top = self.lanes[n.lane][0] + 12 + used[n.lane].index(n.row) * pitch[n.lane]
+            self.box[n.nid] = (left + (w - bw) // 2, row_top + (slot[n.lane] - bh) // 2, bw, bh)
+        self.col_of = {n.nid: n.col for n in flow.nodes}
+        self.now = {n.col for n in flow.nodes if n.state in ("running", "open", "needs")}
+
+
+def _map_ground(g: MapGrid) -> List[Raw]:
+    """What lies under the edges and the nodes: arrowheads, dots, the four numbered lanes, the columns marked now."""
     markers = [h("marker", {"id": "ah-" + k, "viewBox": "0 0 10 10", "refX": 8, "refY": 5, "markerWidth": 6.5,
                             "markerHeight": 6.5, "orient": "auto-start-reverse"},
                  h("path", {"class": "ah ah-" + k, "d": "M0 1L9 5 0 9z"}))
                for k in ("flow", "retry", "decision", "ask", "future")]
     parts = [h("defs", None, h("pattern", {"id": "dots", "width": 16, "height": 16, "patternUnits": "userSpaceOnUse"},
                                h("circle", {"class": "gd", "cx": 1.5, "cy": 1.5, "r": 1})), *markers),
-             h("rect", {"class": "bg", "x": 0, "y": 0, "width": width, "height": height, "fill": "url(#dots)"})]
+             h("rect", {"class": "bg", "x": 0, "y": 0, "width": g.width, "height": g.height, "fill": "url(#dots)"})]
     for i, lane in enumerate(LANES):
-        mid = top[lane] + lane_h[lane] / 2
-        parts += [h("rect", {"class": "lane alt" if i % 2 else "lane", "data-lane": lane, "x": 0, "y": top[lane],
-                             "width": width, "height": lane_h[lane]}),
+        top, height = g.lanes[lane]
+        mid = top + height / 2
+        parts += [h("rect", {"class": "lane alt" if i % 2 else "lane", "data-lane": lane, "x": 0, "y": top,
+                             "width": g.width, "height": height}),
                   h("text", {"class": "ln", "x": 14, "y": _px(mid - 10)}, "%02d" % (i + 1)),
                   h("text", {"class": "lt", "x": 14, "y": _px(mid + 4)}, LANE_TITLE[lane].upper()),
                   h("text", {"class": "lc", "x": 14, "y": _px(mid + 17)}, LANE_CAPTION[lane])]
-    parts += [h("rect", {"class": "nowcol", "x": colx[c][0] + 4, "y": 5, "width": colx[c][1] - 8, "height": height - 9,
-                         "rx": 10}) for c in sorted(now)]
-    parts.append(h("line", {"class": "lsep", "x1": 100, "y1": HEAD_H, "x2": 100, "y2": height - 4}))
+    parts += [h("rect", {"class": "nowcol", "x": g.colx[c][0] + 4, "y": 5, "width": g.colx[c][1] - 8,
+                         "height": g.height - 9, "rx": 10}) for c in sorted(g.now)]
+    return parts + [h("line", {"class": "lsep", "x1": 100, "y1": HEAD_H, "x2": 100, "y2": g.height - 4})]
+
+
+def _map_heads(flow: Flow, g: MapGrid) -> List[Raw]:
+    """The column heads: a stage's label spans its attempt columns, and each column adds its own words and "now"."""
+    parts: List[Raw] = []
     i = 0
     while i < len(flow.columns):
         j = i + 1
         while j < len(flow.columns) and flow.columns[j][0] == "attempt" and not flow.columns[j][1]:
             j += 1
-        left, right = colx[i][0], colx[j - 1][0] + colx[j - 1][1]
+        left, right = g.colx[i][0], g.colx[j - 1][0] + g.colx[j - 1][1]
         parts.append(h("text", {"class": "ch", "data-col": i, "data-col-kind": flow.columns[i][0],
                                 "x": _px((left + right) / 2), "y": 19, "text-anchor": "middle"},
                        _short(flow.columns[i][1].upper(), max(4, int((right - left - 8) / 7.2)))))
         for c in range(i, j):
-            sub = " · ".join(s for s in (flow.columns[c][2], "now" if c in now else "") if s)
+            x, width = g.colx[c]
+            sub = " · ".join(s for s in (flow.columns[c][2], "now" if c in g.now else "") if s)
             if sub:
-                parts.append(h("text", {"class": "cs now" if c in now else "cs", "x": _px(colx[c][0] + colx[c][1] / 2),
-                                        "y": 33, "text-anchor": "middle"}, _short(sub, int((colx[c][1] - 6) / 5.6))))
+                parts.append(h("text", {"class": "cs now" if c in g.now else "cs", "x": _px(x + width / 2), "y": 33,
+                                        "text-anchor": "middle"}, _short(sub, int((width - 6) / 5.6))))
         i = j
-    for a, b, kind, label in flow.edges:
-        (ax, ay, aw, ah), (bx, by, bw, bh) = box[a], box[b]
-        if col_of[a] == col_of[b]:
-            down = by > ay
-            lo, hi = (ay + ah, by) if down else (by + bh, ay)
-            if not any(col_of[o] == col_of[a] and o not in (a, b) and box[o][1] < hi and box[o][1] + box[o][3] > lo
-                       for o in box):
-                cx = ax + aw / 2
-                sy, ey = (ay + ah, by - 3) if down else (ay, by + bh + 3)
-                d, lx, ly, anchor = "M%s %s V%s" % (_px(cx), _px(sy), _px(ey)), cx + 7, (sy + ey) / 2, "start"
-            else:   # nodes between them: out of the right side, along the gutter, into the target's right side
-                gx = ax + aw + 9
-                d = _elbow(ax + aw, ay + ah / 2, gx, bx + bw + 3, by + bh / 2, 6)
-                lx, ly, anchor = gx - 4, (ay + ah / 2 + by + bh / 2) / 2, "end"
-        else:
-            fwd = col_of[a] < col_of[b]
-            sx, sy, ex, ey = (ax + aw if fwd else ax), ay + ah / 2, (bx - 3 if fwd else bx + bw + 3), by + bh / 2
-            gx = sx + min(9, (bx - sx) / 2) if fwd else sx - min(9, (sx - bx - bw) / 2)
-            d = _elbow(sx, sy, gx, ex, ey)
-            lx, ly, anchor = ((sx + ex) / 2, sy - 6, "middle") if abs(sy - ey) < 1 else (gx - 4, (sy + ey) / 2, "end")
-        dim = keep is not None and not (a in keep and b in keep)
-        parts.append(h("g", {"class": "edge %s%s%s" % (kind, " into-running" if state[b] == "running" else "",
-                                                       " dim" if dim else ""), "data-from": a, "data-to": b,
-                             "data-kind": kind},
-                       h("path", {"class": "line", "d": d,
-                                  "marker-end": "url(#ah-%s)" % ("decision" if kind == "answer" else kind)}),
-                       h("text", {"class": "el", "x": _px(lx), "y": _px(ly), "text-anchor": anchor}, label)
-                       if label else None))
+    return parts
+
+
+def _edge_path(g: MapGrid, a: str, b: str) -> Tuple[str, float, float, str]:
+    """The path of the edge from a to b, and the x, the y and the anchor of its label."""
+    (ax, ay, aw, ah), (bx, by, bw, bh) = g.box[a], g.box[b]
+    if g.col_of[a] != g.col_of[b]:
+        fwd = g.col_of[a] < g.col_of[b]
+        sx, sy, ex, ey = (ax + aw if fwd else ax), ay + ah / 2, (bx - 3 if fwd else bx + bw + 3), by + bh / 2
+        gx = sx + min(9, (bx - sx) / 2) if fwd else sx - min(9, (sx - bx - bw) / 2)
+        lx, ly, anchor = ((sx + ex) / 2, sy - 6, "middle") if abs(sy - ey) < 1 else (gx - 4, (sy + ey) / 2, "end")
+        return _elbow(sx, sy, gx, ex, ey), lx, ly, anchor
+    down = by > ay
+    lo, hi = (ay + ah, by) if down else (by + bh, ay)
+    if any(g.col_of[o] == g.col_of[a] and o not in (a, b) and top < hi and top + height > lo
+           for o, (_, top, _, height) in g.box.items()):
+        # nodes between them: out of the right side, along the gutter, into the target's right side
+        gx = ax + aw + 9
+        return (_elbow(ax + aw, ay + ah / 2, gx, bx + bw + 3, by + bh / 2, 6), gx - 4,
+                (ay + ah / 2 + by + bh / 2) / 2, "end")
+    cx = ax + aw / 2
+    sy, ey = (ay + ah, by - 3) if down else (ay, by + bh + 3)
+    return "M%s %s V%s" % (_px(cx), _px(sy), _px(ey)), cx + 7, (sy + ey) / 2, "start"
+
+
+def _map_edge(g: MapGrid, edge: List[str], into_running: bool, dim: bool) -> Raw:
+    a, b, kind, label = edge
+    d, lx, ly, anchor = _edge_path(g, a, b)
+    return h("g", {"class": "edge %s%s%s" % (kind, " into-running" if into_running else "", " dim" if dim else ""),
+                   "data-from": a, "data-to": b, "data-kind": kind},
+             h("path", {"class": "line", "d": d,
+                        "marker-end": "url(#ah-%s)" % ("decision" if kind == "answer" else kind)}),
+             h("text", {"class": "el", "x": _px(lx), "y": _px(ly), "text-anchor": anchor}, label) if label else None)
+
+
+def _loop_line(n: FlowNode, x0: int, y0: int, chip_x: float) -> List[Optional[Raw]]:
+    """A card's second line, its loop dots and the small print that fits between them and the chip."""
+    body = [h("text", {"class": "s", "x": x0 + 9, "y": y0 + 34}, _short(n.sub, 24)) if n.sub else None]
+    dots = list(n.loop) if n.loop else ["none"] * 3 if n.kind in ("future", "next") else []
+    for k, v in enumerate(dots):
+        cx = x0 + 13 + 11 * k
+        if k:
+            body.append(h("line", {"class": "dl", "x1": _px(cx - 7.4), "y1": y0 + 47, "x2": _px(cx - 3.6),
+                                   "y2": y0 + 47}))
+        body.append(h("circle", {"class": "dot d-" + v, "cx": cx, "cy": y0 + 47, "r": 3.3}))
+    mx = x0 + (42 if dots else 9)
+    room = int((chip_x - mx - 4) / 5.5)
+    if n.meta and room > 2:
+        body.append(h("text", {"class": "m", "x": mx, "y": y0 + 50}, _short(n.meta, room)))
+    return body
+
+
+def _progress_bar(n: FlowNode, x0: int, y0: int) -> List[Raw]:
+    """Live, a running attempt's elapsed time against its estimate."""
+    ctx = live_ctx()
+    el = (next((f.elapsed for f in n.run.facts if f.elapsed is not None), None)
+          if ctx is not None and n.run is not None and n.state == "running" else None)
+    if el is None or not el[1]:
+        return []
+    full = CARD_W - 16
+    return [h("rect", {"class": "pbg", "x": x0 + 8, "y": _px(y0 + 56.5), "width": full, "height": 2, "rx": 1}),
+            h("rect", {"class": "pfg", "x": x0 + 8, "y": _px(y0 + 56.5), "height": 2, "rx": 1,
+                       "width": int(full * min(1.0, max(0.0, ctx.now - el[0]) / (el[1] * 60))),
+                       "data-elapsed-since": format(el[0], ".3f"), "data-estimate-min": format(el[1], "g"),
+                       "data-full": full})]
+
+
+def _badge(text: str, left: Optional[int], right: int, y0: int) -> List[Raw]:
+    """A small label on a card's upper edge: from `left`, else ending at `right`."""
+    width = 10 + 4.95 * len(text)
+    x = right - width if left is None else left
+    return [h("rect", {"class": "badge", "x": _px(x), "y": y0 - 8, "width": _px(width), "height": 15, "rx": 7.5}),
+            h("text", {"class": "bt", "x": _px(x + width / 2), "y": _px(y0 + 2.6), "text-anchor": "middle"}, text)]
+
+
+def _card_face(n: FlowNode, box: Tuple[int, int, int, int], icon: List[Raw]) -> List[Optional[Raw]]:
+    """A card: icon and title, then the question or the decision (a tall card) or the loop line, then the status chip,
+    the progress bar and the badges."""
+    x0, y0, bw, bh = box
+    chip = _short(n.chip or CHIP[n.state], 18)      # 18 characters end clear of the loop dots
+    cw = 12 + 4.95 * len(chip)
+    cx0, cy0 = x0 + bw - 8 - cw, y0 + bh - 20
+    return [h("rect", {"class": "ibox", "x": x0 + 7, "y": y0 + 6, "width": 18, "height": 18, "rx": 5}),
+            h("g", {"class": "ico", "transform": "translate(%s %s) scale(.875)" % (x0 + 9, y0 + 8)}, *icon),
+            h("text", {"class": "t", "x": x0 + 31, "y": y0 + 19}, _short(n.title, 18)),
+            *([h("text", {"class": "s q", "x": x0 + 9, "y": _px(y0 + 34 + 12.5 * k)}, line)
+               for k, line in enumerate(_lines(n.sub, 24, 2))] if n.kind in TALLS else _loop_line(n, x0, y0, cx0)),
+            h("rect", {"class": "chip", "x": _px(cx0), "y": cy0, "width": _px(cw), "height": 14, "rx": 7}),
+            h("text", {"class": "ct", "x": _px(cx0 + cw / 2), "y": _px(cy0 + 10.2), "text-anchor": "middle"}, chip),
+            *_progress_bar(n, x0, y0),
+            *(_badge(n.badge, None, x0 + bw - 6, y0) if n.badge else []),
+            *(_badge("+%d earlier" % n.earlier, x0 + 8, x0 + bw - 6, y0) if n.earlier else [])]
+
+
+def _map_node(n: FlowNode, box: Tuple[int, int, int, int], mark: str) -> Raw:
+    """The node as a link to its drawer, with its data in attributes."""
+    x0, y0, bw, bh = box
+    shape = "pill" if n.kind in PILLS else "tall" if n.kind in TALLS else "card"
+    name = "%s: %s" % (_label(n), STATE_LABEL[n.state])
+    icon = [h(tag, attrs) for tag, attrs in ICONS[KIND_ICON.get(n.kind, "doc")]]
+    halo = (h("rect", {"class": "halo", "x": x0 - 4, "y": y0 - 4, "width": bw + 8, "height": bh + 8,
+                       "rx": 18 if shape == "pill" else 13}) if n.state in ("needs", "running") else None)
+    face = ([h("g", {"class": "ico", "transform": "translate(%s %s) scale(.85)" % (x0 + 10, _px(y0 + 7.2))}, *icon),
+             h("text", {"class": "t", "x": x0 + 29, "y": y0 + 18}, _short(n.title, 10))]
+            if shape == "pill" else _card_face(n, box, icon))
+    return h("a", {"class": "node %s %s %s%s" % (shape, n.kind, n.state, mark), "id": "n-" + n.nid,
+                   "href": "#d-" + n.nid, "data-node": n.nid, "data-kind": n.kind, "data-lane": n.lane,
+                   "data-col": n.col, "data-row": n.row, "data-state": n.state,
+                   "data-run": n.run.run_id if n.run is not None else None, "data-phase": n.phase or None,
+                   "data-loop": " ".join(n.loop) if n.loop else None, "data-ask": n.ask or None,
+                   "data-earlier": n.earlier or None,
+                   "data-decision": " ".join(d["id"] for d in n.decisions) or None, "aria-label": name},
+             h("title", None, name), halo,
+             h("rect", {"class": "box", "x": x0, "y": y0, "width": bw, "height": bh,
+                        "rx": 14 if shape == "pill" else 10}), *face)
+
+
+def flow_svg(flow: Flow, lens: Optional[str] = None, causes: Tuple[str, ...] = ()) -> Raw:
+    """The map: four numbered lanes under a row of column heads, orthogonal edges with rounded corners and an arrowhead
+    per kind, and the nodes: cards, tall cards for questions and decisions, pills for forks and joins. A lens page adds
+    sel, cause or dim to each node and dim to each edge not between them."""
+    g = MapGrid(flow)
+    state = {n.nid: n.state for n in flow.nodes}
+    keep = {lens, *causes} if lens else None
+    parts = _map_ground(g) + _map_heads(flow, g)
+    for edge in flow.edges:
+        parts.append(_map_edge(g, edge, state[edge[1]] == "running", keep is not None and not set(edge[:2]) <= keep))
     for n in flow.nodes:
-        x0, y0, bw, bh = box[n.nid]
         mark = "" if keep is None else " sel" if n.nid == lens else " cause" if n.nid in causes else " dim"
-        shape = "pill" if n.kind in PILLS else "tall" if n.kind in TALLS else "card"
-        icon = [h(tag, attrs) for tag, attrs in ICONS[KIND_ICON.get(n.kind, "doc")]]
-        body = [h("title", None, "%s: %s" % (_label(n), STATE_LABEL[n.state]))]
-        if n.state in ("needs", "running"):
-            body.append(h("rect", {"class": "halo", "x": x0 - 4, "y": y0 - 4, "width": bw + 8, "height": bh + 8,
-                                   "rx": 18 if shape == "pill" else 13}))
-        body.append(h("rect", {"class": "box", "x": x0, "y": y0, "width": bw, "height": bh,
-                               "rx": 14 if shape == "pill" else 10}))
-        if shape == "pill":
-            body += [h("g", {"class": "ico", "transform": "translate(%s %s) scale(.85)" % (x0 + 10, _px(y0 + 7.2))}, *icon),
-                     h("text", {"class": "t", "x": x0 + 29, "y": y0 + 18}, _short(n.title, 10))]
-        else:
-            chip = _short(n.chip or CHIP[n.state], 18)      # 18 characters end clear of the loop dots
-            cw = 12 + 4.95 * len(chip)
-            cx0, cy0 = x0 + bw - 8 - cw, y0 + bh - 20
-            body += [h("rect", {"class": "ibox", "x": x0 + 7, "y": y0 + 6, "width": 18, "height": 18, "rx": 5}),
-                     h("g", {"class": "ico", "transform": "translate(%s %s) scale(.875)" % (x0 + 9, y0 + 8)}, *icon),
-                     h("text", {"class": "t", "x": x0 + 31, "y": y0 + 19}, _short(n.title, 18))]
-            if shape == "tall":
-                body += [h("text", {"class": "s q", "x": x0 + 9, "y": _px(y0 + 34 + 12.5 * k)}, line)
-                         for k, line in enumerate(_lines(n.sub, 24, 2))]
-            else:
-                dots = list(n.loop) if n.loop else ["none"] * 3 if n.kind in ("future", "next") else []
-                body.append(h("text", {"class": "s", "x": x0 + 9, "y": y0 + 34}, _short(n.sub, 24)) if n.sub else None)
-                for k, v in enumerate(dots):
-                    cx = x0 + 13 + 11 * k
-                    if k:
-                        body.append(h("line", {"class": "dl", "x1": _px(cx - 7.4), "y1": y0 + 47, "x2": _px(cx - 3.6),
-                                               "y2": y0 + 47}))
-                    body.append(h("circle", {"class": "dot d-" + v, "cx": cx, "cy": y0 + 47, "r": 3.3}))
-                mx = x0 + (42 if dots else 9)
-                room = int((cx0 - mx - 4) / 5.5)
-                if n.meta and room > 2:
-                    body.append(h("text", {"class": "m", "x": mx, "y": y0 + 50}, _short(n.meta, room)))
-            body += [h("rect", {"class": "chip", "x": _px(cx0), "y": cy0, "width": _px(cw), "height": 14, "rx": 7}),
-                     h("text", {"class": "ct", "x": _px(cx0 + cw / 2), "y": _px(cy0 + 10.2), "text-anchor": "middle"},
-                       chip)]
-            el = (next((f.elapsed for f in n.run.facts if f.elapsed is not None), None)
-                  if ctx is not None and n.run is not None and n.state == "running" else None)
-            if el is not None and el[1]:
-                full = CARD_W - 16
-                body += [h("rect", {"class": "pbg", "x": x0 + 8, "y": _px(y0 + 56.5), "width": full, "height": 2,
-                                    "rx": 1}),
-                         h("rect", {"class": "pfg", "x": x0 + 8, "y": _px(y0 + 56.5), "height": 2, "rx": 1,
-                                    "width": int(full * min(1.0, max(0.0, ctx.now - el[0]) / (el[1] * 60))),
-                                    "data-elapsed-since": format(el[0], ".3f"), "data-estimate-min": format(el[1], "g"),
-                                    "data-full": full})]
-            for text, bx_ in ((n.badge, None), ("+%d earlier" % n.earlier if n.earlier else "", x0 + 8)):
-                if text:
-                    tw = 10 + 4.95 * len(text)
-                    left = x0 + bw - 6 - tw if bx_ is None else bx_
-                    body += [h("rect", {"class": "badge", "x": _px(left), "y": y0 - 8, "width": _px(tw), "height": 15,
-                                        "rx": 7.5}),
-                             h("text", {"class": "bt", "x": _px(left + tw / 2), "y": _px(y0 + 2.6),
-                                        "text-anchor": "middle"}, text)]
-        parts.append(h("a", {"class": "node %s %s %s%s" % (shape, n.kind, n.state, mark), "id": "n-" + n.nid,
-                             "href": "#d-" + n.nid, "data-node": n.nid, "data-kind": n.kind, "data-lane": n.lane,
-                             "data-col": n.col, "data-row": n.row, "data-state": n.state,
-                             "data-run": n.run.run_id if n.run is not None else None, "data-phase": n.phase or None,
-                             "data-loop": " ".join(n.loop) if n.loop else None, "data-ask": n.ask or None,
-                             "data-earlier": n.earlier or None,
-                             "data-decision": " ".join(d["id"] for d in n.decisions) or None,
-                             "aria-label": "%s: %s" % (_label(n), STATE_LABEL[n.state])}, *body))
-    return h("svg", {"class": "flow", "data-columns": len(flow.columns), "viewBox": "0 0 %d %d" % (width, height),
-                     "width": width, "height": height, "role": "group", "aria-label": "The task's flow"}, *parts)
+        parts.append(_map_node(n, g.box[n.nid], mark))
+    return h("svg", {"class": "flow", "data-columns": len(flow.columns), "viewBox": "0 0 %d %d" % (g.width, g.height),
+                     "width": g.width, "height": g.height, "role": "group", "aria-label": "The task's flow"}, *parts)
 
 
 def answer_form(t: TaskView, n: FlowNode) -> Raw:
@@ -851,8 +985,8 @@ def drawer_html(t: TaskView, n: FlowNode) -> Raw:
     if ph is not None or rows:
         scope = h("section", None, h("h3", None, "Scope · what phase %s was asked to do" % ph.key if ph else "Scope"),
                   h("p", None, h("strong", None, _phase_name(ph))) if ph is not None else None,
-                  h("dl", {"class": "scope"}, *[h("div", None, h("dt", None, k), h("dd", None, val)) for k, val in rows])
-                  if rows else None)
+                  h("dl", {"class": "scope"},
+                    *[h("div", None, h("dt", None, k), h("dd", None, val)) for k, val in rows]) if rows else None)
     loop = (h("section", None, h("h3", None, "Loop"),
               h("ol", {"class": "loop"}, *[h("li", {"class": dot, "data-step": step, "data-dot": dot},
                                            h("strong", None, step.capitalize()), " " + LOOP_WORDS[dot])
@@ -876,7 +1010,7 @@ def task_crumbs(t: TaskView) -> Raw:
              " / " + (os.path.basename(t.plan) if t.plan else t.task_id))
 
 
-def task_tabs(t: TaskView, current: str) -> Raw:
+def task_tabs(current: str) -> Raw:
     """The task's tabs: Flow (flow.html), Records (index.html) and, live for a task that takes decisions, Decide; the
     current tab carries class on and aria-current="page"."""
     ctx = live_ctx()
@@ -922,13 +1056,14 @@ def flow_page(proj: Projection, t: TaskView, lens: Optional[str] = None, decisio
     if lens:
         q = next((q for nid, q in flow.lenses if nid == lens), "What led to %s?" % _label(by[lens]))
         callout = h("section", {"class": "callout", "data-lens": lens}, h("h2", None, q),
-                    h("ol", None, *[h("li", {"class": "cause", "data-cause": c}, h("a", {"href": "#d-" + c}, _label(by[c])),
+                    h("ol", None, *[h("li", {"class": "cause", "data-cause": c},
+                                      h("a", {"href": "#d-" + c}, _label(by[c])),
                                       " (%s): %s" % (STATE_LABEL[by[c].state], by[c].why)) for c in causes])
                     if causes else h("p", None, "Nothing before it is waiting or failed."))
     head = h("header", {"class": "taskhead"}, task_crumbs(t),
              h("div", {"class": "titlerow"}, h("h1", None, t.title or t.task_id), live_badge(),
                h("ul", {"class": "chips"}, *[h("li", {"class": "chip", "data-chip": k}, v) for k, v in chips])),
-             needs, h("div", {"class": "bar"}, task_tabs(t, "flow"), lenses))
+             needs, h("div", {"class": "bar"}, task_tabs("flow"), lenses))
     zoom = (("out", "−", "Zoom out"), ("100", "100%", "Actual size"), ("in", "+", "Zoom in"))
     stage = h("section", {"class": "flow stage", "id": "flow", "aria-label": "Flow map"},
               *[h("input", {"type": "radio", "name": "zoom", "id": "z-" + key, "aria-label": name,
@@ -942,8 +1077,9 @@ def flow_page(proj: Projection, t: TaskView, lens: Optional[str] = None, decisio
                h("ul", None, h("li", {"class": "k loopk"}, h("span", {"class": "dots"}, h("i"), h("i"), h("i")),
                                "loop: ran · graded · verdict"),
                  *[h("li", {"class": "k e-" + k}, h("span", {"class": "ln"}), text) for k, text in LEGEND_EDGES]))
-    body = join(head, callout, stage, legend, h("section", {"class": "drawers"}, *[drawer_html(t, n) for n in flow.nodes]))
-    return page((t.title or t.task_id) + ": flow", 2, cutoff_banner(proj), body, wide=True)
+    drawers = h("section", {"class": "drawers"}, *[drawer_html(t, n) for n in flow.nodes])
+    return page((t.title or t.task_id) + ": flow", 2, cutoff_banner(proj), join(head, callout, stage, legend, drawers),
+                wide=True)
 
 
 def rail_svg(rail: List[Tuple[str, str, str, List[str]]]) -> Raw:
