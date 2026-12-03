@@ -7,7 +7,7 @@ import os
 import re
 import secrets
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import List, Optional
 
 from .. import rules
 from .load import _git_out, fmt_time, num, read_checkout_id, sha16
@@ -185,8 +185,7 @@ def impact(ref: TicketRef, proj: Projection, proposal: dict) -> Impact:
     approved, rev = b.ticket_approved(ref.root, ref.task_id, text)
     if rev is None or not (b.governed(approved) or b.ticket_governed(ref.root, ref.task_id, text)):
         errors = ["%s has no approved revision with a `Governance: on` line" % ref.plan]
-        refused: List[Tuple[str, str]] = []
-        hold, affected_ids = None, []
+        refused, hold, affected_ids = [], None, []
     else:
         found = b.assess_decision(ref.root, ref.task_id, ref.plan, approved, rev, assignments, decisions,
                                   dict(proposal, key="preview", expected_seq=latest, source="owner-page"))
@@ -201,7 +200,7 @@ def impact(ref: TicketRef, proj: Projection, proposal: dict) -> Impact:
     credited = [line for v in affected for line in v.runs if line.verdict == "PASS"]
     recheck = [line for line in credited if not line.superseded] if amends else []
     minutes = pass_estimates(text)
-    redo: List[Tuple[str, Optional[float]]] = []
+    redo = []
     for line in recheck:
         if line.phase is not None and line.phase not in [p for p, _ in redo]:
             redo.append((line.phase, minutes.get(line.phase)))

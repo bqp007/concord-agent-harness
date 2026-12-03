@@ -15,13 +15,13 @@ from dataclasses import replace
 from typing import Dict, List, Optional, Tuple
 
 from .load import (NOT_A_RUN, PR_FOLDER, STATE_TONE, _json_object, _md_files, find_records, fmt_time, num, place_run,
-                   read_decisions, read_run, Records, run_state, sha16)
-from .process import (TEST_PROBES, find_holder, live_state, LockFile, Prober, read_launch, read_locks, run_roles,
-                      SilentItem, Target)
-from .model import add_progress, Fact, Item, project, Projection, Published, TaskView
+                   read_decisions, read_run, Records, run_state, RunAtCutoff, RunFolder, sha16)
+from .process import (TEST_PROBES, find_holder, live_state, LiveState, LockFile, Prober, read_launch, read_locks,
+                      run_roles, SilentItem, Target)
+from .model import add_progress, Fact, Item, later_pass, project, Projection, Published, TaskView
 from .html import (DECIDE_CSS, DECIDE_JS, FLOW_CSS, GOVERN_CSS, LIVE, LIVE_CSS, LIVE_JS, LIVE_TONE, _folder_source,
                    LiveContext)
-from .flow import WHY_ROUTE, flow_model, flow_page
+from .flow import WHY_ROUTE, AssignmentView, flow_model, flow_page, TicketRef
 from .pages import _inbox_page, _session_page, _task_page
 from .server import GovernServer, json_response, Response, text_response
 from .export import _guarded_by
@@ -39,12 +39,9 @@ def observation_log_path() -> str:
 
 
 def serve(args) -> int:
-    """`serve [--repo DIR] [--port N] [--poll S] [--probe S]`: exit 2 for a poll or probe interval that is not above
-    0 or is above 3600, a --repo outside git, an observation log inside the records or the Git metadata, or a port
-    it cannot listen on; else print the records and URL, the observation log and the pairing URL (in that order,
-    flushed) and serve until SIGTERM or SIGINT (exit 0). It reads the records and probes once before it prints the
-    pairing URL; then the monitor keeps the view current: it reads the records every poll interval and probes every
-    probe interval."""
+    """`serve`: exit 2 for what cannot be served (an interval out of range, a --repo outside git, an observation log
+    inside the records or the Git metadata, a port it cannot listen on), else serve until SIGTERM or SIGINT. The first
+    cycle ends before the pairing URL is printed, so the first page is complete."""
     def fail(message: str) -> int:
         print("govern.py: " + message, file=sys.stderr)
         return 2
@@ -91,7 +88,6 @@ def serve(args) -> int:
 
 
 def _file_stamp(path: str) -> Optional[tuple]:
-    """(st_mtime_ns, st_size, st_ino) of os.stat(path); None when that raises OSError."""
     try:
         st = os.stat(path)
     except OSError:
@@ -100,35 +96,11 @@ def _file_stamp(path: str) -> Optional[tuple]:
 
 
 class RecordCache:
-    """Live records read again cheaply at each poll. load() returns what load_records(root, False, git_dir) returns
-    for the same disk, but keeps a folder's RunFolder from its last read while its records cannot have changed.
-
-    load(fresh):
-    - The candidate folders are the subfolders of root that load_records takes (name not starting with ".", not in
-      NOT_A_RUN, os.path.isdir), in name order. A missing or unreadable root gives empty Records, as load_records.
-    - The stamp of a folder is the tuple (st_mtime_ns, st_ino) of os.stat(folder) followed by (st_mtime_ns,
-      st_size, st_ino) of os.stat(<folder>/meta.json), or by None when that second stat raises OSError. An atomic
-      write (a temp file renamed into place, Concord 3.4) changes the folder's mtime; Concord 3.3.0 rewrites
-      meta.json in place at a verdict, which only the meta.json part shows. A folder whose own os.stat raises
-      OSError is skipped.
-    - A folder is read again with read_run(path) when it was never read, when its stamp differs from the stamp of
-      its last read, or when its name is in `fresh` (the monitor passes the runs that are still live: their
-      output.log grows in place); otherwise the RunFolder object of its last read is reused as it is.
-    - Classification at every load, as load_records: a PR_FOLDER name goes to pr_folders whatever it holds; any
-      other folder goes to runs only while os.path.isfile(<folder>/state.json); a folder that is neither is not
-      listed.
-    - drift.json: its stamp is (st_mtime_ns, st_size, st_ino) of os.stat(<root>/drift.json). While the stamp is
-      unchanged the previous parse is reused, else _json_object is called again. drift_path, drift and the problem
-      "drift.json: not a JSON object" follow load_records exactly: the problem is reported at every load while the
-      file does not parse, and with no drift.json, drift is {} and drift_path "".
-    - plan_reads and reports are listed at every load, exactly as load_records lists them.
-    - Folders that are no longer candidates are forgotten (their cache entries deleted).
-    - generation (an int attribute, 0 before the first load): each load compares the new Records with the previous
-      load's on runs and pr_folders (lists of RunFolder compared with ==, which compares every field; a reused
-      object compares equal at once), drift, drift_path, plan_reads, reports and problems. When any differs, or on
-      the first load, generation grows by one.
-    The returned Records has snapshot False, captured None, snapshot_plans {} and git_dir as given. Reads only;
-    never raises for a missing root or for a folder that vanishes between the listing and its read."""
+    """Live records read again cheaply at each poll: load() returns what load_records(root, False, git_dir) returns for
+    the same disk, but keeps a folder's RunFolder from its last read while its records cannot have changed. Its stamp
+    says so: an atomic write (Concord 3.4) changes the folder's mtime; Concord 3.3.0 rewrites meta.json in place at a
+    verdict, which only the meta.json part shows. The monitor names the runs that are still live as `fresh`, because
+    their output.log grows in place. `generation` grows by one at each load that gives other records than the last."""
 
     def __init__(self, root: str, git_dir: Optional[str] = None):
         self.root = os.path.abspath(root)
@@ -159,7 +131,6 @@ class RecordCache:
         return rec
 
     def _read_drift(self, rec: Records) -> None:
-        """drift.json as load_records gives it, parsed again only when its stamp changed."""
         drift_path = os.path.join(self.root, "drift.json")
         if not os.path.isfile(drift_path):
             self._drift = None
@@ -176,8 +147,6 @@ class RecordCache:
             rec.problems.append("drift.json: not a JSON object")
 
     def _read_folders(self, rec: Records, fresh: set) -> None:
-        """The run and PR-gate folders, in name order; each folder is read again only when its stamp changed or its
-        name is in `fresh`, and the cache keeps only the folders of this load."""
         cache = {}
         try:
             names = sorted(os.listdir(self.root))
@@ -211,40 +180,33 @@ PROBED = ("open", "abort-recorded", "close-incomplete")   # A1 slugs whose live 
 
 def settled(slug: str) -> bool:
     """True for a live state whose records change only through a new file or a meta.json write, which RecordCache's
-    stamps show: a slug in SETTLED, or one starting with "closed". Every other run is read again at each poll."""
+    stamps show. Every other run is read again at each poll."""
     return slug in SETTLED or slug.startswith("closed")
 
 
 def target_sig(t: Target) -> tuple:
-    """What makes a probe target new: (key, pid, group, json.dumps(recorded, sort_keys=True) or None when recorded
-    is None). A run whose launch record now names its executor and its identity gives a new signature."""
+    """What makes a probe target new: a run whose launch record now names its executor and its identity gives another
+    one."""
     return (t.key, t.pid, t.group, None if t.recorded is None else json.dumps(t.recorded, sort_keys=True))
 
 
 class ObservationLog:
-    """The live view's only file (observation_log_path()): one JSON object per line, appended. A line is
-    {"v": 1, "event": E, "records": R, "item": I, "kind": K, "run": RUN, "task": T, "first_observed": F,
-    "since": S, "at": A, "present_at_start": P, "reason": W}, where E is "first" (the failure is observed for the
-    first time; P true when it was already there at the monitor's first cycle, else false; W ""), "stretch" (a new
-    stretch of observation starts; W "monitor start" after a restart or "probe gap" after a gap between probes; P
-    null) or "cleared" (the item stopped being open; W "no longer applies" when its condition is gone, or
-    "resolved by <run id>"; P null); R is the records root, resolved; I, K, RUN, T, F and S come from the
-    SilentItem (F and S in epoch seconds); A is the time of the event."""
+    """The live view's only file (observation_log_path()): one JSON object per line, appended. "event" is "first" (the
+    failure is observed for the first time; "present_at_start" tells whether it was there at the monitor's first cycle),
+    "stretch" (a new stretch of observation starts, after a restart or a gap between probes) or "cleared" (the item
+    stopped being open). "records" is the records root, resolved."""
 
     def __init__(self, path: str, records: str):
-        """path: the log file; records: the records root this monitor serves, resolved (serve passes
-        os.path.realpath(root): a --repo through a symbolic link, or a linked worktree, whose git common dir git
-        prints resolved, reach the same records by another path, and a restart must find their lines). Lines of
+        """`records` is resolved by the caller: a --repo through a symbolic link, or a linked worktree, whose git common
+        dir git prints resolved, reach the same records by another path, and a restart must find their lines. Lines of
         other records stay in the file and are ignored."""
         self.path = path
         self.records = records
         self._warned = False
 
     def restore(self) -> Dict[str, float]:
-        """{item id: first_observed} for each item of these records whose last line (in file order) is a "first" or
-        a "stretch" line; an item whose last line is "cleared" is left out. A line is skipped when it does not
-        parse as a JSON object, when its "records" is not this records root, or when it lacks a str "item", an
-        "event" among the three events or a number "first_observed" (num()). A missing or unreadable file: {}."""
+        """{item id: first_observed} for each item of these records whose last line does not clear it. A line that does
+        not parse or lacks a field is skipped."""
         try:
             with open(self.path, encoding="utf-8", errors="replace") as fh:
                 lines = fh.read().splitlines()
@@ -265,10 +227,7 @@ class ObservationLog:
         return {item: first for item, (event, first) in last.items() if event != "cleared"}
 
     def write(self, event: str, item: SilentItem, at: float, reason: str = "") -> None:
-        """Append one line (see the class): json.dumps(line, sort_keys=True) and "\\n", after os.makedirs of the
-        parent folder (exist_ok=True); the file is opened in append mode and closed after the line. Never raises:
-        on OSError it prints "govern.py: warning: cannot write the observation log <path>: <error>; going on
-        without it" to stderr the first time only, and drops the line."""
+        """Append one line (see the class). A log that cannot be written never stops the view: it warns once."""
         line = {"v": 1, "event": event, "records": self.records, "item": item.item_id, "kind": item.kind,
                 "run": item.run_id, "task": item.task_id, "first_observed": item.first_observed,
                 "since": item.since, "at": at,
@@ -286,68 +245,8 @@ class ObservationLog:
 
 
 class Monitor:
-    """Keeps the live view current (§4.1 to §4.3). serve() runs cycle() once before it prints the pairing URL, then
-    start() runs it every `poll` seconds on a daemon thread. The order inside a cycle is fixed, so that a run that
-    closes normally never shows a false end: a 3.4 close writes meta.json and report.md before it releases the lock,
-    and the dispatcher exits after that.
-
-    __init__(root, common, poll, probe, log, inject): root is the records root, common the git common dir, log an
-    ObservationLog, inject the test probe file (Prober(inject)). It makes a RecordCache(root, common), a Prober, one
-    cids dict for project(), a threading.Lock guarding the published state and a threading.Event to stop.
-
-    cycle() -> Published:
-    1. now = time.time(); count the cycle. The first cycle also sets first_at = now and restored = log.restore().
-       Read the locks: read_locks(common).
-    2. Scheduled probe round, when due: on the first cycle, when now - probed >= probe, or when now < probed (the
-       clock went back). There is a gap when probed is set and (now - probed > 2 * probe or now < probed). The
-       targets are self.targets(<the previous cycle's records>, locks, now), [] on the first cycle; verdicts =
-       prober.round(targets) (a new dict, so that targets that vanished are dropped); seen = {target_sig(t) for t
-       in targets}; probed = now.
-    3. Read the records: records = cache.load(fresh), fresh being the run ids whose live state in the previous cycle
-       is not settled().
-    4. New targets at once: of self.targets(records, locks, now), those whose target_sig is not in seen are probed
-       now (prober.round(new)); their verdicts are added to verdicts and their signatures to seen. A run that
-       appeared this cycle, or whose launch record now names its executor, is never shown as not probed yet.
-    5. Projection: when cache.generation differs from the generation of the last projection, proj =
-       project(records, now, now, cids) with the monitor's one cids dict; otherwise the previous proj is kept.
-    6. Live states, for each run in records.runs: f = place_run(run, now, now); holder, lock_ok =
-       find_holder(locks, run); launch = read_launch(run) when run_state(f)[0] is in PROBED, else None; ls =
-       live_state(f, run, holder, lock_ok, launch, verdicts, nothing_since.get(run id), now, probe). Rule 5's
-       grace: when ls.slug is "ended-not-recorded" and the run is not in nothing_since, or now is earlier than
-       nothing_since[run id] (the clock went back), set nothing_since[run id] = now and compute ls again with that
-       first_seen (it is then provisional); for any other slug, drop the run from nothing_since. Runs that are no
-       longer in records.runs are dropped from nothing_since.
-    7. Silent items. A run whose ls.silent is not "" and whose ls.provisional is False, and whose RunView is in one
-       of proj's tasks, has the item "silent-<ls.silent>-<run id>": kind ls.silent, that task's id, the RunView's
-       phase. It is resolved (open question Q2) by the first RunView in that task's runs (oldest first) with the
-       same phase (not None), phase_run True, verdict "PASS" and a started later than the failed run's (both not
-       None); resolved_by is that run's id. Then, in item id order:
-       - an item not tracked yet: when it is resolved, track it with open False, that resolved_by, first_observed
-         and since now, present_at_start False, and write nothing; else when restored holds its id (pop it), track
-         it with that first_observed, since now and present_at_start False, and write a "stretch" line with reason
-         "monitor start"; else track it with first_observed = since = now and present_at_start = (this is the first
-         cycle, or kind is "ended-not-recorded" and nothing_since[run id] == first_at), and write a "first" line;
-       - a tracked open item that is now resolved: open False, resolved_by set, and a "cleared" line with reason
-         "resolved by <run id>";
-       - a tracked open item, in a cycle with a gap (step 2): since = now, and a "stretch" line with reason
-         "probe gap";
-       - a tracked item that this cycle does not give (its condition is gone): forget it, and when it was open
-         write a "cleared" line with reason "no longer applies".
-    8. Version: the signature is (the generation of the projection, the sorted (run id, slug, label, detail,
-       provisional) of every live state, the sorted (item id, open, resolved_by, first_observed, since) of every
-       tracked item, and the stamp (st_mtime_ns, st_size, st_ino) of <root>/governance/decisions.jsonl, or None
-       when that os.stat raises OSError). When it differs from the last cycle's signature, version grows by one;
-       the first cycle gives version 1.
-    9. Publish a Published (copies of the items) under the lock, and return it. Keep records, the live states and
-       the rest for the next cycle.
-
-    start(): a daemon threading.Thread that loops: it waits on stop_event for poll seconds, or less when the next
-    probe round is due sooner (probed + probe - time.time(), at least 0), returns once stop_event is set, and runs
-    cycle() otherwise. So probe rounds keep their interval when poll is longer than probe, and a probe gap means a
-    real stall (the machine slept). An exception in a cycle prints its traceback.format_exc() to stderr when it
-    differs from the last one printed, and the loop goes on with the last published state. stop(): sets stop_event
-    and joins the thread (timeout 5 s) when it was started. latest(): the last Published (under the lock), None
-    before the first cycle."""
+    """Keeps the live view current: serve() runs cycle() once before it prints the pairing URL, then start() runs it
+    every `poll` seconds on a daemon thread."""
 
     def __init__(self, root: str, common: str, poll: float, probe: float, log: ObservationLog,
                  inject: Optional[str] = None):
@@ -366,7 +265,7 @@ class Monitor:
         self.first_at: Optional[float] = None      # wall time of the first cycle
         self.restored: Dict[str, float] = {}       # {item id: first_observed} from the log, until an item takes it
         self.probed: Optional[float] = None        # wall time of the last scheduled probe round
-        self.verdicts: Dict[str, Verdict] = {}     # {target key: Verdict} of the last round and the new targets since
+        self.verdicts: dict = {}                   # {target key: Verdict} of the last round and the new targets since
         self.seen: set = set()                     # target signatures probed in that round or since
         self.records: Optional[Records] = None     # the records of the last cycle
         self.live: Dict[str, LiveState] = {}       # {run id: live state} of the last cycle
@@ -379,9 +278,8 @@ class Monitor:
         self.published: Optional[Published] = None
 
     def targets(self, records: Records, locks: List[LockFile], now: float) -> List[Target]:
-        """The processes to probe: for each run in records.runs whose run_state(place_run(run, now, now))[0] is in
-        PROBED, the values of run_roles(run, holder, read_launch(run)), holder from find_holder(locks, run); in run
-        order, then role order."""
+        """The processes to probe: those that the runs in a PROBED state have on record, in run order, then role
+        order."""
         out: List[Target] = []
         for run in records.runs:
             if run_state(place_run(run, now, now))[0] not in PROBED:
@@ -391,37 +289,58 @@ class Monitor:
         return out
 
     def cycle(self) -> Published:
-        now = time.time()                                                      # step 1
+        """One look at the records. The order is fixed, so that a run that closes normally never shows a false end: a
+        3.4 close writes meta.json and report.md before it releases the lock, and the dispatcher exits after that."""
+        now = time.time()
         first = self.cycles == 0
         self.cycles += 1
         if first:
             self.first_at = now
             self.restored = self.log.restore()
         locks = read_locks(self.common)
+        gap = self.probe_round(locks, now)
+        records = self.cache.load([rid for rid, ls in self.live.items() if not settled(ls.slug)])
+        self.probe_new(records, locks, now)
+        if self.proj_gen != self.cache.generation:
+            self.proj = project(records, now, now, self.cids)
+            self.proj_gen = self.cache.generation
+        runs, live = self.live_states(records, locks, now)
+        self.track(self.silent_items(live, now), now, first, gap)
+        self.sign(live)
+        pub = Published(version=self.version, observed=now, probed=self.probed, poll=self.poll, probe=self.probe,
+                        root=self.root, proj=self.proj, live=dict(live), runs=runs,
+                        items=[replace(self.tracked[k]) for k in sorted(self.tracked)])
+        with self.lock:
+            self.published = pub
+        self.records = records
+        self.live = live
+        return pub
 
-        gap = False                                                            # step 2
-        if self.probed is None or now < self.probed or now - self.probed >= self.probe:
-            gap = self.probed is not None and (now - self.probed > 2 * self.probe or now < self.probed)
-            targets = [] if self.records is None else self.targets(self.records, locks, now)
-            self.verdicts = self.prober.round(targets)
-            self.seen = {target_sig(t) for t in targets}
-            self.probed = now
+    def probe_round(self, locks: List[LockFile], now: float) -> bool:
+        """The scheduled probes, when they are due. Returns whether the observation has a gap: the last round is more
+        than two intervals old, or the clock went back."""
+        if self.probed is not None and now >= self.probed and now - self.probed < self.probe:
+            return False
+        gap = self.probed is not None and (now - self.probed > 2 * self.probe or now < self.probed)
+        targets = [] if self.records is None else self.targets(self.records, locks, now)
+        self.verdicts = self.prober.round(targets)
+        self.seen = {target_sig(t) for t in targets}
+        self.probed = now
+        return gap
 
-        fresh = [rid for rid, ls in self.live.items() if not settled(ls.slug)]   # step 3
-        records = self.cache.load(fresh)
-
-        new = [t for t in self.targets(records, locks, now) if target_sig(t) not in self.seen]   # step 4
+    def probe_new(self, records: Records, locks: List[LockFile], now: float) -> None:
+        """Targets not probed yet are probed at once, so that a run that appeared in this cycle, or whose launch record
+        now names its executor, is never shown as not probed."""
+        new = [t for t in self.targets(records, locks, now) if target_sig(t) not in self.seen]
         if new:
             self.verdicts.update(self.prober.round(new))
             self.seen.update(target_sig(t) for t in new)
 
-        if self.proj_gen != self.cache.generation:                             # step 5
-            self.proj = project(records, now, now, self.cids)
-            self.proj_gen = self.cache.generation
-        proj = self.proj
-
-        runs: Dict[str, Tuple[RunFolder, RunAtCutoff]] = {}                    # step 6
-        live: Dict[str, LiveState] = {}
+    def live_states(self, records: Records, locks: List[LockFile],
+                    now: float) -> Tuple[Dict[str, Tuple[RunFolder, RunAtCutoff]], Dict[str, LiveState]]:
+        """(Published.runs, Published.live). A run that ended without a record is provisional for one probe interval
+        from the cycle that first saw it so (nothing_since), or from now when the clock went back."""
+        runs, live = {}, {}
         for run in records.runs:
             f = place_run(run, now, now)
             holder, lock_ok = find_holder(locks, run)
@@ -435,81 +354,69 @@ class Monitor:
                 self.nothing_since.pop(run.run_id, None)
             live[run.run_id] = ls
             runs[run.run_id] = (run, f)
-        listed = {run.run_id for run in records.runs}
-        self.nothing_since = {rid: t for rid, t in self.nothing_since.items() if rid in listed}
+        self.nothing_since = {rid: t for rid, t in self.nothing_since.items() if rid in live}
+        return runs, live
 
-        views: Dict[str, Tuple[RunView, TaskView]] = {}                        # step 7
-        for t in proj.tasks:
-            for rv in t.runs:
-                views[rv.run_id] = (rv, t)
-        current: Dict[str, SilentItem] = {}
+    def silent_items(self, live: Dict[str, LiveState], now: float) -> Dict[str, SilentItem]:
+        """The silent failures of this cycle by item id, each resolved by a later PASS of its phase."""
+        views = {rv.run_id: (rv, t) for t in self.proj.tasks for rv in t.runs}
+        current = {}
         for rid, ls in live.items():
-            if not ls.silent or ls.provisional or rid not in views:
-                continue
-            rv, t = views[rid]
-            resolved = ""
-            if rv.phase is not None and rv.started is not None:
-                for other in t.runs:
-                    if (other.phase == rv.phase and other.phase_run is True and other.verdict == "PASS"
-                            and other.started is not None and other.started > rv.started):
-                        resolved = other.run_id
-                        break
-            item_id = "silent-%s-%s" % (ls.silent, rid)
-            current[item_id] = SilentItem(item_id, ls.silent, rid, t.task_id, rv.phase, now, now, False, True,
-                                          resolved)
+            if ls.silent and not ls.provisional and rid in views:
+                rv, t = views[rid]
+                item_id = "silent-%s-%s" % (ls.silent, rid)
+                current[item_id] = SilentItem(item_id, ls.silent, rid, t.task_id, rv.phase, now, now, False, True,
+                                              later_pass(rv, t.runs) if rv.phase is not None else "")
+        return current
+
+    def track(self, current: Dict[str, SilentItem], now: float, first: bool, gap: bool) -> None:
+        """Follow each item from its first observation until it is resolved or its condition is gone, and write each
+        step to the observation log. `restored` gives an item that an earlier server observed its first observation
+        back."""
         for item_id in sorted(set(current) | set(self.tracked)):
-            cand = current.get(item_id)
-            old = self.tracked.get(item_id)
+            new, old = current.get(item_id), self.tracked.get(item_id)
             if old is None:
-                if cand.resolved_by:
-                    cand.open = False
-                    self.tracked[item_id] = cand
+                self.tracked[item_id] = new
+                if new.resolved_by:
+                    new.open = False
                 elif item_id in self.restored:
-                    cand.first_observed = self.restored.pop(item_id)
-                    cand.present_at_start = False
-                    self.tracked[item_id] = cand
-                    self.log.write("stretch", cand, now, "monitor start")
+                    new.first_observed = self.restored.pop(item_id)
+                    new.present_at_start = False
+                    self.log.write("stretch", new, now, "monitor start")
                 else:
-                    cand.present_at_start = first or (cand.kind == "ended-not-recorded"
-                                                      and self.nothing_since.get(cand.run_id) == self.first_at)
-                    self.tracked[item_id] = cand
-                    self.log.write("first", cand, now, "")
-            elif cand is None:
+                    new.present_at_start = first or (new.kind == "ended-not-recorded"
+                                                     and self.nothing_since.get(new.run_id) == self.first_at)
+                    self.log.write("first", new, now, "")
+            elif new is None:
                 del self.tracked[item_id]
                 if old.open:
                     self.log.write("cleared", old, now, "no longer applies")
-            elif old.open and cand.resolved_by:
+            elif old.open and new.resolved_by:
                 old.open = False
-                old.resolved_by = cand.resolved_by
-                self.log.write("cleared", old, now, "resolved by %s" % cand.resolved_by)
+                old.resolved_by = new.resolved_by
+                self.log.write("cleared", old, now, "resolved by %s" % new.resolved_by)
             elif old.open and gap:
                 old.since = now
                 self.log.write("stretch", old, now, "probe gap")
 
-        stamp = _file_stamp(os.path.join(self.root, "governance", "decisions.jsonl"))   # step 8
-        sig = (self.proj_gen,
-               tuple(sorted((rid, ls.slug, ls.label, ls.detail, ls.provisional) for rid, ls in live.items())),
-               tuple(sorted((k, it.open, it.resolved_by, it.first_observed, it.since)
-                            for k, it in self.tracked.items())),
-               stamp)
-        if sig != self.signature:
+    def sign(self, live: Dict[str, LiveState]) -> None:
+        """Grow the version when anything a page shows has changed since the last cycle; a new decision counts."""
+        signature = (self.proj_gen,
+                     tuple(sorted((rid, ls.slug, ls.label, ls.detail, ls.provisional) for rid, ls in live.items())),
+                     tuple(sorted((k, it.open, it.resolved_by, it.first_observed, it.since)
+                                  for k, it in self.tracked.items())),
+                     _file_stamp(os.path.join(self.root, "governance", "decisions.jsonl")))
+        if signature != self.signature:
             self.version += 1
-            self.signature = sig
-
-        pub = Published(version=self.version, observed=now, probed=self.probed, poll=self.poll, probe=self.probe,
-                        root=self.root, proj=proj, live=dict(live), runs=runs,
-                        items=[replace(self.tracked[k]) for k in sorted(self.tracked)])   # step 9
-        with self.lock:
-            self.published = pub
-        self.records = records
-        self.live = live
-        return pub
+            self.signature = signature
 
     def latest(self) -> Optional[Published]:
         with self.lock:
             return self.published
 
     def start(self) -> None:
+        """Run cycle() until stop(). A cycle that fails prints its traceback once, and the pages keep the last
+        published state."""
         def loop() -> None:
             last = None
             while True:
@@ -537,9 +444,7 @@ class Monitor:
 
 
 def state_json(pub: Published) -> dict:
-    """The /state document: {"v": 1, "version": pub.version, "observed": pub.observed, "probed": pub.probed,
-    "poll": pub.poll, "probe": pub.probe, "items": [{"id": item_id, "kind": kind, "task": task_id, "run": run_id,
-    "first_observed": first_observed, "since": since} for each OPEN item of pub.items, in item id order]}."""
+    """The /state document that live.js polls; it lists the open items."""
     return {"v": 1, "version": pub.version, "observed": pub.observed, "probed": pub.probed, "poll": pub.poll,
             "probe": pub.probe,
             "items": [{"id": it.item_id, "kind": it.kind, "task": it.task_id, "run": it.run_id,
@@ -548,45 +453,16 @@ def state_json(pub: Published) -> dict:
 
 
 class LiveApp:
-    """The routes of the live view (GovernServer calls get(path) for a paired GET; the query is already stripped).
-    Each request reads monitor.latest() once and renders from that Published; nothing here changes the monitor.
-    Before the first publication (latest() is None) every route answers 503 "the first read of the records has not
-    finished".
-
-    Routes ("T" a task id of the overlaid projection, else 404; "D" a decision id matching DECISION_ID in full):
-    - "/state": 200, state_json(pub) as json.dumps(..., sort_keys=True), "application/json; charset=utf-8".
-    - "/assets/govern.css": GOVERN_CSS + LIVE_CSS, "text/css; charset=utf-8"; "/assets/live.js": LIVE_JS,
-      "text/javascript; charset=utf-8".
-    - "/" and "/index.html": 200, the inbox (_inbox_page of the overlaid projection) with the context of task
-      "_inbox", "text/html; charset=utf-8".
-    - "/tasks/T" and "/tasks/T/": 302 to "/tasks/T/flow.html" (step A3).
-    - "/tasks/T/flow.html" (step A3): flow_page with the same context as the task page; "/tasks/T/why-<nid>.html":
-      flow_page with the lens on node nid, 404 when nid is no node of the flow.
-    - "/tasks/T/index.html": 200, _task_page with the context of T and its decisions (read_decisions).
-    - "/tasks/T/sessions/unknown" and "/tasks/T/sessions/unknown/": 302 to ".../index.html" when T has runs, else 404.
-    - "/tasks/T/sessions/unknown/index.html": 200, _session_page when T has runs, else 404.
-    - "/tasks/T/decisions/D": 200, decision_page for the record of read_decisions(root) whose id is D and task is T
-      (the first one in file order), else 404.
-    - "/evidence/T/K": 200, the first EVIDENCE_CAP bytes of the file registered under K for T, as they are,
-      "text/plain; charset=utf-8"; 404 when K is not registered for T, or the file is no longer a regular file.
-    - "/assets/decide.js" (step B): DECIDE_JS, "text/javascript; charset=utf-8"; "/assets/govern.css" ends
-      with DECIDE_CSS.
-    - "/tasks/T/decide" and "/tasks/T/decide/aN" (step B): the control page (_decide). The task page and the
-      decision page of a task that takes decisions (resolve_ticket) get its ticket in their context, and the
-      task page its assignment tree (_views).
-    - any other path: 404 "not found".
-    Writes (step B): write(method, path, body).
-
-    The overlaid projection and the registry are computed once per published version: self.cached holds
-    (version, overlay(pub), evidence_registry(...)), replaced under self.lock when pub.version differs. A page is
-    rendered with LIVE set to its LiveContext and reset afterwards, in a finally."""
+    """The routes of the live view. Each request reads monitor.latest() once and renders from that Published; nothing
+    here changes the monitor. The overlaid projection and the evidence registry are computed once per published
+    version."""
 
     def __init__(self, monitor: Monitor):
         self.monitor = monitor
         self.lock = threading.Lock()
         self.cached: Optional[Tuple[int, Projection, Dict[str, Dict[str, str]]]] = None
-        self.commit_lock = threading.Lock()   # step B: file_lock is re-entrant per process, so two threads'
-                                              # commits would both pass the decision lock without this one
+        self.commit_lock = threading.Lock()   # file_lock is re-entrant per process, so two threads' commits would
+                                              # both pass the decision lock without this one
 
     def _view(self, pub: Published) -> Tuple[Projection, Dict[str, Dict[str, str]]]:
         with self.lock:
@@ -597,13 +473,12 @@ class LiveApp:
 
     def _ctx(self, pub: Published, registry: Dict[str, Dict[str, str]], task_id: str,
              decisions: Optional[List[dict]] = None, script: str = "/assets/live.js",
-             ticket: Optional["TicketRef"] = None,
-             assignments: Optional[List["AssignmentView"]] = None) -> "LiveContext":
+             ticket: Optional[TicketRef] = None, assignments: Optional[List[AssignmentView]] = None) -> LiveContext:
         return LiveContext(task_id, {path: key for key, path in registry.get(task_id, {}).items()}, pub.version,
                            int(pub.poll * 1000), pub.observed, pub.probed, time.time(), pub.root,
                            list(decisions or []), script, ticket, assignments)
 
-    def _html(self, ctx: "LiveContext", render) -> Response:
+    def _html(self, ctx: LiveContext, render) -> Response:
         token = LIVE.set(ctx)
         try:
             text = render()
@@ -618,7 +493,7 @@ class LiveApp:
             return text_response(404, "not found")
         base = "/tasks/%s" % tid
         if rest is None or rest == "/":
-            return Response(302, headers={"Location": base + "/flow.html"})          # step A3, Q1
+            return Response(302, headers={"Location": base + "/flow.html"})
         why = WHY_ROUTE.fullmatch(rest)
         if rest in ("/index.html", "/flow.html") or why is not None:
             decisions = [d for d in read_decisions(pub.root) if d["task"] == tid]
@@ -677,7 +552,7 @@ class LiveApp:
         return text_response(404, "not found")
 
     def get(self, path: str) -> Response:
-        if WRITE_ROUTE.fullmatch(path):              # step B: the decision routes take POST only
+        if WRITE_ROUTE.fullmatch(path):
             return text_response(405, "this route takes POST only", {"Allow": "POST"})
         pub = self.monitor.latest()
         if pub is None:
@@ -686,7 +561,8 @@ class LiveApp:
             return Response(200, "application/json; charset=utf-8",
                             json.dumps(state_json(pub), sort_keys=True).encode("utf-8"))
         if path == "/assets/govern.css":
-            return Response(200, "text/css; charset=utf-8", (GOVERN_CSS + LIVE_CSS + DECIDE_CSS + FLOW_CSS).encode("utf-8"))
+            css = GOVERN_CSS + LIVE_CSS + DECIDE_CSS + FLOW_CSS
+            return Response(200, "text/css; charset=utf-8", css.encode("utf-8"))
         if path == "/assets/live.js":
             return Response(200, "text/javascript; charset=utf-8", LIVE_JS.encode("utf-8"))
         if path == "/assets/decide.js":
@@ -703,9 +579,9 @@ class LiveApp:
         return text_response(404, "not found")
 
     @staticmethod
-    def _views(ref: Optional["TicketRef"], proj: Projection) -> Optional[List["AssignmentView"]]:
-        """The task page's assignment tree: assignment_views(ref, proj); None when ref is None or the backend stops
-        (SystemExit), so the page shows no assignments section rather than failing."""
+    def _views(ref: Optional[TicketRef], proj: Projection) -> Optional[List[AssignmentView]]:
+        """The task page's assignment tree; None when the task takes no decisions or the backend stops, so the page
+        leaves the section out rather than failing."""
         if ref is None:
             return None
         try:
@@ -715,9 +591,7 @@ class LiveApp:
 
     def _decide(self, pub: Published, proj: Projection, registry: Dict[str, Dict[str, str]], t: TaskView,
                 selected: Optional[str]) -> Response:
-        """/tasks/T/decide (depth 2) and /tasks/T/decide/aN (depth 3, aN preselected): the control page, rendered
-        with the context script /assets/decide.js; 404 when T takes no decisions or aN is not one of its
-        assignments; 500 when the backend stops."""
+        """The control page, at /tasks/T/decide or, with an assignment preselected, at /tasks/T/decide/aN."""
         ref = resolve_ticket(pub, t.task_id)
         if ref is None:
             return text_response(404, "not found")
@@ -733,20 +607,10 @@ class LiveApp:
                           lambda: decide_page(proj, t, views, selected, ch, depth))
 
     def write(self, method: str, path: str, body: bytes) -> Response:
-        """Step B's write routes. Handler._write calls it only once the Host, the paired session, the
-        X-Concord-Govern header and the server's Origin have passed, with the path without its query and the body
-        (at most WRITE_LIMIT bytes).
-        - POST /tasks/T/decisions/preview: 200, the impact preview (preview_section of impact()) as an HTML
-          fragment, "text/html; charset=utf-8"; it records nothing.
-        - POST /tasks/T/decisions: commit_decision(ref.checkout, ref.plan, request) under self.commit_lock, the
-          request being the body with source "owner-page"; commit_answer maps the result (201 with Location, 200,
-          409, 422, 400).
-        Either path: another method 405 (Allow: POST; get gives a GET the same answer); before the first publication
-        503; a T that resolve_ticket does not resolve 404; a body that is not a UTF-8 JSON object, holds text that
-        UTF-8 cannot encode (a lone surrogate escape such as \\ud800), or holds a field outside DECISION_FIELDS (the
-        preview) or COMMIT_FIELDS (the commit), 400, and nothing is recorded; a SystemExit from the backend 500. The
-        preview answers its errors as plain text, the commit as JSON {"status": "error", "error", "message",
-        "link": null}, which the page shows. Any other path: 405 (Allow: GET), A2's answer to a write."""
+        """POST /tasks/T/decisions/preview gives the impact preview and records nothing; POST /tasks/T/decisions hands
+        the body to commit_decision. The server calls this only once the Host, the paired session, the X-Concord-Govern
+        header and the Origin have passed. The preview answers an error as plain text, the commit as JSON, which the
+        page shows."""
         route = WRITE_ROUTE.fullmatch(path)
         if route is None:
             return text_response(405, "the live view has no write route at this path", {"Allow": "GET"})
@@ -784,7 +648,7 @@ class LiveApp:
                 proj, _ = self._view(pub)
                 return Response(200, "text/html; charset=utf-8",
                                 preview_section(impact(ref, proj, request)).encode("utf-8"))
-            backend().test_pause("commit-lock")      # inert unless a test sets CONCORD_TEST_PAUSE (concord.py)
+            backend().test_pause("commit-lock")      # inert unless a test sets CONCORD_TEST_PAUSE
             with self.commit_lock:
                 result = backend().commit_decision(ref.checkout, ref.plan, dict(request, source="owner-page"))
         except SystemExit:
@@ -799,22 +663,9 @@ DECISION_ID = re.compile(r"d[0-9]{1,9}")
 
 
 def overlay(pub: Published) -> Projection:
-    """A deep copy of pub.proj with the live view's additions: copy.deepcopy(pub.proj, {id(pub.proj.records):
-    pub.proj.records}) (the Records are shared, never copied); pub.proj itself is never changed.
-    For each task, for each RunView whose run id is in pub.live (ls below):
-    - slug, label and detail from ls; tone "amber" when ls.provisional, else LIVE_TONE.get(slug), else
-      STATE_TONE.get(slug, "neutral"); provisional = ls.provisional;
-    - its "state" fact: value = label, followed by ": " + detail when detail is not ""; observed = True; its source,
-      field and when stay as they are.
-    Then each PhaseView with runs gets as status the label of its newest run (the RunView whose anchor is
-    ph.runs[-1]). Then the task's silent items: for each item of pub.items whose task_id is the task's, in item id
-    order, Item(item_id, "silent", "Phase <phase, or 'unknown'>: <the live label of its run>", open, resolved_by,
-    run_id, facts) with these facts: a copy of the run's "state" fact as changed above; Fact("first_observed",
-    "First observed", fmt_time(first_observed) + (" (already present when the monitor started)" when
-    present_at_start), <the state fact's source>); Fact("since", "Observed since", fmt_time(since), <the state
-    fact's source>). They go after the task's "fail" items and before its "drift-block" item. Last, phase 6:
-    add_progress(<the copy>, pub): elapsed time against the estimate in the Passes block of the plan file in the
-    task's checkout (a plan read leaves that block out), and usage. Returns the copy."""
+    """A copy of the published projection with what the live view adds: the live states, the silent items (after the
+    FAILs and before the DRIFT BLOCK), progress and usage. The Records are shared, never copied, and pub.proj never
+    changes."""
     proj = copy.deepcopy(pub.proj, {id(pub.proj.records): pub.proj.records})
     for t in proj.tasks:
         for rv in t.runs:
@@ -854,15 +705,9 @@ def overlay(pub: Published) -> Projection:
 
 
 def evidence_registry(proj: Projection, root: str) -> Dict[str, Dict[str, str]]:
-    """{task id: {key: absolute path}}, plus the entry "_inbox": the records each page may serve through
-    /evidence/<task id>/<key>. For each task: the source of every fact in its facts, in each of its items' facts,
-    in each of its phases' facts and in each of its runs' facts, the report.md and meta.json of each of its runs and
-    _folder_source of each PR review whose gate record names one of them (the flow drawers' facts), and
-    <root>/governance/decisions.jsonl. For "_inbox": _folder_source(proj, run id) of each PR review. A path is registered, under the key
-    sha16(os.path.abspath(path)), only when it is servable: os.lstat shows a regular file (stat.S_ISREG; a symbolic
-    link is not one, and a path whose lstat raises OSError is not servable) and either its os.path.realpath lies
-    inside os.path.realpath(root) (compare with a trailing os.sep) or it is the task's mandate_source (the plan
-    file the phases come from)."""
+    """{task id or "_inbox": {key: absolute path}}: the records that each page may serve through /evidence/. A path is
+    servable when it is a regular file (no symbolic link) inside the records root, or the plan file the task's phases
+    come from."""
     root_real = os.path.realpath(root) + os.sep
 
     def servable(path: str, mandate: str) -> bool:
