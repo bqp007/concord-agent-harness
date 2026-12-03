@@ -14,7 +14,7 @@ from .rules import (_flat, acceptance_expect, acceptance_tally, counted_run, pha
                     verdict_word)
 from .base import (INDEX, PR_TIMEOUT, TEST_PATH, _trim, die, extract_phase, read_plan, repo_root, run_git, runs_root,
                    ticket_id)
-from .tree import TreeError, tree_states, trees_stored
+from .tree import TreeError, tree_paths, tree_states, trees_stored
 from .store import decision_lock, drift_update, files_overlap, ledger_key, load_drift, load_ledger
 from .tiers import review_counts
 from .gates import mark_reported, plan_run_records, ticket_approved, ticket_entry
@@ -318,8 +318,9 @@ def report_overrides(repo, root, runs, changed, accounts):
     verdict of the same run (verdict_history), each --user-approved text and what it was used for, each exclusion
     waiver, each red run skipped (--no-baseline, `Baseline: skip` unless every command is expected red, `baseline = no`)
     or forced over (--force), each unsandboxed executor run, each PASS over out-of-scope changes, each phase whose PASS a
-    later revision changed (`changed`: {phase: detail}), and each phase reviewed below its Risk: or not reviewed, less the
-    files that a PR settles (`accounts`, phase_accounts)."""
+    later revision changed (`changed`: {phase: detail}), and each phase run reviewed below its Risk: or not reviewed, less
+    the files that a later run of the phase started without (phase_runs) or that a PR settles (`accounts`,
+    phase_accounts)."""
     out = []
 
     plan_runs = {meta.get("run_id") or state.get("run_id") for state, meta in runs}
@@ -359,8 +360,8 @@ def report_overrides(repo, root, runs, changed, accounts):
             out.append(f"- PASS over changes outside Files: {_flat(', '.join(meta['out_of_scope']))}: run {run} "
                        f"(phase {phase})")
     out += [f"- phase {number}: {detail}, so that PASS does not cover it" for number, detail in changed.items()]
-    for phase, (run, meta) in last_runs(root, runs).items():
-        settled = {f for f, (word, _why) in accounts.get(run, (phase, {}))[1].items() if word != "unresolved"}
+    for phase, run, meta, gone in phase_runs(repo, root, runs):
+        settled = gone | {f for f, (word, _why) in accounts.get(run, (phase, {}))[1].items() if word != "unresolved"}
         out += [f"- phase {phase} (run {_flat(run)}) {_flat(gap)}" for gap in phase_review_gaps(repo, meta, settled)]
     for _run, m in run_records(root, pattern="pr*-*"):
         if m.get("kind") != "pr-review" or not plan_runs.intersection(m.get("runs") or []):
@@ -399,11 +400,29 @@ def judged_prs(repo, root, base):
             for n, s in report_prs(repo, root, base)}
 
 
-def last_runs(root, runs):
-    """{phase: (run id, meta)}: the last run of each phase (counted_run), left out when it names no executor."""
-    last = {meta.get("phase", state.get("phase")): (meta.get("run_id") or state.get("run_id"), meta)
-            for state, meta in runs if counted_run(root, state, meta)}
-    return {phase: (run, meta) for phase, (run, meta) in last.items() if meta.get("executor") not in (None, "")}
+def phase_runs(repo, root, runs):
+    """[(phase, run id, meta, gone)], phase by phase: each run of a phase (counted_run) that names an executor, whatever its
+    verdict, because a later run builds on what a failed one left. An earlier run whose candidate changes no file is left
+    out. `gone`: the files of an earlier run that a later run of the phase found as this run had found them, so its change
+    of them was taken back (--restore, or an edit); none when git no longer stores the start trees. After a PASS only a
+    run that started later counts: the PASS found the change in the checkout (a FAIL checks no checkout)."""
+    phases, out = {}, []
+    for state, meta in runs:
+        if counted_run(root, state, meta):
+            run = meta.get("run_id") or state.get("run_id")
+            phases.setdefault(meta.get("phase", state.get("phase")), []).append((run, meta))
+    for phase, done in phases.items():
+        for i, (run, meta) in enumerate(done):
+            if meta.get("executor") in (None, ""):
+                continue
+            files, start, later = set(phase_coverage(repo, meta).files), meta.get("start_tree") or "", done[i + 1:]
+            if files or not later:
+                since = meta.get("verdict_at") or 0 if meta.get("verdict") == "PASS" else 0
+                gone = {f for _run, m in later if (m.get("started") or 0) > since
+                        and trees_stored(repo, start, m.get("start_tree") or "")
+                        for f in files.difference(tree_paths(repo, start, m["start_tree"]))}
+                out.append((phase, run, meta, gone))
+    return out
 
 
 def run_change(repo, meta):
@@ -460,7 +479,7 @@ def file_account(repo, f, run, changes, pr, moves):
 
 
 def phase_accounts(repo, root, runs, judged):
-    """{run id: (phase, {file: (word, reason)})} of the last run of each phase whose reviews fall short: what became of each
+    """{run id: (phase, {file: (word, reason)})} of each phase run (phase_runs) whose reviews fall short: what became of each
     file that they leave short, by the judgments that may stand for them (`judged`, judged_prs; file_account), and of each
     file that the run first changed and the candidate its verdict judged does not."""
     prs = [(pr, pr_range_states(repo, pr["merge_base"], pr["head"])[2]
@@ -472,7 +491,7 @@ def phase_accounts(repo, root, runs, judged):
             with contextlib.suppress(TreeError):
                 changes[meta.get("run_id") or state.get("run_id")] = run_change(repo, meta)
     none = 5, "unresolved", "no judged pull request of the ticket holds it"
-    for phase, (run, meta) in last_runs(root, runs).items():
+    for phase, run, meta, gone in phase_runs(repo, root, runs):
         if not phase_review_gaps(repo, meta):
             continue
         c = phase_coverage(repo, meta)
@@ -483,6 +502,8 @@ def phase_accounts(repo, root, runs, judged):
                           for f in c.first if f not in changes[run]})
         else:
             files = {f: ("unresolved", "git no longer stores the run's trees") for f in c.short}
+        files.update(dict.fromkeys(gone.intersection(c.short),
+                                   ("dropped", "a later run of the phase started without this change")))
         out[run] = phase, files
     return out
 

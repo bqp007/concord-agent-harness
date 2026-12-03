@@ -24,7 +24,8 @@
 # (22) --report says about a PR what --pr-status says now, and lets only a current or a merged judgment stand for a run's
 # reviews; where neither judges, both show the saved judgment as historical, with its own time. (23) A PR settles a file of
 # a run only when it holds the exact change that the run's verdict judged, both ends with their file mode; the report
-# accounts for each file that the run's reviews left short, and a file the PR does not settle keeps its gap line.
+# accounts for each file that the run's reviews left short, and a file the PR does not settle keeps its gap line. Every run of
+# a phase counts, whatever its verdict, for the changes that the later runs of the phase built on.
 # No network: fake gh, fake qwen reviewer and executor, a local bare repository as the remote.
 # Run: bash ~/.claude/concord/tests/prgate_test.sh [SECTION...]   (exit 0 = every check passed; SECTION numbers run
 # those sections only, --sections prints them all; run_all.sh starts the suite in parts this way)
@@ -852,6 +853,23 @@ ticket 233 "a23.py, b23.py, c23.py" 'for f in a b c; do echo "$f = 1" > "${f}23.
 alone; onpr 233 "rm c23.py"; reviewed 233 --exclude b23.py --user-approved "skip b23.py"
 account 233 "$RUNID" "$NR23: c23.py" "a PR with two of a run's three files, one of them waived by the owner, settles these two only" \
   "a23.py reviewed (PR 233" "b23.py waived (PR 233" "c23.py unresolved (no judged pull request of the ticket holds it)"
+
+# again ACTIONS VERDICT...: the next run of ticket 234's phase (S23), with that verdict
+again(){ FAKE_ACTIONS="$1" $DP 1 --plan .claude/PLAN_234.md --via qwen --model fake/m --no-baseline --repo "$C" > "$T/out.txt" 2>&1; S23=$(rid)
+  { [ -n "$S23" ] && $DP --verdict "$S23" "${@:2}" --repo "$C" > "$T/v.txt" 2>&1; } || setup_failed "a run of ticket 234" "$T/out.txt"; }
+ticket 234 "a24.py, b24.py, c24.py, docs.txt" "echo 'a = 1' > a24.py; echo 'b = 1' > b24.py"; R23=$RUNID
+again "echo 'd = 2' > docs.txt" FAIL --cause EXECUTOR; B23=$S23
+$DP --restore "$B23" --repo "$C" > "$T/v.txt" 2>&1 || setup_failed "--restore of $B23" "$T/v.txt"
+again true FAIL --cause PROVIDER; N23=$S23
+regrade 234 "$R23" "echo 'c = 1' > c24.py"
+again "echo 'a = 2' > a24.py" PASS
+$DP --verdict "$B23" FAIL --cause EXECUTOR --repo "$C" > "$T/v.txt" 2>&1 || setup_failed "the late FAIL of $B23" "$T/v.txt"   # a FAIL measures no checkout
+alone; onpr 234 "rm b24.py"; reviewed 234
+account 234 "$R23" "$NR23: b24.py" "four runs of a phase: the first, graded again after two later ones started, keeps its new file; the one the REVIEWED PR lacks is unresolved" \
+  "a24.py superseded (run $S23 replaced it in PR 234)" "b24.py unresolved (no judged pull request of the ticket holds it)" "c24.py reviewed (PR 234"
+account 234 "$B23" "" "four runs of a phase: an attempt that --restore took back is dropped" "docs.txt dropped (a later run of the phase started without this change)"
+account 234 "$N23" "" "four runs of a phase: an attempt that changed nothing has no gap line"
+account 234 "$S23" "" "four runs of a phase: the last one is reviewed" "a24.py reviewed (PR 234"
 git -C "$C" checkout -q main
 fi
 
