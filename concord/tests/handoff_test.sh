@@ -234,7 +234,7 @@ p8(){ RID8=""   # a planner run of phase $1 that writes $3 into $2 and passes
   echo "$3" > "$H8/$2"
   { $DP --end "$RID8" --repo "$H8" > "$T/e8.txt" 2>&1 && $DP --verdict "$RID8" PASS --repo "$H8" > "$T/v8.txt" 2>&1; } \
     || { echo "setup failed: planner run of phase $1"; cat "$T/e8.txt" "$T/v8.txt"; exit 1; }; }
-p8 1 a.py "x = 2"; P81=$RID8; p8 2 b.py "y = 2"; P82=$RID8; p8 3 c.py "z = 2"; p8 5 e.py "w = 1"; P85=$RID8
+p8 1 a.py "x = 2"; P81=$RID8; p8 2 b.py "y = 2"; P82=$RID8; p8 3 c.py "z = 2"; P80=$RID8; p8 5 e.py "w = 1"; P85=$RID8
 perl -0pi -e 's/Executor: planner\nFiles: a\.py/Executor: implementer\nSize: ~1 lines\nNotes:\n- a.py:1-1 - the line to change\nFiles: a.py/; s/grep -q 2 b\.py/grep -q 3 b.py/; s/grep -q 2 c\.py/grep -q 3 c.py/; s/one line\./two lines./' "$H8/PLAN_r.md"
 $DP --phases --plan PLAN_r.md --repo "$H8" > "$T/ph8.txt" 2>&1; RC=$?
 [ $RC -eq 11 ] && grep -qxF "phase 2: PASS (run $P82, revision 1)" "$T/ph8.txt" && grep -q "^NOTE:" "$T/ph8.txt" \
@@ -242,7 +242,7 @@ $DP --phases --plan PLAN_r.md --repo "$H8" > "$T/ph8.txt" 2>&1; RC=$?
 approve PLAN_r.md "$H8"   # revision 2: phase 1 gets another executor, a size and notes; phases 2, 3 and 5 other requirements
 $DP --begin 1 --label planner --plan PLAN_r.md --repo "$H8" > "$T/b8.txt" 2>&1; A81=$(bid "$T/b8.txt")
 { [ -n "$A81" ] && $DP --abort "$A81" --repo "$H8" > "$T/a8.txt" 2>&1; } || { echo "setup failed: aborted run of phase 1"; cat "$T/b8.txt" "$T/a8.txt"; exit 1; }
-p8 3 c.py "z = 3"; P83=$RID8
+echo "z = 1" > "$H8/c.py"; p8 3 c.py "z = 3"; P83=$RID8     # an edit took the change of run P80 back
 $DP --phases --plan PLAN_r.md --repo "$H8" > "$T/ph8.txt" 2>&1; RC=$?
 [ $RC -eq 0 ] && grep -qxF "phase 1: PASS (run $P81, revision 1)" "$T/ph8.txt" \
   && ok "8.3 a phase whose new revision changed only its Executor:, Size: and Notes: keeps its PASS; an aborted run since does not count" || { bad "8.3 unchanged requirements rc=$RC"; cat "$T/ph8.txt"; }
@@ -265,5 +265,7 @@ row8 2 | grep -q "PASS" && ! row8 2 | grep -qF "| PASS |" && row8 3 | grep -qF "
   && ok "8.12 the report does not count a PASS of other requirements: its row says so and Overrides names it" || { bad "8.12 report"; row8 2; row8 3; echo "$ov8"; }
 row8 1 | grep -Eq '^\| 1 \| planner \| [0-9]+ \| PASS \| 1/1 pass \| 1 \|' && echo "$ov8" | grep -F "(run $P81)" | grep -qF "not reviewed" \
   && ok "8.13 an aborted run leaves the phase's row and review line to its last counted run" || { bad "8.13 aborted run in the report"; row8 1; echo "$ov8"; }
+echo "$ov8" | grep -F "(run $P85)" | grep -qF "not reviewed" && ! echo "$ov8" | grep -qF "(run $P80)" \
+  && ok "8.14 without a pull request, a phase's earlier run has its own review line, unless a later run started without its change" || { bad "8.14 earlier runs"; echo "$ov8"; }
 
 finish
