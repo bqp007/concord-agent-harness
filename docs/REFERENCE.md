@@ -139,7 +139,7 @@ Every FAIL verdict takes a cause with `--cause`. A FAIL recorded without one is 
 | `scripts/site_map.py` | Nowhere | Builds `site/map/data.js` from the map's nodes, views and edges in the script and from the repository: the front matter of the adapter's commands, skills and agents, and the help text of `concord.py` and `wt.py`. `--check` fails when `data.js` differs from a fresh build, a node's source file is missing, or a command, skill or agent has no node. Run `--write` after changing a command, skill or agent, the help text of `concord.py` or `wt.py`, or the map's nodes |
 | `.github/workflows/pages.yml` | Nowhere | Publishes `site/` to GitHub Pages on each push to `main` that changes `site/` or the workflow, and when run by hand |
 | `tests/` | Nowhere | The repository's own checks: `package_test.sh` (scrub, layout, Python, install, hygiene, docs, site) and `demo_test.sh` |
-| `docs/` | Nowhere | Setup, the workflow, this reference, the comparison, the pilot, figures |
+| `docs/` | Nowhere | Setup, the workflow, this reference, the comparison, the pilot, the trial, figures |
 
 ## The four outcomes
 
