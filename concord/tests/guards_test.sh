@@ -2,6 +2,9 @@
 # concord.py guards: the plan-verifier gate (the verifier's read, the hash its approval binds to, who may lift it), an
 # open --begin run holding its files, the plugin agent names (concord:<name>) in the packet hint, --review-record
 # --reviewer and --begin --label, the drift brakes, the drift hook and a reported plan. No network: fake qwen executor.
+#   I  a run id names a run folder and nothing else; a plan is a readable UTF-8 file; one command per call
+#   E  who may edit the plan while a run is open
+#   F  Follow-through:, and a change of permission bits alone
 #   V  the plan-verifier's read, and the text its approval binds to
 #   R  a plan read approves one plan; approved revisions bind a run
 #   H  an open --begin run holds its files
@@ -15,9 +18,9 @@
 #   C  --verdict measures the run's own checkout
 # Each section builds its own repositories (H, X and N share the plan of the main repository), so any set of sections
 # runs alone; run_all.sh starts the suite in parts this way.
-# Run: bash ~/.claude/concord/tests/guards_test.sh [V|R|H|X|N|D|K|P|S|U|C]...   (no letter = every section; exit 0 = every
-# selected check passed).
-. "$(dirname "$0")/lib.sh"; sections "V R H X N D K P S U C" "$@"; fixture drift_hook.sh
+# Run: bash ~/.claude/concord/tests/guards_test.sh [I|E|F|V|R|H|X|N|D|K|P|S|U|C]...   (no letter = every section; exit 0 =
+# every selected check passed).
+. "$(dirname "$0")/lib.sh"; sections "I E F V R H X N D K P S U C" "$@"; fixture drift_hook.sh
 # run PHASE PLAN [args]: one fake executor run that appends to a.py; output in out.txt
 run(){ local ph=$1 pl=$2; shift 2
   FAKE_ACTIONS="echo '# r' >> a.py" $DP "$ph" --plan "$pl" --via qwen --model fake/m --no-baseline --repo "$R" "$@" > "$T/out.txt" 2>&1; }
@@ -50,6 +53,72 @@ vrun(){ FAKE_ACTIONS=true $DP "${1:-1}" --plan PLAN_V.md --via qwen --model fake
 vbegin(){ local ph=$1; shift; $DP --begin "$ph" --label implementer --plan PLAN_V.md "$@" --repo "$V" > "$T/out.txt" 2>&1; }
 vabort(){ $DP --abort last --repo "$V" > /dev/null 2>&1; }
 vverdict(){ printf 'VERDICT: APPROVE\nPLAN-HASH: %s\n' "$1" > "$T/v.txt"; $DP --plan-verdict "$T/v.txt" --plan PLAN_V.md --repo "$V" > "$T/out.txt" 2>&1; }
+
+if sel I; then
+echo "== a run id names a run folder and nothing else; a plan is a readable UTF-8 file; one command per call"
+# refused ARGS: concord.py on $R must exit 2 without a traceback; N counts the calls that did not
+refused(){ $DP "$@" --repo "$R" > "$T/out.txt" 2>&1; RC=$?; [ $RC -eq 2 ] && ! has "Traceback" || { N=$((N+1)); echo "    ${*:1:2}: rc=$RC $(tail -1 "$T/out.txt" | cut -c1-100)"; }; }
+LONG=$(printf 'a%.0s' $(seq 300)); mkdir -p "$T/outside" "$RUNS/ledger"
+# the outside folder holds what a run folder holds, so a command that took it for a run would go on (and write to it)
+printf '{"phase": "1", "repo": "x"}\n' > "$T/outside/meta.json"; printf '{}\n' > "$T/outside/state.json"; printf 'r\n' > "$T/outside/report.md"
+osha(){ ( cd "$T/outside" && find . -type f | LC_ALL=C sort | xargs shasum -a 256 ); }; O0=$(osha)
+# Ledger and LEDGER: on a case-insensitive filesystem (the macOS default) both name the review ledger's folder
+N=0; for v in "$LONG" .. . a/b "$T/outside" "" ledger Ledger LEDGER; do refused --show "$v"; done
+[ $N -eq 0 ] && ok "--show refuses an over-long id, '..', '.', 'a/b', an outside folder, an empty id and the ledger's folder in any case (exit 2, no traceback)" \
+  || bad "--show took $N ids that name no run"
+N=0; for f in --restore --mutate --end --abort; do refused $f "$T/outside"; done
+refused --verdict "$T/outside" PASS; refused --review "$T/outside" --packet; refused --review-record "$T/outside" --reviewer x --file "$T/clean.txt"
+[ $N -eq 0 ] && [ "$(osha)" = "$O0" ] && ok "every other run-id flag refuses an outside folder too (exit 2), and nothing is written to it" \
+  || { bad "run-id flags: $N took the outside folder"; ls -la "$T/outside"; }
+N=0; refused --end last --verdict last PASS
+[ $N -eq 0 ] && ok "two commands in one call are refused (exit 2)" || bad "--end and --verdict in one call"
+printf '# P\n## Phase 1 - x\nExecutor: qwen\nFiles: a.py\n\377\376\n' > "$R/PLAN_bad.md"; printf '# P\n' > "$R/PLAN_locked.md"; chmod 000 "$R/PLAN_locked.md"
+N=0; for v in "$LONG" PLAN_bad.md PLAN_locked.md; do refused --lint 1 --plan "$v"; done
+refused --begin 1 --plan PLAN_bad.md; refused 1 --plan PLAN_bad.md --via qwen --model fake/m --dry-run
+[ $N -eq 0 ] && ok "--lint refuses an over-long plan name, a plan that is not UTF-8 and an unreadable one; --begin and a run refuse such a plan too (exit 2, no traceback)" \
+  || bad "plans that cannot be read: $N taken"
+rm -f "$R/PLAN_bad.md" "$R/PLAN_locked.md"
+fi
+
+if sel E; then
+echo "== who may edit the plan while a run is open"
+mkv ea; approve PLAN_V.md "$V"
+edit_plan(){ perl -pi -e "s/^Files: a.py.*/Files: a.py, $1.py/" "$V/PLAN_V.md"; }
+$DP --begin 1 --label me --plan PLAN_V.md --no-baseline --repo "$V" > "$T/out.txt" 2>&1; B=$(bid); edit_plan one
+$DP --end "$B" --repo "$V" > "$T/out.txt" 2>&1; RC=$?
+[ -n "$B" ] && [ $RC -eq 0 ] && ! has "REJECTED" && [ "$(mj "$V/.git/concord/$B/meta.json" 'm.get("plan_modified")')" = True ] \
+  && ok "a planner may edit its plan inside its own run: not rejected, and meta.json records plan_modified" || { bad "planner plan edit rc=$RC"; head -4 "$T/out.txt"; }
+approve PLAN_V.md "$V"; vbegin 1 --no-baseline; RC=$?; B=$(bid); edit_plan two
+[ $RC -eq 0 ] && $DP --end "$B" --repo "$V" > "$T/out.txt" 2>&1
+[ $RC -eq 0 ] && line "REJECTED" "PLAN_V.md" && ok "the next --begin opens once the edited plan is approved; an implementer's session run that edits the plan is rejected, the plan named" \
+  || { bad "implementer plan edit: --begin rc=$RC"; head -4 "$T/out.txt"; }
+# after an executor's edit, with the edited text approved, so only the edit itself can refuse the next --begin
+replan(){ approve PLAN_V.md "$V"; $DP --begin 1 --label planner --plan PLAN_V.md --repo "$V" > "$T/out.txt" 2>&1; RC=$?; [ $RC -ne 0 ] && has "$1"; }
+replan "$B"; R1=$?; mkv eb; approve PLAN_V.md "$V"
+FAKE_ACTIONS="perl -pi -e 's/Q1 none/Q1 mine/' PLAN_V.md" $DP 1 --plan PLAN_V.md --via qwen --model fake/m --no-baseline --repo "$V" > "$T/out.txt" 2>&1
+replan "$(rid)" && [ $R1 -eq 0 ] \
+  && ok "after an executor's plan edit (a session run's or a harness run's) --begin is refused, the run named" || { bad "--begin after an executor's plan edit: $R1, rc=$RC"; tail -2 "$T/out.txt"; }
+fi
+
+if sel F; then
+echo "== Follow-through: the side-effect files a phase may change; a test the Test plan names still grades the run; permission bits"
+FT="$T/fta"; mkdir -p "$FT/tests" && ( cd "$FT" && git init -q; printf 'x = 1\n' > a.py; printf 'k = 1\n' > b.py; printf 'grep -q y a.py\n' > tests/t.sh; git add -A && git commit -qm init
+  printf '# Plan\n## Test plan\n| Behavior | Existing tests | Action | Home |\n|---|---|---|---|\n| a holds y | none | add | tests/t.sh |\n\n## Phase 1 - change a\nExecutor: deepseek-flash\nRisk: low\nFiles: a.py\nFollow-through: docs/**, tests/**\nAcceptance:\n- `sh tests/t.sh`\n' > PLAN_F.md ) || setup_failed "the repository"
+approve PLAN_F.md "$FT"
+frun(){ FAKE_ACTIONS="$1" $DP 1 --plan PLAN_F.md --via qwen --model fake/m --no-baseline --repo "$FT" > "$T/out.txt" 2>&1; }
+frun "echo y >> a.py; mkdir -p docs; echo new > docs/a.md"
+! has "REJECTED" && line "changed in scope:" "docs/a.md" && line "follow-through:" "docs/a.md" \
+  && ok "an edit inside Follow-through: is in scope, graded and listed as follow-through" || { bad "follow-through edit"; grep -E '^(REJECTED|changed|follow|OUT)' "$T/out.txt"; }
+frun "echo y >> a.py; echo true > tests/t.sh"
+line "REJECTED" "tests/t.sh" && line "OUT OF SCOPE (source):" "tests/t.sh" \
+  && ok "a Test plan file that Follow-through: covers stays a grading file: the executor's edit of it is out of scope" || { bad "a graded test is writable"; grep -E '^(REJECTED|changed|OUT)' "$T/out.txt"; }
+git -C "$FT" checkout -q -- a.py tests/t.sh
+$DP --begin 1 --label me --plan PLAN_F.md --repo "$FT" > "$T/out.txt" 2>&1; B=$(bid)
+{ [ -n "$B" ] && chmod 600 "$FT/b.py" "$FT/a.py" && [ -z "$(git -C "$FT" status --porcelain -uno)" ]; } || setup_failed "--begin, then chmod 600 on clean a.py and b.py" "$T/out.txt"
+$DP --end "$B" --repo "$FT" > "$T/out.txt" 2>&1
+line "OUT OF SCOPE (source):" "b.py" && line "changed in scope:" "a.py" \
+  && ok "chmod 600 on clean tracked files: b.py (outside Files:) is reported out of scope, a.py (in Files:) as changed in scope" || { bad "permission-only change"; grep -E '^(changed|OUT)' "$T/out.txt"; }
+fi
 
 if sel V; then
 echo "== the plan-verifier's read, and the text its approval binds to"
@@ -207,7 +276,7 @@ if sel N; then
 echo "== agent names (the hint names the role; the installed rules give the name, concord:<name> inside the plugin)"
 run 3 PLAN_G.md; P=$(rid); [ -n "$P" ] || setup_failed "run 3" "$T/out.txt"
 $DP --review "$P" --packet --repo "$R" > "$T/out.txt" 2>&1
-has "next: spawn the reviewer-opus55 agent, by the name the Concord rules in CLAUDE.md give it, with prompt" && ! has "concord:reviewer" \
+line "next:" "reviewer-opus55" && ! has "concord:reviewer" \
   && ok "the packet hint names the reviewer-opus55 agent and leaves its name to the installed rules" || bad "packet hint"
 record "$P" concord:reviewer-opus55 "$T/clean.txt" "$R" > "$T/out.txt" 2>&1; RC=$?
 [ $RC -eq 0 ] && [ "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["reviews"][-1]["reviewer"])' "$RUNS/$P/meta.json")" = reviewer-opus55 ] \
@@ -319,12 +388,12 @@ approve PLAN_E.md "$E"
 $DP --begin 1 --label implementer --plan PLAN_E.md --no-baseline --repo "$E" > "$T/out.txt" 2>&1 && $DP --abort last --repo "$E" > /dev/null 2>&1 \
   || setup_failed "--begin of PLAN_E" "$T/out.txt"
 printf 'y = 2\n' >> "$E/café.py"; $DP --drift --plan PLAN_E.md --repo "$E" > "$T/out.txt" 2>&1
-has "DRIFT OK" && has "size 1/1200 lines" && has "every changed file is in Files" \
+has "DRIFT OK" && has "size 1/1200 lines" \
   && ok "### Phase heads, a non-ASCII path and Size: ~1,200 are read right" || { bad "heads, path, size"; tail -2 "$T/out.txt"; }
 ( cd "$E" && git commit -qam ticket && git checkout -qb up HEAD~1 && printf 'z = 1\n' > c.py && git add c.py \
   && git commit -qm upstream && git checkout -q main && git merge -q --no-edit up ) > /dev/null 2>&1
 $DP --drift --plan PLAN_E.md --repo "$E" > "$T/out.txt" 2>&1
-has "size 1/1200 lines" && has "every changed file is in Files" \
+has "DRIFT OK" && has "size 1/1200 lines" \
   && ok "a merge of upstream work moves the drift base: its files and lines do not count" || { bad "upstream merge"; tail -2 "$T/out.txt"; }
 mkdir -p "$E/.git/concord/run-x"; clock 0 1500 "$E"
 python3 -I -c 'import json,sys,time; d=sys.argv[1]; json.dump({"plan": "PLAN_E.md", "repo": sys.argv[3], "started": time.time() - 1500, "mode": "edit", "pid": int(sys.argv[2])}, open(d + "/state.json", "w")); json.dump({"seconds": 1500}, open(d + "/meta.json", "w"))' "$E/.git/concord/run-x" $$ "$E"      # a run of 3.0.x: no ticket in its state

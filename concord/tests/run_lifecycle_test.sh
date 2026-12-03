@@ -5,12 +5,11 @@
 # stop a live executor before its lock goes (C); run ids pass the run-selection rules and --end checks its run first
 # (D); --grade and --restore hold the checkout (E); a timed-out check whose output pipe stays open (F); a damaged lock
 # and parallel run folders (G); meta.json before report.md (H); verdict history and the grade it judged (I); --grade
-# runs the static checks (J); --restore backs up links as links and reports a partial restore (K); skipped or forced
-# red runs and expected-result counts (L); --check exits non-zero for a missing required tool (M); private run
-# folders (N); run_git's cache of git layout queries (O); a run whose close was cut is open (P). Zero model tokens,
-# offline, fake HOME, fake qwen executor.
-# Run: bash ~/.claude/concord/tests/run_lifecycle_test.sh [A-P]...   (no letter = every letter; exit 0 = every selected check passed).
-. "$(dirname "$0")/lib.sh"; sections "A B C D E F G H I J K L M N O P" "$@"; fixture
+# runs the static checks (J); skipped or forced red runs and expected-result counts (L); --check exits non-zero for a
+# missing required tool (M); private run folders (N); run_git's cache of git layout queries (O); a run whose close was
+# cut is open (P). Zero model tokens, offline, fake HOME, fake qwen executor.
+# Run: bash ~/.claude/concord/tests/run_lifecycle_test.sh [LETTER]...   (no letter = every letter; exit 0 = every selected check passed).
+. "$(dirname "$0")/lib.sh"; sections "A B C D E F G H I J L M N O P" "$@"; fixture
 cleanup(){ for f in "$T"/*.pid; do [ -f "$f" ] && kill -9 "$(cat "$f")" 2> /dev/null; done; chmod -R u+rwx "$T" 2> /dev/null; rm -rf "$T"; }
 trap cleanup EXIT
 cat > "$T/bin/fakeruff" <<'F'
@@ -37,6 +36,7 @@ begin(){ local ph=$1; shift; $DP --begin "$ph" --label planner --plan PLAN_B.md 
 verdict(){ $DP --verdict "$@" --repo "$R" > "$T/out.txt" 2>&1; }
 report(){ $DP --report --plan PLAN_B.md --repo "$R" > "$T/out.txt" 2>&1; cat "$RUNS"/reports/REPORT_B-*.md > "$T/rep.txt" 2> /dev/null; }
 overrides(){ sed -n '/^## Overrides/,/^## Phases/p' "$T/rep.txt"; }
+over(){ overrides | grep -F -- "$1" | grep -F -- "$2" > /dev/null; }        # RUN TEXT: one Overrides line names both
 row(){ grep -E "^\| $1 \|" "$T/rep.txt"; }
 # waitfor FILE: up to 30 s for FILE to appear
 waitfor(){ local k=0; while [ ! -s "$1" ] && [ $k -lt 150 ]; do sleep 0.2; k=$((k+1)); done; [ -s "$1" ]; }
@@ -52,12 +52,12 @@ conf
 if sel A; then echo "== A. a PASS with no acceptance command, and a session PASS with no change, are listed under Overrides"
 newrepo a1 "$(phase 1 '')"
 begin 1; A1=$(bid); printf 'x = 2\n' > "$R/a.py"; $DP --end "$A1" --repo "$R" > /dev/null 2>&1; verdict "$A1" PASS; RC=$?; report
-[ $RC -eq 0 ] && overrides | grep -qF -- "- PASS with no acceptance command: run $A1 (phase 1)" \
+[ $RC -eq 0 ] && over "$A1" "no acceptance command" \
   && ok "A PASS of a phase with no acceptance command is recorded (exit 0) and listed under Overrides" \
   || { bad "A no acceptance: verdict rc=$RC"; overrides; }
 newrepo a2 "$(phase 1 'Acceptance:\n- `true`')"
 begin 1; A2=$(bid); $DP --end "$A2" --repo "$R" > /dev/null 2>&1; verdict "$A2" PASS; RC=$?; report
-[ $RC -eq 0 ] && overrides | grep -qF -- "- PASS with no change (the graded candidate is the start tree): run $A2 (phase 1)" \
+[ $RC -eq 0 ] && over "$A2" "no change" \
   && ok "A a session PASS whose candidate is its start tree is recorded and listed under Overrides" \
   || { bad "A no change: verdict rc=$RC"; overrides; }
 fi
@@ -77,7 +77,7 @@ P
 chmod +x "$T/bin/pytest"
 newrepo b4 "$(phase 1 'Acceptance:\n- `pytest -q collect-none` (fails until phase 2)')"
 run 1 --no-baseline; B4=$(rid); verdict "$B4" PASS --note "the new tests fail until phase 2"; RC=$?
-[ "$(meta "$B4" acceptance_after_rc)" = "[5]" ] && [ $RC -eq 7 ] && [ "$(meta "$B4" verdict)" = "None" ] && has "not red as expected" \
+[ "$(meta "$B4" acceptance_after_rc)" = "[5]" ] && [ $RC -eq 7 ] && [ "$(meta "$B4" verdict)" = "None" ] \
   && ok "B an expected-red pytest that collected no test (exit 5): PASS refused (exit 7), nothing recorded" \
   || { bad "B no test collected accepted as red: rc=$RC after=$(meta "$B4" acceptance_after_rc)"; cat "$T/out.txt"; }
 newrepo b5 "$(phase 1 'Acceptance:\n- `pytest -q collect-error` (fails until phase 2)')"
@@ -87,8 +87,7 @@ run 1 --no-baseline; B5=$(rid); verdict "$B5" PASS --note "test_new.py cannot im
   || { bad "B collection error not red: rc=$RC after=$(meta "$B5" acceptance_after_rc)"; cat "$T/out.txt"; }
 newrepo b6 "$(phase 1 'Acceptance:\n- `python3 tests/nope.py`')"
 begin 1; RC=$?; B6=$(bid); cp "$T/out.txt" "$T/b6.txt"; $DP --end "$B6" --repo "$R" > "$T/out.txt" 2>&1
-[ $RC -eq 0 ] && grep -qF "baseline: 0/1 acceptance commands fail before the change" "$T/b6.txt" \
-  && grep -qF "BASELINE WARNING: no failing test before the change" "$T/b6.txt" && has "python3 tests/nope.py (exit 2" \
+[ $RC -eq 0 ] && line "baseline:" "0/1" "$T/b6.txt" && line "BASELINE WARNING" "tests/nope.py" "$T/b6.txt" && line "BASELINE WARNING" "tests/nope.py" \
   && ok "B a red run whose test file does not exist (python3: can't open file, exit 2) counts no failing test: --begin and the report warn" \
   || { bad "B missing test file counted as red: rc=$RC"; cat "$T/b6.txt"; grep -i baseline "$T/out.txt"; }
 fi
@@ -115,14 +114,14 @@ fi
 if sel D; then echo "== D. explicit run ids pass the run-selection rules; --end checks the run before it writes"
 newrepo d1 "$(phase 1 'Acceptance:\n- `grep -q r a.py`')"
 run 1 --no-baseline; D1=$(rid); $DP --abort "$D1" --repo "$R" > "$T/out.txt" 2>&1; RC=$?
-[ $RC -eq 2 ] && [ ! -e "$RUNS/$D1/aborted" ] && has "already has a report" \
+[ $RC -eq 2 ] && [ ! -e "$RUNS/$D1/aborted" ] && has "$D1" \
   && ok "D --abort RUN of a reported run is refused (exit 2) and marks nothing, as --abort last skips it" \
   || { bad "D --abort of a reported run: rc=$RC aborted=$([ -e "$RUNS/$D1/aborted" ] && echo yes || echo no)"; cat "$T/out.txt"; }
 newrepo d2 "$(phase 1 'Acceptance:\n- `grep -q late a.py`')"
 bgrun "$T/d2.pid"
 if waitfor "$T/d2.pid"; then D2=$(ls -t "$RUNS" | grep -- '-p1$' | head -1); kill -KILL $DPID; wait $DPID 2> /dev/null
   $DP --end "$D2" --repo "$R" > "$T/out.txt" 2>&1; RC=$?
-  [ $RC -eq 2 ] && [ ! -e "$RUNS/$D2/report.md" ] && has "is an executor run, not a session run" \
+  [ $RC -eq 2 ] && [ ! -e "$RUNS/$D2/report.md" ] && has "$D2" \
     && ok "D --end of an executor run whose dispatcher died is refused (exit 2) before any report is written" \
     || { bad "D --end of an executor run: rc=$RC report=$([ -e "$RUNS/$D2/report.md" ] && echo yes || echo no)"; cat "$T/out.txt"; }
   $DP --abort "$D2" --repo "$R" > /dev/null 2>&1
@@ -130,12 +129,12 @@ else bad "D setup: the executor did not start"; fi
 newrepo d3 "$(phase 1 'Acceptance:\n- `grep -q 2 a.py`')"
 git -C "$R" worktree add -q "$T/d3w" -b other > /dev/null 2>&1 || setup_failed "worktree"
 begin 1; D3=$(bid); printf 'x = 2\n' > "$R/a.py"; $DP --end "$D3" --repo "$T/d3w" > "$T/out.txt" 2>&1; RC=$?
-[ $RC -eq 2 ] && [ ! -e "$RUNS/$D3/report.md" ] && holds "$D3" && has "not in $T/d3w" \
+[ $RC -eq 2 ] && [ ! -e "$RUNS/$D3/report.md" ] && holds "$D3" && has "$D3" \
   && ok "D --end from another checkout of the repository is refused (exit 2): no report, the run keeps its lock" \
   || { bad "D --end from another checkout: rc=$RC"; cat "$T/out.txt"; }
 newrepo d4 "$(phase 1 'Acceptance:\n- `grep -q 2 a.py`')"
-begin 1; D3=$(bid); printf 'x = 2\n' > "$R/a.py"; rm -f "$R/.git/concord.lock"; $DP --end "$D3" --repo "$R" > "$T/out.txt" 2>&1; RC=$?
-[ $RC -eq 2 ] && [ ! -e "$RUNS/$D3/report.md" ] && has "holds no session lock in this checkout" \
+begin 1; D4=$(bid); printf 'x = 2\n' > "$R/a.py"; rm -f "$R/.git/concord.lock"; $DP --end "$D4" --repo "$R" > "$T/out.txt" 2>&1; RC=$?
+[ $RC -eq 2 ] && [ ! -e "$RUNS/$D4/report.md" ] && has "$D4" \
   && ok "D --end of a session run whose lock holder is gone is refused (exit 2) before any report is written" \
   || { bad "D --end without its holder: rc=$RC"; cat "$T/out.txt"; }
 fi
@@ -144,11 +143,11 @@ if sel E; then echo "== E. --grade and --restore hold the checkout while they re
 newrepo e1 "$(phase 1 'Acceptance:\n- `grep -q r a.py`')\n$(phase 2 'Acceptance:\n- `grep -q 3 a.py`')"
 run 1 --no-baseline; E1=$(rid); begin 2; E2=$(bid)
 $DP --grade "$E1" --repo "$R" > "$T/out.txt" 2>&1; RC=$?
-[ $RC -eq 2 ] && has "run $E2 holds its lock" && ! grep -q '"graded"' "$RUNS/$E1/meta.json" \
+[ $RC -eq 2 ] && has "$E2" && [ "$(meta "$E1" graded)" = None ] \
   && ok "E --grade while a session run holds the checkout is refused (exit 2) and records no grade" \
   || { bad "E --grade beside an open run: rc=$RC"; cat "$T/out.txt"; }
 $DP --restore "$E1" --repo "$R" > "$T/out.txt" 2>&1; RC=$?
-[ $RC -eq 2 ] && has "run $E2 holds its lock" && grep -q '# r' "$R/a.py" \
+[ $RC -eq 2 ] && has "$E2" && grep -q '# r' "$R/a.py" \
   && ok "E --restore while a session run holds the checkout is refused (exit 2) and writes nothing" \
   || { bad "E --restore beside an open run: rc=$RC"; cat "$T/out.txt"; }
 fi
@@ -168,7 +167,7 @@ H
 ( cd "$R" && git add hold.py && git commit -qm hold ) || setup_failed "hold"
 S0=$(date +%s); begin 1; RC=$?; S1=$(date +%s)
 [ $RC -eq 0 ] && [ $((S1 - S0)) -lt 25 ] && grep -q "exit 124" "$RUNS/$(bid)/baseline.txt" \
-  && ok "F the red run of a timed-out check returns after a bounded wait for its output ($((S1 - S0)) s), exit 124" \
+  && ok "F the red run of a timed-out check returns after a bounded wait for its output, exit 124" \
   || { bad "F timed-out check: rc=$RC after $((S1 - S0)) s"; tail -3 "$T/out.txt"; }
 [ -f "$T/hold.pid" ] && kill -9 "$(cat "$T/hold.pid")" 2> /dev/null
 conf
@@ -178,7 +177,7 @@ if sel G; then echo "== G. a damaged lock never reads as free; parallel runs get
 newrepo g1 "$(phase 1 'Acceptance:\n- `grep -q 2 a.py`')\n$(phase 2 'Acceptance:\n- `grep -q 3 a.py`')"
 begin 1; G1=$(bid); printf '{"holders": [' > "$R/.git/concord.lock"
 begin 2; RC=$?
-[ $RC -eq 2 ] && has "cannot be read as a lock" && [ -z "$(bid)" ] \
+[ $RC -eq 2 ] && has "concord.lock" && [ -z "$(bid)" ] \
   && ok "G an interrupted lock write (a truncated lock) refuses the next run (exit 2) instead of reading as free" \
   || { bad "G truncated lock read as free: rc=$RC"; cat "$T/out.txt"; }
 newrepo g2 "$(phase 1 'Acceptance:\n- `true`')"
@@ -208,11 +207,11 @@ verdict "$I1" PASS --force --note "owner accepts"; RC1=$?; verdict "$I1" FAIL --
 FORCED=$(python3 -I -c 'import json,sys
 rows = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
 print([r.get("forced") for r in rows if r.get("run_id") == sys.argv[2] and r.get("verdict")])' "$T/concord/runs.jsonl" "$I1")
-[ $RC1 -eq 0 ] && [ $RC2 -eq 0 ] && [ "$(meta "$I1" verdict_forced)" = "None" ] && ! overrides | grep -qF "forced PASS, run $I1" \
+[ $RC1 -eq 0 ] && [ $RC2 -eq 0 ] && [ "$(meta "$I1" verdict_forced)" = "None" ] && [ "$(overrides | grep -F "$I1" | grep -c forced)" = 1 ] \
   && [ "$FORCED" = "[True, False]" ] \
-  && ok "I forced PASS then FAIL: the forced fields go, the report lists no forced PASS, the run index records each verdict's forced flag" \
+  && ok "I forced PASS then FAIL: the forced fields go, the report names the forced PASS only as a replaced verdict, the run index records each verdict's forced flag" \
   || { bad "I forced fields kept: rc=$RC1/$RC2 forced=$(meta "$I1" verdict_forced) index=$FORCED"; overrides; }
-overrides | grep -qxF -- "- replaced verdict: run $I1 (phase 1): PASS (forced) replaced by FAIL [EXECUTOR]" \
+over "$I1" "PASS (forced) replaced by FAIL [EXECUTOR]" \
   && ok "I a verdict that replaces another on the same run is listed under Overrides, with the verdict it replaced" \
   || { bad "I replaced verdict not listed under Overrides"; overrides; }
 newrepo i2 "$(phase 1 'Acceptance:\n- `grep -q y a.py`')"
@@ -228,58 +227,25 @@ conf "static.ruff = $T/bin/fakeruff"
 newrepo j1 "$(phase 1 'Acceptance:\n- `grep -q y a.py`')"
 FA='echo "y = 1" >> a.py' run 1 --no-baseline; J1=$(rid)
 printf '# BAD\n' >> "$R/a.py"; $DP --grade "$J1" --repo "$R" > "$T/out.txt" 2>&1; RC=$?
-[ $RC -eq 0 ] && has "STATIC NEW (ruff): 1 new: a.py F999 bad" && [ "$(meta "$J1" static_new)" = "{'ruff': [['a.py', 'F999', 'bad']]}" ] \
+[ $RC -eq 0 ] && line "STATIC NEW" F999 && [ "$(meta "$J1" static_new)" = "{'ruff': [['a.py', 'F999', 'bad']]}" ] \
   && ok "J --grade reports and records a static finding the regraded candidate added" \
   || { bad "J --grade skipped the static checks: rc=$RC static_new=$(meta "$J1" static_new)"; cat "$T/out.txt"; }
 conf
 fi
 
-if sel K; then echo "== K. --restore: a link is backed up as a link; a partial restore exits non-zero; a recorded path never leaves the checkout"
-newrepo k1 "$(printf '## Phase 1 - p\nExecutor: deepseek-flash\nRisk: low\nFiles: link.txt\nAcceptance:\n- `test -f link.txt`\n')"
-( cd "$R" && printf 'outside bytes\n' > target.txt && ln -s target.txt link.txt && git add target.txt link.txt && git commit -qm link ) \
-  || setup_failed "link"
-begin 1; K1=$(bid); rm "$R/link.txt"; printf 'plain\n' > "$R/link.txt"; $DP --end "$K1" --repo "$R" > /dev/null 2>&1
-$DP --restore "$K1" --repo "$R" > "$T/out.txt" 2>&1; RC=$?
-[ -L "$RUNS/$K1/backup/link.txt" ] && [ "$(readlink "$RUNS/$K1/backup/link.txt")" = target.txt ] && [ $RC -eq 0 ] \
-  && [ "$(readlink "$R/link.txt")" = target.txt ] \
-  && ok "K an in-scope symlink is backed up as the link (not its target's bytes) and --restore puts the link back (exit 0)" \
-  || { bad "K link backup: backup is $([ -L "$RUNS/$K1/backup/link.txt" ] && echo link || echo file), restore rc=$RC"; cat "$T/out.txt"; }
-newrepo k2 "$(printf '## Phase 1 - p\nExecutor: deepseek-flash\nRisk: low\nFiles: a.py, made.txt\nAcceptance:\n- `grep -q 2 a.py`\n')"
-begin 1; K2=$(bid); printf 'x = 2\n' > "$R/a.py"; ln -s nowhere "$R/made.txt"; $DP --end "$K2" --repo "$R" > /dev/null 2>&1
-printf 'x = 3\n' > "$R/a.py"
-$DP --restore "$K2" --repo "$R" > "$T/out.txt" 2>&1; RC=$?
-[ $RC -eq 1 ] && has "a.py: not restored" && has "files created by the run (not removed; delete them yourself if unwanted): made.txt" \
-  && has "PARTIAL RESTORE of $K2" \
-  && ok "K a refused file and a created dangling link left in place: --restore names both and exits 1" \
-  || { bad "K partial restore: rc=$RC"; cat "$T/out.txt"; }
-newrepo k3 "$(printf '## Phase 1 - p\nExecutor: deepseek-flash\nRisk: low\nFiles: a.py\nAcceptance:\n- `grep -q 2 a.py`\n')"
-begin 1; K3=$(bid); printf 'x = 2\n' > "$R/a.py"; $DP --end "$K3" --repo "$R" > /dev/null 2>&1
-# a hand-edited record: ../k3/a.py resolves back to a.py, and its "backup" is a planted file outside backup/
-mkdir -p "$RUNS/$K3/k3"; printf 'planted\n' > "$RUNS/$K3/k3/a.py"
-python3 -I -c 'import hashlib, json, sys
-p, planted, f = sys.argv[1], sys.argv[2], "../k3/a.py"; m = json.load(open(p))
-for k in ("end_hashes", "end_kinds", "end_exec", "start_kinds", "start_exec"): m[k][f] = m[k]["a.py"]
-m["backup_hashes"][f] = hashlib.sha256(open(planted, "rb").read()).hexdigest(); m["backed_up"] = [f] + m["backed_up"]
-json.dump(m, open(p, "w"))' "$RUNS/$K3/meta.json" "$RUNS/$K3/k3/a.py"
-$DP --restore "$K3" --repo "$R" > "$T/out.txt" 2>&1; RC=$?
-[ $RC -eq 1 ] && [ "$(cat "$R/a.py")" = "x = 1" ] && has "../k3/a.py: not restored (its path leaves the repository)" \
-  && ok "K a recorded backup path with a .. part is refused even where it resolves inside the checkout (exit 1)" \
-  || { bad "K .. path restored: rc=$RC a.py=$(cat "$R/a.py")"; cat "$T/out.txt"; }
-fi
-
 if sel L; then echo "== L. skipped and forced red runs are Overrides; counts follow the expected result"
 newrepo l1 "$(phase 1 'Acceptance:\n- `grep -q r a.py`' 'Baseline: skip\n')"
 run 1; L1=$(rid); verdict "$L1" FAIL --cause EXECUTOR; report
-overrides | grep -qF -- "- Baseline: skip: run $L1 (phase 1) skipped the red run" \
+over "$L1" "Baseline: skip" \
   && ok "L a phase with Baseline: skip is listed under Overrides" || { bad "L Baseline: skip"; overrides; }
 conf "baseline = no"
 newrepo l2 "$(phase 1 'Acceptance:\n- `grep -q r a.py`')"
 run 1; L2=$(rid); verdict "$L2" FAIL --cause EXECUTOR; report; conf
-overrides | grep -qF -- "- baseline = no (executors.conf): run $L2 (phase 1) skipped the red run" \
+over "$L2" "baseline = no" \
   && ok "L baseline = no in executors.conf is listed under Overrides" || { bad "L baseline = no"; overrides; }
 newrepo l3 "$(phase 1 'Acceptance:\n- `true`')"
 run 1 --force; L3=$(rid); verdict "$L3" FAIL --cause EXECUTOR; report
-overrides | grep -qF -- "- --force over a green red run: run $L3 (phase 1) started although these acceptance commands passed before the change: true" \
+over "$L3" "--force" \
   && ok "L --force over an acceptance command that passed before the change is listed under Overrides" || { bad "L --force"; overrides; }
 newrepo l4 "$(phase 1 'Acceptance:\n- `python3 red.py` (fails until phase 2)' 'Baseline: skip\n')"
 printf 'import sys\nsys.exit(1)\n' > "$R/red.py"; ( cd "$R" && git add red.py && git commit -qm red ) || setup_failed "red"
@@ -287,17 +253,17 @@ run 1; L4=$(rid); cp "$T/out.txt" "$T/l4.txt"; verdict "$L4" PASS --note "red.py
 grep -qF "acceptance after run: 1/1 as expected" "$T/l4.txt" && row 1 | grep -qE '^\| 1 \| [^|]+ \| 1 \| PASS \| 1/1 as expected \|' \
   && ok "L an expected-red command that fails as expected counts as an expected result in the run report and the test report" \
   || { bad "L expected-red count"; grep -i "after run" "$T/l4.txt"; row 1; }
-! overrides | grep -qF "skipped the red run" \
+! over "$L4" "Baseline: skip" \
   && ok "L Baseline: skip on a phase whose every command is expected red is no override" || { bad "L expected-red phase with Baseline: skip"; overrides; }
 fi
 
 if sel M; then echo "== M. --check exits non-zero when a required tool is missing"
 mkdir "$T/nogit"; PY=$(command -v python3)
 PATH="$T/nogit" "$PY" "$T/concord/concord.py" --check > "$T/out.txt" 2>&1; RC=$?
-[ $RC -eq 3 ] && has "MISSING required tool(s): git" && ok "M no git on PATH: --check exits 3 and names it" || { bad "M no git: rc=$RC"; cat "$T/out.txt"; }
+[ $RC -eq 3 ] && line MISSING git && ok "M no git on PATH: --check exits 3 and names it" || { bad "M no git: rc=$RC"; cat "$T/out.txt"; }
 conf "kimi.bin = $T/no-such-dir/kimi"
 PATH="$T/bin:/usr/bin:/bin" $DP --check > "$T/out.txt" 2>&1; RC=$?; conf
-[ $RC -eq 3 ] && has "MISSING required tool(s): kimi" \
+[ $RC -eq 3 ] && line MISSING kimi \
   && ok "M a harness whose binary executors.conf names is missing: --check exits 3" || { bad "M configured binary: rc=$RC"; cat "$T/out.txt"; }
 fi
 

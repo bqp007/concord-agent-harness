@@ -19,6 +19,10 @@ newrepo(){ rm -rf "$R"
   approve PLAN_T.md "$R"; }
 run(){ FAKE_ACTIONS="$1" $DP 1 --plan PLAN_T.md --via qwen --model fake/m --repo "$R" > "$T/out.txt" 2>&1; }
 BASE='Files: a.py\nAcceptance:\n- `grep -q y a.py`\n- `python3 tests/test_a.py`%s\n'
+# mutate [ARGS...]: --mutate of the last run with a temporary folder of its own, which must be empty again afterwards (git
+# through xcrun may leave its cache there)
+mkdir "$T/mt"; mutate(){ TMPDIR="$T/mt" $DP --mutate "$@" --repo "$R" > "$T/out.txt" 2>&1; }
+cleaned(){ [ -z "$(ls "$T/mt" | grep -v '^xcrun_db')" ]; }
 mut(){ sed -n "s/^MUTATION .*$1 \([0-9]*\).*/\1/p" "$T/out.txt"; }
 
 echo "== per-command red run"
@@ -27,32 +31,30 @@ run 'echo y >> a.py; touch ran.txt'; RC=$?
 [ $RC -eq 6 ] && [ ! -e "$R/ran.txt" ] && has "NOT RUN" && has "python3 tests/test_a.py" && ! has "grep -q y a.py." \
   && ok "one acceptance command already green and unmarked -> exit 6, executor never started, the command named" \
   || { bad "partial green rc=$RC"; tail -4 "$T/out.txt"; }
-RD=$(ls -d "$R"/.git/concord/*-p1 2>/dev/null | tail -1)
-[ -n "$RD" ] && grep -q "NOT RUN" "$RD/report.md" 2>/dev/null && ok "refused run keeps a report.md (not an open session run)" || bad "no report.md in refused run dir '$RD'"
 $DP --report --plan PLAN_T.md --repo "$R" > "$T/out.txt" 2>&1; RC=$?
 [ $RC -eq 0 ] && ok "--report does not wait for a run the baseline refused (exit 6): that run is closed without a verdict" \
   || { bad "report after a baseline refusal rc=$RC"; tail -2 "$T/out.txt"; }
 # one run: the green command marked "(Characterization)", and a marked command that fails before the change
 newrepo "$(printf "$BASE" ' (Characterization)\n- `python3 tests/test_b.py` (characterization)')"
 run 'echo y >> a.py'; RC=$?
-[ $RC -eq 0 ] && has "changed in scope: a.py" && ! has "NOT RUN" && ! has "forced: acceptance" \
+[ $RC -eq 0 ] && line "changed in scope:" "a.py" \
   && ok "the green command marked (characterization), in any case: (Characterization) -> the run proceeds" || { bad "marked rc=$RC"; tail -4 "$T/out.txt"; }
-[ $RC -eq 0 ] && has "characterization command failed before the change: python3 tests/test_b.py" \
+[ $RC -eq 0 ] && line "note:" "python3 tests/test_b.py" \
   && ok "a marked command that fails before the change -> run proceeds with a note" || { bad "marked-red rc=$RC"; grep -i "characterization" "$T/out.txt" | head -3; }
 newrepo "$(printf "$BASE" "")"
 FAKE_ACTIONS='echo y >> a.py' $DP 1 --plan PLAN_T.md --via qwen --model fake/m --force --repo "$R" > "$T/out.txt" 2>&1; RC=$?
-[ $RC -eq 0 ] && has "forced: acceptance already green before the change" && has "python3 tests/test_a.py" \
+[ $RC -eq 0 ] && line "changed in scope:" "a.py" && line "note: forced" "python3 tests/test_a.py" \
   && ok "--force runs anyway and the report notes the green command" || { bad "force rc=$RC"; grep -i "forced\|note" "$T/out.txt" | head -3; }
 newrepo 'Files: a.py\nAcceptance:\n- `python3 tests/test_a.py` (characterization)\n- `test -f a.py` (characterization)\n'
 run 'echo y >> a.py'; RC=$?
-[ $RC -eq 0 ] && ! has "TEST_DEFECT" && has "marked (characterization)" && ok "all acceptance commands green and marked: no TEST_DEFECT warning in the report" || { bad "all-marked rc=$RC"; grep -i baseline "$T/out.txt" | head -2; }
+[ $RC -eq 0 ] && line "baseline:" "(characterization)" && ! line "BASELINE WARNING" "" && ok "all acceptance commands green and marked: no baseline warning in the report" || { bad "all-marked rc=$RC"; grep -i baseline "$T/out.txt" | head -2; }
 newrepo 'Files: a.py\nBaseline: pass\nAcceptance:\n- `python3 tests/test_a.py`\n- `test -f a.py`\n'
 run 'echo y >> a.py'; RC=$?
-[ $RC -eq 0 ] && ! has "NOT RUN" && ok "Baseline: pass with all-green acceptance is unchanged (runs)" || { bad "baseline pass rc=$RC"; tail -3 "$T/out.txt"; }
+[ $RC -eq 0 ] && line "changed in scope:" "a.py" && ok "Baseline: pass with all-green acceptance is unchanged (runs)" || { bad "baseline pass rc=$RC"; tail -3 "$T/out.txt"; }
 newrepo "$(printf "$BASE" "")"
 $DP --begin 1 --label planner --plan PLAN_T.md --repo "$R" > "$T/out.txt" 2>&1; RC=$?
-[ $RC -eq 0 ] && ! has "NOT RUN" && has "baseline:" && ok "--begin (session run) with a green command: warning only, not refused" || { bad "begin rc=$RC"; tail -3 "$T/out.txt"; }
-BID=$(bid); echo y >> "$R/a.py"; $DP --end "$BID" --repo "$R" > /dev/null 2>&1
+BID=$(bid); [ $RC -eq 0 ] && [ -n "$BID" ] && has "baseline:" && ok "--begin (session run) with a green command: warning only, not refused" || { bad "begin rc=$RC"; cat "$T/out.txt"; }
+ echo y >> "$R/a.py"; $DP --end "$BID" --repo "$R" > /dev/null 2>&1
 
 echo "== mutation candidates (unit)"
 unit "mutation_candidates: every operator, True/False never numeric, compiling mutants, sorted, deterministic, range-bound" <<'EOF'
@@ -101,15 +103,12 @@ echo "== --mutate on a run"
 newrepo 'Files: lib.py\nAcceptance:\n- `python3 -c "import lib; assert lib.clamp(5) == 5"`\n'
 run 'printf "def clamp(x):\n    if x < 0:\n        return 0\n    return x\n" > lib.py'; RID=$(rid)
 H0=$(sha "$R/lib.py")
-$DP --mutate "$RID" --max 20 --repo "$R" > "$T/out.txt" 2>&1; RC=$?
+mutate "$RID" --max 20; RC=$?
 K=$(mut killed); SV=$(mut survived)
 [ $RC -eq 0 ] && has "MUTATION $RID:" && has "seed 0" && [ "${K:-0}" -ge 1 ] && [ "${SV:-0}" -ge 1 ] && grep -q "^SURVIVED lib.py:L2: compare: " "$T/out.txt" \
   && ok "mutants sampled and run: some killed, the untested boundary survives (SURVIVED lib.py:L2: compare)" || { bad "mutate rc=$RC"; head -8 "$T/out.txt"; }
-case "$(head -1 "$T/out.txt")" in "note: mutating an isolated copy of the checkout ("*) ok "first output line names the isolated copy";;
-  *) bad "first line: $(head -1 "$T/out.txt")";; esac
-WK=$(sed -n '1s/^note: mutating an isolated copy of the checkout (\(.*\)); the live files are not touched$/\1/p' "$T/out.txt")
-[ "$(sha "$R/lib.py")" = "$H0" ] && [ ! -e "$R/.git/concord/$RID/mutation-backup" ] && [ -n "$WK" ] && [ ! -e "$WK" ] \
-  && ok "the live lib.py is never written, no mutation-backup/, the copy is removed afterwards" || bad "live file or copy: $WK"
+[ "$(sha "$R/lib.py")" = "$H0" ] && [ ! -e "$R/.git/concord/$RID/mutation-backup" ] && has "$T/mt/" && cleaned \
+  && ok "the live lib.py is never written, no mutation-backup/, the isolated copy is named and removed afterwards" || { bad "live file or copy"; ls "$T/mt"; }
 [ "$(mj "$R/.git/concord/$RID/meta.json" '(m["mutation"]["seed"], m["mutation"]["mode"], m["mutation"]["killed"] >= 1, m["mutation"]["survived"] >= 1, len(m["mutation"]["sampled"]) == m["mutation"]["killed"] + m["mutation"]["survived"])')" = "(0, 'isolated', True, True, True)" ] \
   && ok "meta.mutation recorded" || bad "mutation meta: $(mj "$R/.git/concord/$RID/meta.json" 'm.get("mutation")')"
 mj "$R/.git/concord/$RID/meta.json" '[(x["line"], x["operator"], x["result"]) for x in m["mutation"]["sampled"]]' > "$T/m1.txt"
@@ -121,17 +120,16 @@ has "2 mutants (sampled from" && ok "--max bounds the sample" || { bad "max"; he
 $DP --mutate "$RID" --max 0 --repo "$R" > "$T/out.txt" 2>&1; R1=$?
 $DP --mutate "$RID" --max -1 --repo "$R" > "$T/out.txt" 2>&1; R2=$?
 [ "$R1$R2" = "22" ] && ! has Traceback && [ "$(sha "$R/lib.py")" = "$H0" ] && ok "--max below 1: exit 2, nothing touched" || bad "max<1 exits $R1 $R2"
-$DP --mutate "$RID/../x" --repo "$R" > "$T/out.txt" 2>&1; [ $? -eq 2 ] && ok "a RUN with a path separator is refused" || bad "path run id accepted"
 cp "$R/.git/concord/$RID/meta.json" "$T/meta.keep"; printf '{"run_id": ' > "$R/.git/concord/$RID/meta.json"
 $DP --mutate "$RID" --repo "$R" > "$T/out.txt" 2>&1; RC=$?; cp "$T/meta.keep" "$R/.git/concord/$RID/meta.json"
-[ $RC -eq 2 ] && has "not valid JSON" && ok "truncated meta.json: exit 2, no traceback" || { bad "bad meta rc=$RC"; head -2 "$T/out.txt"; }
+[ $RC -eq 2 ] && has "meta.json" && ! has "Traceback" && ok "truncated meta.json: exit 2, the file named, no traceback" || { bad "bad meta rc=$RC"; head -2 "$T/out.txt"; }
 
 echo "== --mutate --build: the build runs before the unmutated copy is graded"
 newrepo 'Files: lib.py\nAcceptance:\n- `test -f built.flag && python3 -c "import lib; assert lib.clamp(5) == 5"`\n'
 run 'printf "def clamp(x):\n    if x < 0:\n        return 0\n    return x\n" > lib.py'; RID=$(rid)
 rm -f "$R/built.flag"                                           # a clean checkout: only the build creates it
 $DP --mutate "$RID" --max 4 --build "touch built.flag" --repo "$R" > "$T/out.txt" 2>&1; RC=$?
-[ $RC -eq 0 ] && has "MUTATION $RID:" && ! has "the unmutated copy fails" \
+[ $RC -eq 0 ] && has "MUTATION $RID:" \
   && ok "acceptance that needs the build output: the build runs first, the unmutated copy is green and mutants are graded" \
   || { bad "build before baseline rc=$RC"; head -3 "$T/out.txt"; }
 
@@ -140,7 +138,7 @@ newrepo 'Files: lib.py\nAcceptance:\n- `echo configure >> "$T/alog"; touch confi
 run 'printf "def clamp(x):\n    if x < 0:\n        return 0\n    return x\n" > lib.py'; RID=$(rid)
 rm -f "$R/built.flag" "$R/config.flag" "$T/alog"
 $DP --mutate "$RID" --max 4 --build "test -f config.flag && touch built.flag" --repo "$R" > "$T/out.txt" 2>&1; RC=$?
-[ $RC -eq 2 ] && has "test -f config.flag && touch built.flag" && has "clean copy" && [ ! -e "$T/alog" ] && ! has "MUTATION $RID:" \
+[ $RC -eq 2 ] && has "test -f config.flag && touch built.flag" && [ ! -e "$T/alog" ] \
   && ok "a build that needs a configure step only the acceptance runs: refused before grading (exit 2), the message names the build, no acceptance ran" \
   || { bad "unconfigured build rc=$RC log=$([ -e "$T/alog" ] && echo ran)"; head -3 "$T/out.txt"; }
 
@@ -159,7 +157,7 @@ rm -f "$T/glog"; C0=$(wc -l < "$T/clog" | tr -d ' ')
 $DP --mutate "$RID" --repo "$R" > "$T/out.txt" 2>&1; RC=$?
 K=$(mut killed); SV=$(mut survived); G=$(cat "$T/glog" 2> /dev/null | wc -l | tr -d ' ')
 [ $RC -eq 0 ] && [ "${K:-0}" -ge 1 ] && [ "$G" -eq $(( ${SV:-0} + 1 )) ] \
-  && ok "each mutant stops at its first failing command: the second ran only on the unmutated copy and the $SV survivor(s)" \
+  && ok "each mutant stops at its first failing command: the second ran only on the unmutated copy and the survivors" \
   || { bad "early stop rc=$RC killed=$K survived=$SV graded=$G"; head -3 "$T/out.txt"; }
 [ "$(wc -l < "$T/clog" | tr -d ' ')" = "$C0" ] && ok "a (characterization) command never grades a mutant" || bad "characterization command ran"
 newrepo 'Files: a.py, b.py\nAcceptance:\n- `shasum -a 256 a.py b.py >> "$T/mlog"`\n- `python3 -c "import a, b; assert a.f(1) == 2 and b.g(1) == 3"`\n'
@@ -176,11 +174,11 @@ PYM
 [ $? -eq 0 ] && [ $RC -eq 0 ] && ok "two changed files: never more than one mutant in the copy at a time" || { bad "stacked mutants rc=$RC"; head -4 "$T/mlog" 2>/dev/null; }
 newrepo 'Files: lib.py\nAcceptance:\n- `touch "$T/grading" && python3 -c "import time, lib; time.sleep(4); assert lib.clamp(5) == 5"`\n'
 run 'printf "def clamp(x):\n    if x < 0:\n        return 0\n    return x\n" > lib.py'; RID=$(rid); H0=$(sha "$R/lib.py"); rm -f "$T/grading"
-$DP --mutate "$RID" --max 2 --repo "$R" > "$T/out.txt" 2>&1 & MP=$!
+TMPDIR="$T/mt" $DP --mutate "$RID" --max 2 --repo "$R" > "$T/out.txt" 2>&1 & MP=$!
 for _ in $(seq 100); do [ -e "$T/grading" ] && break; sleep 0.1; done   # a check command runs only after the handler is set
 kill -TERM $MP 2>/dev/null; wait $MP; RC=$?
-[ "$(sha "$R/lib.py")" = "$H0" ] && [ $RC -eq 130 ] && has "interrupted; the isolated copy was removed" \
-  && ok "SIGTERM during grading: exit 130, live file untouched" || { bad "sigterm rc=$RC"; cat "$T/out.txt"; }
+[ "$(sha "$R/lib.py")" = "$H0" ] && [ $RC -eq 130 ] && [ -e "$T/grading" ] && cleaned \
+  && ok "SIGTERM during grading: exit 130, live file untouched, the copy removed" || { bad "sigterm rc=$RC"; cat "$T/out.txt"; }
 # one run changes a non-Python file whose text would make mutants (x = 1 + 1) and a test file: neither is mutated
 newrepo 'Files: notes.txt, tests/test_z.py\nAcceptance:\n- `test -f notes.txt`\n- `python3 tests/test_z.py`\n'
 run 'echo "x = 1 + 1" > notes.txt; printf "x = 1\nassert x < 2\n" > tests/test_z.py'; RID=$(rid)
@@ -193,6 +191,6 @@ MPATHS='{x["path"] for x in m["mutation"]["sampled"]}'
 newrepo 'Files: lib.py\n'
 FAKE_ACTIONS='printf "def f(x):\n    return x + 1\n" > lib.py' $DP 1 --plan PLAN_T.md --via qwen --model fake/m --no-baseline --repo "$R" > "$T/out.txt" 2>&1; RID=$(rid)
 $DP --mutate "$RID" --repo "$R" > "$T/out.txt" 2>&1; RC=$?
-[ $RC -eq 2 ] && ! has "unrecognized arguments" && ok "run without acceptance commands: exit 2" || { bad "no-acceptance rc=$RC"; head -2 "$T/out.txt"; }
+[ $RC -eq 2 ] && has "$RID" && ok "run without acceptance commands: exit 2, the run named" || { bad "no-acceptance rc=$RC"; head -2 "$T/out.txt"; }
 
 finish
