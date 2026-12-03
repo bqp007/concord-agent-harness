@@ -625,10 +625,14 @@ def state_problems(repo, st, meta, graded=False):
 
 
 def package_entries():
-    """{path: content hash, or "no file"} of every entry below concordlib/. A folder, or a link to one, counts by its own
-    name: Python can load what is behind it even where this process cannot list it, so nothing behind it is read."""
-    entries = (os.path.join(d, n) for d, dirs, files in os.walk(HERE / "concordlib") for n in dirs + files)
-    return {p: file_hash(p) if os.path.isfile(p) else "no file" for p in entries}
+    """{path: mode, with the content hash or the link target} of concordlib/ and every entry below it. A folder or a link
+    counts by what it is, not by what is behind it: Python can load from a folder that this process cannot list."""
+    out, root = {}, HERE / "concordlib"
+    for p in [root, *(Path(d, n) for d, dirs, files in os.walk(root) for n in dirs + files)]:
+        with contextlib.suppress(OSError):                  # an entry of a folder that cannot be searched; its mode says so
+            out[p] = "%o %s" % (os.lstat(p).st_mode,
+                                os.readlink(p) if p.is_symlink() else file_hash(p) if p.is_file() else "")
+    return out
 
 
 def outside_files(repo):
