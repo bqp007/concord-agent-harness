@@ -84,7 +84,7 @@ def _task_page(proj: Projection, t: TaskView) -> str:
     by_anchor = {rv.anchor: rv for rv in t.runs}
     head = h("header", {"class": "taskhead"}, task_crumbs(t), h("div", {"class": "titlerow"}, h("h1", None, t.title or t.task_id),
                                                               live_badge()),
-             h("div", {"class": "bar"}, task_tabs(t, "records")))
+             h("div", {"class": "bar"}, task_tabs("records")))
     if t.split == "table":
         split_body = join(h("p", None, "The plan has a split table; it names these children."),
                           h("ul", {"class": "split-children"},
