@@ -1,6 +1,6 @@
 # Pilot: the full loop against a lighter path
 
-*Does the full Concord loop pay for itself on real work? The pilot answers it with the owner's time, rework, model spend and defects, measured on comparable tickets.*
+*Does the full Concord loop pay for itself on real work? The pilot answers it with the owner's time, rework, model spend and defects, measured on comparable tickets.* [TRIAL.md](TRIAL.md) is the other comparison: it keeps the loop and changes what the executor is told.
 
 ## Setup
 

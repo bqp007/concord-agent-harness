@@ -129,6 +129,35 @@ class RulesTest(unittest.TestCase):
             with self.subTest(f"{cmd}: exit {rc} {out}"):
                 self.assertEqual(rules.red_result(rc, rules.nothing_ran(cmd, rc, out)), red)
 
+    def test_green(self):
+        """Exit 0 counts unless the last summary of a recognized runner (unittest's whole footer, pytest's line of counts) says
+        that nothing ran. No other text decides, and no summary before the last one."""
+        def footer(ran, result):
+            return f"{'-' * 70}\nRan {ran} in 0.000s\n\n{result}\n"
+        real, empty = footer("1 test", "OK"), footer("0 tests", "OK")
+        for name, out, green in (
+                ("a shell assertion", "", True),
+                ("unittest, a test", real, True),
+                ("unittest, none, result OK", empty, False),
+                ("unittest, none, result of Python 3.12", footer("0 tests", "NO TESTS RAN"), False),
+                ("unittest, none, text behind the footer", empty + "Destroying test database\n", False),
+                ("unittest, every test skipped", footer("1 test", "OK (skipped=1)"), True),
+                ("a test that prints a whole empty footer", empty + real, True),
+                ("none, behind positive-looking lines", "Ran 3 tests in 0.001s\n5 passed in 0.10s\n" + empty, False),
+                ("none, behind a whole positive footer", real + empty, False),
+                ("the words alone", "Ran 0 tests in 0.000s\nno tests ran in 5 minutes\n", True),
+                ("pytest, tests", "===== 1 passed, 3 deselected, 1 warning in 65.00s (0:01:05) =====\n", True),
+                ("pytest, every test skipped", "1 skipped in 0.02s\n", True),
+                ("pytest, none", "===== no tests ran in 0.01s =====\n", False),
+                ("pytest -q, none", "\nno tests ran in 0.00s\n", False),
+                ("pytest, all deselected", "13 deselected, 1 warning in 0.02s\n", False),
+                ("pytest, a test that prints an empty summary", "no tests ran in 0.00s\n2 passed in 0.10s\n", True),
+                ("pytest, none, behind a positive-looking line", "5 passed in 0.10s\nno tests ran in 0.01s\n", False)):
+            with self.subTest(name):
+                flags = [rules.nothing_ran("check", 0, out)]
+                self.assertEqual(rules.acceptance_tally({"acceptance": ["check"]}, [0], flags)[0] == 1, green)
+                self.assertEqual(not rules.acceptance_problems({"acceptance": ["check"]}, [0], flags), green)
+
 
 if __name__ == "__main__":
     result = unittest.main(exit=False, verbosity=0).result
