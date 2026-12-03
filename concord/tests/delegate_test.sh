@@ -165,9 +165,40 @@ d=""; prev=""; for a in "$@"; do [ "$prev" = "--session-dir" ] && d="$a"; prev="
 mkdir -p "$d" && printf '%s\n' "$@" > "$d/argv.txt"
 { [ "$OPENCODE_API_KEY" = test-key-123 ] && echo key-ok; echo "offline=$PI_OFFLINE"; [ -f "$PI_CODING_AGENT_DIR/models.json" ] && [ -f "$PI_CODING_AGENT_DIR/models-store.json" ] && [ -f "$PI_CODING_AGENT_DIR/settings.json" ] && echo agent-ok; } > "$d/env.txt"
 printf '{"type":"message","message":{"role":"assistant","usage":{"input":100,"output":20,"cacheRead":5,"cacheWrite":0,"totalTokens":125,"cost":{"input":0.01,"output":0.0023,"cacheRead":0,"cacheWrite":0,"total":0.0123}}}}\n' > "$d/s.jsonl"
+[ -z "${FAKE_USAGE:-}" ] || printf '%s\n' "$FAKE_USAGE" >> "$d/s.jsonl"
 sh -c "${FAKE_ACTIONS:-true}"
 PI
 chmod +x "$T/bin/pi"
+unit "a pi usage record counts whole or not at all (a compaction's and a branch summary's too); an uncertain total is no number, a measured zero is one" "$T" <<'EOF'
+import json, pathlib, sys
+from concordlib.executors import pi_usage, usage_line
+run = pathlib.Path(sys.argv[1]) / "pi-unit"; (run / "pi").mkdir(parents=True)
+def usage(cost, *tokens):
+    return {**dict(zip(("input", "output", "cacheRead", "cacheWrite"), tokens)), "cost": {"total": cost}}
+def message(role="assistant", **fields):
+    return json.dumps({"type": "message", "message": {"role": role, **fields}})
+def summary(kind):                     # its text holds a line separator, which JSON.stringify writes as it is
+    return json.dumps({"type": kind, "summary": "a\u2028b", "usage": usage(0.02, 10, 1, 4, 0)}, ensure_ascii=False)
+good = message(usage=usage(0.01, 100, 5, 0, 0))
+keys = ("cost_usd", "total", "events", "incomplete", "missing", "input", "output", "cost_at_least")
+for name, lines, want in (
+        ("a null output", [good, message(usage=usage(0.02, 200, None, 40, 0))], (None, None, 1, 1, 0, 100, 5, 0.01)),
+        ("a torn line", [good, good[:40]], (None, None, 1, 1, 0, 100, 5, 0.01)),
+        ("an assistant message without usage", [good, message()], (None, None, 1, 0, 1, 100, 5, 0.01)),
+        ("no usable record", [good[:40]], (None, None, 0, 1, 0, 0, 0, 0)),
+        ("a measured zero", [message("user"), message(usage=usage(0, 0, 0, 0, 0))], (0, 0, 1, 0, 0, 0, 0, None)),
+        ("the summaries", [good, summary("compaction"), summary("branch_summary")], (0.05, 135, 3, 0, 0, 120, 7, None))):
+    (run / "pi" / "s.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    got = pi_usage(run)
+    assert tuple(got.get(k) for k in keys) == want, (name, got)
+    said, uncertain = usage_line(got), want[0] is None
+    assert ("at least" in said, "usage: unknown (" in said) == (uncertain and want[2] > 0, want[2] == 0), (name, said)
+EOF
+newrepo; FAKE_USAGE='{"type":"message","message":{"role":"assistant","usage":{"input":200,"output":null,"cacheRead":40,"cacheWrite":0,"cost":{"total":0.02}}}}' \
+  FAKE_ACTIONS="echo 'y = 9' >> a.py" $DP 1 --plan PLAN_T.md --via pi --model opencode-go/x#high --no-baseline --repo "$R" > "$T/out.txt" 2>&1
+[ "$(mj "$RUNS/$(rid)/meta.json" "(m['executor_tokens'], m['executor_cost'])")" = "(None, None)" ] && line "usage: at least" 'at least $0.0123' \
+  && ok "a pi run with an incomplete usage record: its meta.json holds null for its tokens and cost, and its report says at least" \
+  || { bad "incomplete pi usage: $(mj "$RUNS/$(rid)/meta.json" "(m['executor_tokens'], m['executor_cost'])")"; grep '^usage' "$T/out.txt"; }
 newrepo; FAKE_ACTIONS="echo 'y = 9' >> a.py" $DP 1 --plan PLAN_T.md --via pi --model opencode-go/x#high --no-baseline --repo "$R" > "$T/out.txt" 2>&1; RC=$?
 X="$R/.git/concord/$(rid)"; S="$X/pi"
 grep -qxF "opencode-go/x:high" "$S/argv.txt" 2>/dev/null && [ -L "$S" ] && grep -qxF -- "$(readlink "$S")" "$S/argv.txt" && ! grep -qx -- "--no-session" "$S/argv.txt" \
