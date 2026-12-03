@@ -1,7 +1,7 @@
 #!/bin/bash
 # concord.py run lifecycle, locks, verdicts, recovery and the report: a PASS with no
 # acceptance command or no change is listed under Overrides (A); a crash other than an abort, or a check where nothing
-# ran, is no red result (B); --abort and a signal
+# ran, is no red result, and the latter no green one (B); --abort and a signal
 # stop a live executor before its lock goes (C); run ids pass the run-selection rules and --end checks its run first
 # (D); --grade and --restore hold the checkout (E); a timed-out check whose output pipe stays open (F); a damaged lock
 # and parallel run folders (G); meta.json before report.md (H); verdict history and the grade it judged (I); --grade
@@ -90,6 +90,58 @@ begin 1; RC=$?; B6=$(bid); cp "$T/out.txt" "$T/b6.txt"; $DP --end "$B6" --repo "
 [ $RC -eq 0 ] && line "baseline:" "0/1" "$T/b6.txt" && line "BASELINE WARNING" "tests/nope.py" "$T/b6.txt" && line "BASELINE WARNING" "tests/nope.py" \
   && ok "B a red run whose test file does not exist (python3: can't open file, exit 2) counts no failing test: --begin and the report warn" \
   || { bad "B missing test file counted as red: rc=$RC"; cat "$T/b6.txt"; grep -i baseline "$T/out.txt"; }
+# The checks below print no output of a check and no report: a grader reads the words of an empty run in a failing suite as
+# a suite where nothing ran.
+# footer EXIT: a stand-in unittest that counts the tests of a.py, prints the runner's exact footer, and exits 0, or EXIT when
+# it found none (0 as before Python 3.12, 5 since)
+cat > "$T/bin/footer" <<'F'
+#!/bin/sh
+n=$(grep -c 'def test' a.py); result=OK; rc=0
+[ "$n" != 0 ] || { rc=$1; [ "$rc" = 0 ] || result='NO TESTS RAN'; }
+printf '%s\nRan %s tests in 0.000s\n\n%s\n' "$(printf '%070d' 0 | tr 0 -)" "$n" "$result"; exit "$rc"
+F
+chmod +x "$T/bin/footer"
+newrepo b7 "$(phase 1 'Acceptance:\n- `footer 0`')"
+run 1; RC=$?
+[ $RC -eq 0 ] && line "BASELINE WARNING" "footer 0 (exit 0, nothing ran)" \
+  && ok "B a red run whose suite is empty at exit 0: no failing test and no passing one, so the run starts (no exit 6) and warns" \
+  || bad "B an empty exit 0 before the change: rc=$RC"
+newrepo b8 "$(phase 1 'Acceptance:\n- `footer 0`\n- `footer 5`\n- `grep -q def a.py`')"
+FA="echo 'def test_a(): pass' >> a.py" run 1 --no-baseline; B8=$(rid); verdict "$B8" PASS; RC=$?
+[ $RC -eq 0 ] && [ "$(meta "$B8" verdict)" = PASS ] \
+  && ok "B a suite that ran its one test, and a shell assertion, earn an ordinary PASS" || bad "B a real run refused: rc=$RC"
+echo 'def helper(): pass' > "$R/a.py"; $DP --grade "$B8" --repo "$R" > "$T/out.txt" 2>&1; GRADE=$(grep -oE '[0-9]/3 pass' "$T/out.txt" | head -1)
+verdict "$B8" PASS; RC=$?; WHY="exit 0 but no test ran, expected green: footer 0"
+[ "$GRADE" = "1/3 pass" ] && [ $RC -eq 7 ] && has "$WHY" && has "exit 5, expected green: footer 5" \
+  && ok "B without its test the same suite, empty at exit 0 and at exit 5, is no pass: --grade counts the shell assertion alone, PASS is refused (exit 7)" \
+  || bad "B an empty suite graded $GRADE, PASS rc=$RC"
+verdict "$B8" PASS --force --note "owner accepts"; report
+row 1 | grep -qF '| PASS | 1/3 pass |' && over "forced PASS, run $B8" "$WHY" && over "forced PASS, run $B8" "reason: owner accepts" \
+  && ok "B a forced PASS over it: the report's row keeps 1/3 pass, and Overrides names the empty suite and the reason" \
+  || bad "B the report of a forced PASS over an empty suite: row $(row 1 | cut -d'|' -f5,6)"
+verdict "$B8" FAIL --cause EXECUTOR; report
+OLD=$(overrides | grep -F "run $B8" | grep -F "PASS (forced) replaced by FAIL [EXECUTOR]")
+case "$OLD" in *"$WHY"*"reason: owner accepts"*) ok "B a later FAIL: the line of the replaced forced PASS keeps what it failed and the reason";;
+  *) bad "B the replaced forced PASS lost its explanation";; esac
+# the real runner: an empty discovery exits 0 before Python 3.12, and a test may print what it likes
+OLDPY=""; for p in python3 /usr/bin/python3; do [ -n "$OLDPY" ] || ! "$p" -c 'import sys; sys.exit(sys.version_info >= (3, 12))' 2> /dev/null || OLDPY=$p; done
+if [ -n "$OLDPY" ]; then
+  newrepo b9 "$(phase 1 "Acceptance:\n- \`$OLDPY -m unittest discover\`")"
+  run 1 --no-baseline; B9=$(rid); verdict "$B9" PASS; RC=$?
+  [ "$(meta "$B9" acceptance_after_rc)" = "[0]" ] && [ $RC -eq 7 ] && [ "$(meta "$B9" verdict)" = None ] \
+    && ok "B $OLDPY -m unittest discover that finds no test exits 0: PASS refused (exit 7), nothing recorded" \
+    || bad "B an empty discovery at exit 0: after $(meta "$B9" acceptance_after_rc), PASS rc=$RC"
+else echo "  SKIP B the empty discovery at exit 0: no Python before 3.12"; fi
+cat > "$T/real.py" <<'P'
+import unittest
+class T(unittest.TestCase):
+    def test_a(self):
+        print("-" * 70 + "\nRan 0 tests in 0.000s\n\nOK")
+P
+newrepo b10 "$(phase 1 'Acceptance:\n- `python3 -m unittest a`')"
+FA='cp "$T/real.py" a.py' run 1 --no-baseline; B10=$(rid); verdict "$B10" PASS; RC=$?
+[ $RC -eq 0 ] && [ "$(meta "$B10" verdict)" = PASS ] \
+  && ok "B a real passing test that prints a whole empty footer earns PASS" || bad "B a passing test refused for what it printed: rc=$RC"
 fi
 
 if sel C; then echo "== C. --abort and a SIGTERM stop a live executor before its lock is released"

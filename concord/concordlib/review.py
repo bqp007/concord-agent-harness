@@ -303,10 +303,10 @@ def acceptance_block(run_dir, meta):
     touched = sorted({t["path"] for t in meta.get("grading_changed") or []})
     stale = (f"\nThe acceptance commands changed files while they ran ({', '.join(touched)}): the results do not "
              f"describe those files.\n") if touched else ""
-    after = meta.get("acceptance_after_rc") or []
+    after, nothing = meta.get("acceptance_after_rc") or [], meta.get("acceptance_after_nothing_ran") or []
     expect = list(meta.get("acceptance_expect") or []) + ["green"] * len(cmds)
-    rows = [f"- {'exit ' + str(after[k]) if k < len(after) else 'no result'} (expected {expect[k]}): {cmd}"
-            for k, cmd in enumerate(cmds)]
+    got = [f"exit {rc}" + (", nothing ran" if k < len(nothing) and nothing[k] else "") for k, rc in enumerate(after)]
+    rows = [f"- {got[k] if k < len(got) else 'no result'} (expected {expect[k]}): {cmd}" for k, cmd in enumerate(cmds)]
     detail = ""
     try:
         detail = (Path(run_dir) / "acceptance.after.txt").read_text(errors="replace")[-3000:]
