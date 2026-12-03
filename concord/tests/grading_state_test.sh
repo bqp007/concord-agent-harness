@@ -7,42 +7,29 @@
 # state is taken before the red run; the run size runs from the start tree to the candidate; drift compares content.
 # Session runs (--begin, --end), no executor, no network.
 # Run: bash ~/.claude/concord/tests/grading_state_test.sh   (exit 0 = all passed).
-set -u
-SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
-T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/grading-state-test.XXXXXX")" && pwd -P)"; export T
-trap 'rm -rf "$T"' EXIT
-mkdir -p "$T/bin" "$T/concord" "$T/home/.claude"
-bash "$SRC/tests/copy_concord.sh" "$T/concord"
-# Prefer the developer dir's real git/python3 over the /usr/bin xcrun shims (they print cache errors in the sandbox).
-XDEV="$(xcode-select -p 2>/dev/null)"; [ -n "$XDEV" ] && [ -x "$XDEV/usr/bin/git" ] && [ -x "$XDEV/usr/bin/python3" ] && export PATH="$XDEV/usr/bin:$PATH"
-export PATH="$T/bin:$PATH" HOME="$T/home"
-DP="python3 $T/concord/concord.py"
-. "$(dirname "$0")/lib.sh"
-pass=0; fail=0
-ok(){ pass=$((pass+1)); echo "  ok   $1"; }
-bad(){ fail=$((fail+1)); echo "  FAIL $1"; }
 # newrepo NAME ACCEPTANCE [FILES] [HOME] [HEAD]: repo $T/NAME (R) with a.py, b.py, c.py (three lines) and README.md
 # committed, and PLAN_A.md: HEAD lines, a Test plan whose Home is HOME (default tests/t.sh) and phase 1 with FILES
 # (default a.py) and ACCEPTANCE
-newrepo(){ R="$T/$1"; mkdir -p "$R/tests" && ( cd "$R" && git init -q -b main && git config user.email t@t && git config user.name t
+. "$(dirname "$0")/lib.sh"; fixture
+newrepo(){ R="$T/$1"; mkdir -p "$R/tests" && ( cd "$R" && git init -q
   printf 'x = 1\n' > a.py; printf 'y = 1\n' > b.py; printf 'c1\nc2\nc3\n' > c.py; printf 'readme\n' > README.md
   printf 'true\n' > tests/t.sh; printf '.claude/\n' > .gitignore; git add -A && git commit -qm init
   printf '# Plan\n%b\n## Test plan\n| Behavior | Existing tests | Action | Home |\n|---|---|---|---|\n| a | t | KEEP | %s |\n\n## Phase 1 - change a\nExecutor: deepseek-flash\nFiles: %s\nAcceptance:\n- `%s`\n' \
-    "${5:-}" "${4:-tests/t.sh}" "${3:-a.py}" "$2" > PLAN_A.md ) || { echo "setup failed: $1"; exit 1; }
-  approve PLAN_A.md "$R" || exit 1; }
+    "${5:-}" "${4:-tests/t.sh}" "${3:-a.py}" "$2" > PLAN_A.md ) || setup_failed "$1"
+  approve PLAN_A.md "$R"; }
 # stdrepo NAME: $T/NAME (R) as `newrepo NAME 'grep -q 2 a.py'` makes it. The first call builds and approves it once as
 # $T/tpl/std, which nothing touches afterwards (the plan approval names that folder as its checkout, and a copy keeps
 # its ticket only while that folder exists); every call copies it, approval and checkout id included.
 stdrepo(){ [ -d "$T/tpl/std" ] || newrepo tpl/std 'grep -q 2 a.py'
-  R="$T/$1"; cp -Rp "$T/tpl/std" "$R" || { echo "setup failed: copy of the template for $1"; exit 1; }; }
+  R="$T/$1"; cp -Rp "$T/tpl/std" "$R" || setup_failed "copy of the template for $1"; }
 # endedrepo: R=$T/ended, the std repository after a session run of phase 1 that changed a.py to x = 2 (--begin, --end).
 # A run's records name the checkout it ran in, so every copy goes to that same path: the first call makes the run and
 # keeps the folder as $T/tpl/ended; each later call puts a fresh copy of it back.
 endedrepo(){ R="$T/ended"
-  if [ -d "$T/tpl/ended" ]; then rm -rf "$R" && cp -Rp "$T/tpl/ended" "$R" || { echo "setup failed: copy of the ended run"; exit 1; }
+  if [ -d "$T/tpl/ended" ]; then rm -rf "$R" && cp -Rp "$T/tpl/ended" "$R" || setup_failed "copy of the ended run"
     return; fi
   stdrepo ended; begin; echo 'x = 2' > "$R/a.py"; end
-  cp -Rp "$R" "$T/tpl/ended" || { echo "setup failed: keeping the ended run"; exit 1; }; }
+  cp -Rp "$R" "$T/tpl/ended" || setup_failed "keeping the ended run"; }
 begin(){ $DP --begin 1 --label implementer --plan PLAN_A.md --repo "$R" "$@" > "$T/b.txt" 2>&1; }
 end(){ $DP --end last --repo "$R" > "$T/e.txt" 2>&1; }
 verdict(){ $DP --verdict last PASS --repo "$R" "$@" > "$T/v.txt" 2>&1; }
@@ -154,5 +141,4 @@ grep -qF "changed outside Files: b.py" "$T/d.txt" && ok "drift compares content:
   || { bad "drift missed the content change of b.py"; cat "$T/d.txt"; }
 $DP --abort last --repo "$R" > /dev/null 2>&1
 
-echo "passed $pass, failed $fail"
-[ $fail -eq 0 ]
+finish

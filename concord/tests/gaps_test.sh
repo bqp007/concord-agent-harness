@@ -4,40 +4,13 @@
 # BLOCKED per phase (C), sub-phase ids N.k (D) and the review packet of a sub-phase run (E).
 # Zero model tokens, offline, fake HOME, fake qwen executor and reviewer.
 # Run: bash ~/.claude/concord/tests/gaps_test.sh [A-E]...   (no letter = every letter; exit 0 = every selected check passed).
-set -u
-SEL="${*:-ABCDE}"
-SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
-T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/gaps-test.XXXXXX")" && pwd -P)"; export T
+. "$(dirname "$0")/lib.sh"; sections "A B C D E" "$@"; fixture
 trap 'chmod -R u+rwx "$T" 2> /dev/null; rm -rf "$T"' EXIT
-mkdir -p "$T/bin" "$T/concord" "$T/home/.claude" "$T/logs"
-bash "$SRC/tests/copy_concord.sh" "$T/concord"
-rm -f "$T/concord/runs.jsonl"   # an installed copy holds an index
-cat > "$T/bin/qwen" <<'Q'
-#!/bin/sh
-# executor when FAKE_ACTIONS is set (its output is the run log); otherwise a reviewer that answers CLEAN
-if [ -n "${FAKE_ACTIONS:-}" ]; then sh -c "$FAKE_ACTIONS"; exit 0; fi
-echo ran >> "$T/qwen_calls"
-cat "$T/clean.txt"
-Q
-chmod +x "$T/bin/qwen"
-XDEV="$(xcode-select -p 2>/dev/null)"; [ -n "$XDEV" ] && [ -x "$XDEV/usr/bin/git" ] && [ -x "$XDEV/usr/bin/python3" ] && export PATH="$XDEV/usr/bin:$PATH"
-export PATH="$T/bin:$PATH" HOME="$T/home"
-DP="python3 $T/concord/concord.py"
-. "$(dirname "$0")/lib.sh"
-pass=0; fail=0
-ok(){ pass=$((pass+1)); echo "  ok   $1"; }
-bad(){ fail=$((fail+1)); echo "  FAIL $1"; }
-has(){ grep -F -- "$1" "$T/out.txt" > /dev/null; }
-sel(){ case "$SEL" in *$1*) return 0;; esac; return 1; }
-rid(){ sed -n 's/^DELEGATE RESULT \([^ ]*\).*/\1/p' "$T/out.txt" | head -1; }
-mj(){ python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); print(eval(sys.argv[2], {"m": m}))' "$1" "$2" 2>&1; }
-meta(){ mj "$RUNS/$1/meta.json" "m.get('$2')"; }
+mkdir "$T/logs"
 newest(){ ls -td "$RUNS"/*"$1"* 2> /dev/null | head -1; }
-printf 'REVIEW-JSON\n{"findings": [], "clauses": [], "tests": [], "verdict": "CLEAN"}\nEND-REVIEW-JSON\n' > "$T/clean.txt"
 # newrepo NAME: a fresh repository at $T/NAME (R and RUNS point at it)
-newrepo(){ R="$T/$1"; RUNS="$R/.git/concord"; rm -rf "${R:?}"; mkdir -p "$R" && ( cd "$R" && git init -q -b main && git config user.email t@t \
-  && git config user.name t && printf 'x = 1\n' > a.py && printf 'a = 1\nb = 2\n' > b.py && printf 'seed\n' > big.txt \
-  && printf '.claude/\n' > .gitignore && git add -A && git commit -qm init ) || { echo "setup failed: $1"; exit 1; }; }
+newrepo(){ R="$T/$1"; RUNS="$R/.git/concord"; rm -rf "${R:?}"; mkdir -p "$R" && ( cd "$R" && git init -q && printf 'x = 1\n' > a.py && printf 'a = 1\nb = 2\n' > b.py && printf 'seed\n' > big.txt \
+  && printf '.claude/\n' > .gitignore && git add -A && git commit -qm init ) || setup_failed "$1"; }
 # run PHASE PLAN [args]: one fake executor run (FA = its shell actions, default: append to a.py); output in out.txt
 run(){ local ph=$1 pl=$2; shift 2
   FAKE_ACTIONS="${FA:-echo '# r' >> a.py}" $DP "$ph" --plan "$pl" --via qwen --model fake/m --no-baseline --repo "$R" "$@" > "$T/out.txt" 2>&1; }
@@ -66,11 +39,11 @@ print([r.get(sys.argv[3]) for r in rows if r.get("run_id") == sys.argv[2]][-1:])
 lint(){ $DP --lint "$1" --dry-run --via qwen --model fake/m --plan "$2" --repo "$R" > "$T/out.txt" 2>&1; }
 # lastp PATTERN: prompt.txt of the newest run directory whose name contains PATTERN
 lastp(){ cat "$(ls -td "$RUNS"/*"$1"* 2> /dev/null | head -1)/prompt.txt" 2> /dev/null; }
-packet(){ $DP --review "$1" --packet --repo "$R" > "$T/out.txt" 2>&1; cat "$(sed -n 's/^PACKET //p' "$T/out.txt" | head -1)" > "$T/pk.txt" 2> /dev/null; }
+packet(){ $DP --review "$1" --packet --repo "$R" > "$T/out.txt" 2>&1; cat "$(pkt)" > "$T/pk.txt" 2> /dev/null; }
 pk(){ grep -F -- "$1" "$T/pk.txt" > /dev/null; }
 
 if sel A; then echo "== A. verdict causes: FAIL verdicts only, no SPEC_GAP, BLOCKED stored"
-newrepo a; { phase 1; phase 2; } > "$R/PLAN_A.md"; approve PLAN_A.md "$R" || exit 1
+newrepo a; { phase 1; phase 2; } > "$R/PLAN_A.md"; approve PLAN_A.md "$R"
 run 1 PLAN_A.md; A1=$(rid)
 A1F=0
 for c in EXECUTOR PLAN_GAP TEST_DEFECT FLAKY PROVIDER BLOCKED; do
@@ -93,7 +66,7 @@ verdict "$A3" FAIL --cause BLOCKED; RC=$?
 fi
 
 if sel B; then echo "== B. the EXECUTOR BLOCKED report line"
-newrepo b; { phase 1; phase 2; } > "$R/PLAN_B.md"; approve PLAN_B.md "$R" || exit 1
+newrepo b; { phase 1; phase 2; } > "$R/PLAN_B.md"; approve PLAN_B.md "$R"
 Q='1. Should parse() strip a BOM or reject it?'
 SUF=" (answer it in the phase's Decisions, record FAIL --cause BLOCKED: not an attempt; a second BLOCKED on this phase is a PLAN_GAP)"
 # brun CONTENT: one phase-1 run whose executor log is CONTENT (printf %b); BR = its run id. Runs check what only the
@@ -111,12 +84,11 @@ bq B2 "**STATUS:** BLOCKED\n**QUESTIONS:** which file?\n"; bq B5 "STATUS: BLOCKE
 bq B6 "STATUS: BLOCKED\nQUESTIONS: x\nSTATUS: PASS\n"; bq B7 "STATUS: BLOCKED\nQUESTIONS:\n1. first part\n2. second part\n\nFILES: a.py\n"
 bq B8 "STATUS: BLOCKED\nQUESTIONS: $Y\n"; bq B9a "STATUS: BLOCKED\n"; bq B9b "STATUS: BLOCKED\nQUESTIONS: None.\n"
 bq B12 "a\rb\rQUESTIONS: STALE\nSTATUS: BLOCKED\nQUESTIONS: real\n"
-python3 -I -B - "$T/concord/concord.py" "$T"/bq-*.log > "$T/bq.out" 2>&1 <<'PY'
-import importlib.util, sys
-sys.dont_write_bytecode = True
-spec = importlib.util.spec_from_file_location("d", sys.argv[1]); d = importlib.util.module_from_spec(spec); spec.loader.exec_module(d)
-for f in sys.argv[2:]:
-    print(f.rsplit("/bq-", 1)[1][:-len(".log")], d.executor_blocked(open(f, "rb").read().decode("utf-8", "replace")))
+pkg "$T"/bq-*.log > "$T/bq.out" 2>&1 <<'PY'
+import sys
+from concordlib.executors import executor_blocked
+for f in sys.argv[1:]:
+    print(f.rsplit("/bq-", 1)[1][:-len(".log")], executor_blocked(open(f, "rb").read().decode("utf-8", "replace")))
 PY
 brun "work done\nSTATUS: BLOCKED\nQUESTIONS: $Q\nFILES: a.py\n"
 [ "$(rline "$BR" 2)" = "EXECUTOR BLOCKED: $Q$SUF" ] && ok "B.1 report line 2 names the question" || { bad "B.1"; rline "$BR" 2; }
@@ -137,7 +109,7 @@ blocked B12 real && ok "B.12 a bare carriage return before STATUS does not shift
 fi
 
 if sel C; then echo "== C. one BLOCKED per phase"
-newrepo c; { phase 1; phase 2; } > "$R/PLAN_S.md"; approve PLAN_S.md "$R" || exit 1
+newrepo c; { phase 1; phase 2; } > "$R/PLAN_S.md"; approve PLAN_S.md "$R"
 run 1 PLAN_S.md; C1=$(rid)
 verdict "$C1" FAIL --cause BLOCKED; R1=$?; verdict "$C1" FAIL --cause BLOCKED; R2=$?
 [ $R1 -eq 0 ] && [ $R2 -eq 0 ] && ok "C.1 a first BLOCKED is recorded, and re-recording it is accepted" || { bad "C.1 rc=$R1/$R2"; tail -3 "$T/out.txt"; }
@@ -200,7 +172,7 @@ Acceptance:
 ## Phase 13b - not a phase either
 P
 sed -e 's/^## Phase 2\.1 /### Phase 2.1 /' -e '/^## Phase 2\.10 /,$d' "$R/PLAN_D.md" > "$R/PLAN_DN.md"
-approve PLAN_D.md "$R" 2 || exit 1; approve PLAN_DN.md "$R" 2 || exit 1
+approve PLAN_D.md "$R" 2; approve PLAN_DN.md "$R" 2
 dry(){ run "$1" "$2" --dry-run; DRC=$?; DD="$(ls -td "$RUNS"/*-dry-* 2> /dev/null | head -1)"; cat "$DD/prompt.txt" > "$T/p.txt" 2> /dev/null; }
 ph(){ grep -F -- "$1" "$T/p.txt" > /dev/null; }
 dry 2.1 PLAN_D.md
@@ -257,7 +229,7 @@ Files: big.txt
 Acceptance:
 - `grep -q NEVER big.txt`
 P
-approve PLAN_E.md "$R" 2 || exit 1
+approve PLAN_E.md "$R" 2
 FA="echo 'PARENT_LINE = 1' >> b.py; echo PARENT_BIG >> big.txt" run 2 PLAN_E.md; EP=$(rid)
 FA="echo 'SUB_LINE = 2' >> b.py; printf 'NEW_FILE = 1\n' > c.py" run 2.1 PLAN_E.md; ES=$(rid)
 packet "$ES"
@@ -277,5 +249,4 @@ packet "$ER"
   && ok "E.8 a whole-phase re-run on changed files shows only its own change" || { bad "E.8 $ER"; tail -3 "$T/out.txt"; }
 fi
 
-echo "passed $pass, failed $fail"
-[ $fail -eq 0 ]
+finish

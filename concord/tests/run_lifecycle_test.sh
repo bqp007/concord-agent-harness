@@ -10,21 +10,9 @@
 # folders (N); run_git's cache of git layout queries (O); a run whose close was cut is open (P). Zero model tokens,
 # offline, fake HOME, fake qwen executor.
 # Run: bash ~/.claude/concord/tests/run_lifecycle_test.sh [A-P]...   (no letter = every letter; exit 0 = every selected check passed).
-set -u
-SEL="${*:-ABCDEFGHIJKLMNOP}"
-SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
-T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/run-lifecycle-test.XXXXXX")" && pwd -P)"; export T
+. "$(dirname "$0")/lib.sh"; sections "A B C D E F G H I J K L M N O P" "$@"; fixture
 cleanup(){ for f in "$T"/*.pid; do [ -f "$f" ] && kill -9 "$(cat "$f")" 2> /dev/null; done; chmod -R u+rwx "$T" 2> /dev/null; rm -rf "$T"; }
 trap cleanup EXIT
-mkdir -p "$T/bin" "$T/concord" "$T/home/.claude"
-bash "$SRC/tests/copy_concord.sh" "$T/concord"
-rm -f "$T/concord/runs.jsonl"   # an installed copy holds an index
-cat > "$T/bin/qwen" <<'Q'
-#!/bin/sh
-# executor when FAKE_ACTIONS is set (its output is the run log); otherwise a reviewer that answers CLEAN
-if [ -n "${FAKE_ACTIONS:-}" ]; then sh -c "$FAKE_ACTIONS"; exit 0; fi
-cat "$T/clean.txt"
-Q
 cat > "$T/bin/fakeruff" <<'F'
 #!/usr/bin/env python3
 # ruff check --output-format=json ... -- FILES: one finding for each file that holds BAD
@@ -32,32 +20,16 @@ import json, os, sys
 files = sys.argv[sys.argv.index("--") + 1:]
 print(json.dumps([{"filename": os.path.abspath(f), "code": "F999", "message": "bad"} for f in files if "BAD" in open(f).read()]))
 F
-chmod +x "$T/bin/qwen" "$T/bin/fakeruff"
-XDEV="$(xcode-select -p 2>/dev/null)"; [ -n "$XDEV" ] && [ -x "$XDEV/usr/bin/git" ] && [ -x "$XDEV/usr/bin/python3" ] && export PATH="$XDEV/usr/bin:$PATH"
-export PATH="$T/bin:$PATH" HOME="$T/home"
-PY="$(command -v python3)"
-DP="$PY $T/concord/concord.py"
-. "$(dirname "$0")/lib.sh"
-pass=0; fail=0
-ok(){ pass=$((pass+1)); echo "  ok   $1"; }
-bad(){ fail=$((fail+1)); echo "  FAIL $1"; }
-has(){ grep -F -- "$1" "$T/out.txt" > /dev/null; }
-sel(){ case "$SEL" in *$1*) return 0;; esac; return 1; }
-rid(){ sed -n 's/^DELEGATE RESULT \([^ ]*\).*/\1/p' "$T/out.txt" | head -1; }
-bid(){ sed -n 's/^BEGIN \([^ ]*\).*/\1/p' "$T/out.txt" | head -1; }
-mj(){ python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); print(eval(sys.argv[2], {"m": m}))' "$1" "$2" 2>&1; }
-meta(){ mj "$RUNS/$1/meta.json" "m.get('$2')"; }
+chmod +x "$T/bin/fakeruff"
 conf(){ cp -p "$SRC/executors.conf" "$T/concord/executors.conf"; fake_env; for l in "$@"; do printf '%s\n' "$l" >> "$T/concord/executors.conf"; done; }
-printf 'REVIEW-JSON\n{"findings": [], "clauses": [], "tests": [], "verdict": "CLEAN"}\nEND-REVIEW-JSON\n' > "$T/clean.txt"
 # newrepo NAME PLAN-TEXT: a fresh repository at $T/NAME holding PLAN_B.md (R and RUNS point at it), the plan approved.
 # Each one is a copy of one committed base (a.py, b.py, .gitignore) made once; the base has no checkout id yet, so each
 # repository still gets its own at its approval.
 newrepo(){ R="$T/$1"; RUNS="$R/.git/concord"; rm -rf "${R:?}"
-  [ -d "$T/base.repo" ] || { mkdir -p "$T/base.repo" && ( cd "$T/base.repo" && git init -q -b main && git config user.email t@t \
-    && git config user.name t && printf 'x = 1\n' > a.py && printf 'b = 1\n' > b.py && printf '.claude/\n' > .gitignore \
-    && git add a.py b.py .gitignore && git commit -qm init ); } || { echo "setup failed: base repository"; exit 1; }
-  cp -Rp "$T/base.repo" "$R" && printf '%b' "$2" > "$R/PLAN_B.md" || { echo "setup failed: $1"; exit 1; }
-  approve PLAN_B.md "$R" || exit 1; }
+  [ -d "$T/base.repo" ] || { mkdir -p "$T/base.repo" && ( cd "$T/base.repo" && git init -q && printf 'x = 1\n' > a.py && printf 'b = 1\n' > b.py && printf '.claude/\n' > .gitignore \
+    && git add a.py b.py .gitignore && git commit -qm init ); } || setup_failed "base repository"
+  cp -Rp "$T/base.repo" "$R" && printf '%b' "$2" > "$R/PLAN_B.md" || setup_failed "$1"
+  approve PLAN_B.md "$R"; }
 # phase N ACCEPTANCE-LINES [EXTRA-FIELDS]: one phase on a.py
 phase(){ printf '## Phase %s - p%s\nExecutor: deepseek-flash\nRisk: low\n%sFiles: a.py\n%s\n' "$1" "$1" "${3:-}" "$2"; }
 run(){ local ph=$1; shift; FAKE_ACTIONS="${FA:-echo '# r' >> a.py}" $DP "$ph" --plan PLAN_B.md --via qwen --model fake/m --repo "$R" "$@" > "$T/out.txt" 2>&1; }
@@ -173,7 +145,7 @@ if waitfor "$T/d2.pid"; then D2=$(ls -t "$RUNS" | grep -- '-p1$' | head -1); kil
   $DP --abort "$D2" --repo "$R" > /dev/null 2>&1
 else bad "D setup: the executor did not start"; fi
 newrepo d3 "$(phase 1 'Acceptance:\n- `grep -q 2 a.py`')"
-git -C "$R" worktree add -q "$T/d3w" -b other > /dev/null 2>&1 || { echo "setup failed: worktree"; exit 1; }
+git -C "$R" worktree add -q "$T/d3w" -b other > /dev/null 2>&1 || setup_failed "worktree"
 begin 1; D3=$(bid); printf 'x = 2\n' > "$R/a.py"; $DP --end "$D3" --repo "$T/d3w" > "$T/out.txt" 2>&1; RC=$?
 [ $RC -eq 2 ] && [ ! -e "$RUNS/$D3/report.md" ] && holds "$D3" && has "not in $T/d3w" \
   && ok "D --end from another checkout of the repository is refused (exit 2): no report, the run keeps its lock" \
@@ -210,7 +182,7 @@ if os.fork() == 0:              # a process outside the check's group keeps the 
     sys.exit(0)
 time.sleep(40)
 H
-( cd "$R" && git add hold.py && git commit -qm hold ) || { echo "setup failed: hold"; exit 1; }
+( cd "$R" && git add hold.py && git commit -qm hold ) || setup_failed "hold"
 S0=$(date +%s); begin 1; RC=$?; S1=$(date +%s)
 [ $RC -eq 0 ] && [ $((S1 - S0)) -lt 25 ] && grep -q "exit 124" "$RUNS/$(bid)/baseline.txt" \
   && ok "F the red run of a timed-out check returns after a bounded wait for its output ($((S1 - S0)) s), exit 124" \
@@ -282,7 +254,7 @@ fi
 if sel K; then echo "== K. --restore: a link is backed up as a link; a partial restore exits non-zero; a recorded path never leaves the checkout"
 newrepo k1 "$(printf '## Phase 1 - p\nExecutor: deepseek-flash\nRisk: low\nFiles: link.txt\nAcceptance:\n- `test -f link.txt`\n')"
 ( cd "$R" && printf 'outside bytes\n' > target.txt && ln -s target.txt link.txt && git add target.txt link.txt && git commit -qm link ) \
-  || { echo "setup failed: link"; exit 1; }
+  || setup_failed "link"
 begin 1; K1=$(bid); rm "$R/link.txt"; printf 'plain\n' > "$R/link.txt"; $DP --end "$K1" --repo "$R" > /dev/null 2>&1
 $DP --restore "$K1" --repo "$R" > "$T/out.txt" 2>&1; RC=$?
 [ -L "$RUNS/$K1/backup/link.txt" ] && [ "$(readlink "$RUNS/$K1/backup/link.txt")" = target.txt ] && [ $RC -eq 0 ] \
@@ -327,7 +299,7 @@ run 1 --force; L3=$(rid); verdict "$L3" FAIL --cause EXECUTOR; report
 overrides | grep -qF -- "- --force over a green red run: run $L3 (phase 1) started although these acceptance commands passed before the change: true" \
   && ok "L --force over an acceptance command that passed before the change is listed under Overrides" || { bad "L --force"; overrides; }
 newrepo l4 "$(phase 1 'Acceptance:\n- `python3 red.py` (fails until phase 2)' 'Baseline: skip\n')"
-printf 'import sys\nsys.exit(1)\n' > "$R/red.py"; ( cd "$R" && git add red.py && git commit -qm red ) || { echo "setup failed: red"; exit 1; }
+printf 'import sys\nsys.exit(1)\n' > "$R/red.py"; ( cd "$R" && git add red.py && git commit -qm red ) || setup_failed "red"
 run 1; L4=$(rid); cp "$T/out.txt" "$T/l4.txt"; verdict "$L4" PASS --note "red.py fails until phase 2"; report
 grep -qF "acceptance after run: 1/1 as expected" "$T/l4.txt" && row 1 | grep -qE '^\| 1 \| [^|]+ \| 1 \| PASS \| 1/1 as expected \|' \
   && ok "L an expected-red command that fails as expected counts as an expected result in the run report and the test report" \
@@ -337,11 +309,11 @@ grep -qF "acceptance after run: 1/1 as expected" "$T/l4.txt" && row 1 | grep -qE
 fi
 
 if sel M; then echo "== M. --check exits non-zero when a required tool is missing"
-mkdir -p "$T/nogit"
-PATH="$T/nogit" $DP --check > "$T/out.txt" 2>&1; RC=$?
+mkdir "$T/nogit"; PY=$(command -v python3)
+PATH="$T/nogit" "$PY" "$T/concord/concord.py" --check > "$T/out.txt" 2>&1; RC=$?
 [ $RC -eq 3 ] && has "MISSING required tool(s): git" && ok "M no git on PATH: --check exits 3 and names it" || { bad "M no git: rc=$RC"; cat "$T/out.txt"; }
 conf "kimi.bin = $T/no-such-dir/kimi"
-PATH="$T/bin:${XDEV:+$XDEV/usr/bin:}/usr/bin:/bin" $DP --check > "$T/out.txt" 2>&1; RC=$?; conf
+PATH="$T/bin:/usr/bin:/bin" $DP --check > "$T/out.txt" 2>&1; RC=$?; conf
 [ $RC -eq 3 ] && has "MISSING required tool(s): kimi" \
   && ok "M a harness whose binary executors.conf names is missing: --check exits 3" || { bad "M configured binary: rc=$RC"; cat "$T/out.txt"; }
 fi
@@ -360,17 +332,18 @@ if sel O; then echo "== O. run_git never answers from a stale layout: a removed 
 # command: a failed answer is never kept, and a git command that is not a read, a plan command (run_check), an executor
 # (run_process) and a test pause each forget the layout, so a removed worktree is never reported as present.
 mkdir -p "$T/o"
-P=$(python3 -I - "$T/concord/concord.py" "$T/o" 2>&1 <<'EOF'
-import contextlib, importlib.util, io, os, subprocess, sys
-sys.dont_write_bytecode = True
-spec = importlib.util.spec_from_file_location("d", sys.argv[1]); d = importlib.util.module_from_spec(spec); spec.loader.exec_module(d)
-root, p = sys.argv[2], []
+P=$(pkg "$T/o" 2>&1 <<'EOF'
+import contextlib, io, os, runpy, subprocess, sys
+from concordlib.base import run_git, test_pause
+from concordlib.checks import run_check
+from concordlib.executors import run_process
+root, p = sys.argv[1], []
 repo, wt = os.path.join(root, "r"), os.path.join(root, "w")
 git = lambda *a: subprocess.run(["git", *a], capture_output=True, text=True, check=True)
 git("init", "-q", repo)
 git("-C", repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "c")
-ask = lambda: d.run_git(["rev-parse", "--path-format=absolute", "--git-dir"], wt)
-add = lambda: d.run_git(["worktree", "add", "-q", "--detach", wt], repo)
+ask = lambda: run_git(["rev-parse", "--path-format=absolute", "--git-dir"], wt)
+add = lambda: run_git(["worktree", "add", "-q", "--detach", wt], repo)
 try:
     git("-C", repo, "worktree", "add", "-q", "--detach", wt)      # made and removed outside concord.py
     seen = ask().returncode
@@ -379,22 +352,22 @@ try:
         p.append("concord.py loaded as a module kept a layout answer")
     sys.argv = ["concord.py", "--help"]                            # a command turns the cache on before it parses
     with contextlib.redirect_stdout(io.StringIO()), contextlib.suppress(SystemExit):
-        d.main()
+        runpy.run_path(sys.path[0] + "/concord.py", run_name="__main__")
     if ask().returncode == 0:
         p.append("a layout query in a missing folder succeeded")
     git("-C", repo, "worktree", "add", "-q", "--detach", wt)      # made outside concord.py: nothing empties the cache
     a = ask()
     if a.returncode != 0 or not a.stdout.strip().endswith("/worktrees/w"):
         p.append(f"the failed answer was kept: {a.returncode} {a.stdout!r}")
-    d.run_git(["worktree", "remove", "--force", wt], repo)
+    run_git(["worktree", "remove", "--force", wt], repo)
     if ask().returncode == 0:
         p.append("answer kept after a git command that is not a read")
     add(); ask()
-    rc, out = d.run_check(f"git -C '{repo}' worktree remove --force '{wt}'", repo, 60)
+    rc, out = run_check(f"git -C '{repo}' worktree remove --force '{wt}'", repo, 60)
     if rc != 0 or ask().returncode == 0:
         p.append(f"answer kept after a plan command (rc {rc}: {out.strip()[:80]})")
     add(); ask()
-    rc, _ = d.run_process(["git", "-C", repo, "worktree", "remove", "--force", wt], dict(os.environ), repo,
+    rc, _ = run_process(["git", "-C", repo, "worktree", "remove", "--force", wt], dict(os.environ), repo,
                           os.path.join(root, "executor.log"), 60)
     if rc != 0 or ask().returncode == 0:
         p.append(f"answer kept after an executor (rc {rc})")
@@ -403,7 +376,7 @@ try:
     os.makedirs(os.path.join(root, "pause"))
     open(os.path.join(root, "pause", "x.go"), "w").close()
     os.environ["CONCORD_TEST_PAUSE"] = "x:" + os.path.join(root, "pause")
-    d.test_pause("x")
+    test_pause("x")
     if ask().returncode == 0:
         p.append("answer kept after a test pause")
 except (AttributeError, subprocess.CalledProcessError) as exc:
@@ -448,5 +421,4 @@ verdict "$P3" FAIL; RV=$?
 fi
 
 echo
-echo "passed $pass, failed $fail"
-[ "$fail" -eq 0 ]
+finish

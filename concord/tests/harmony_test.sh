@@ -6,25 +6,10 @@
 # with their marketplace source (5); wt.py new cuts from the remote default branch, writes no .git/config, leaves
 # nothing behind on failure and git-excludes plan files (6); one Opus reviewer above the low tier (7); --restore never
 # overwrites later work and stays in the checkout its run belongs to (8).
-# Section 3 (the Interfaces: signature check) went with that check in the lean revision (2026-10-23, kit-lean).
 # No network: fake qwen executor and reviewer, a local bare repository as the remote.
 # Run: bash ~/.claude/concord/tests/harmony_test.sh [SECTION ...]   (default all; exit 0 = every selected check passed)
-set -u
-SEL=" ${*:-all} "
-SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
-T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/harmony-test.XXXXXX")" && pwd -P)"; export T
-trap 'rm -rf "$T"' EXIT
-mkdir -p "$T/bin" "$T/gitbin" "$T/concord" "$T/home/.claude"
-bash "$SRC/tests/copy_concord.sh" "$T/concord"
-cat > "$T/bin/qwen" <<'Q'
-#!/bin/sh
-echo ran >> "$T/qwen_calls"
-if [ -n "${FAKE_ACTIONS:-}" ]; then sh -c "$FAKE_ACTIONS"; exit 0; fi
-printf 'REVIEW-JSON\n{"findings": [], "clauses": [], "tests": [], "verdict": "CLEAN"}\nEND-REVIEW-JSON\n'
-Q
-chmod +x "$T/bin/qwen"
-# Prefer the developer dir's real git/python3 over the /usr/bin xcrun shims (they print cache errors in the sandbox).
-XDEV="$(xcode-select -p 2>/dev/null)"; [ -n "$XDEV" ] && [ -x "$XDEV/usr/bin/git" ] && [ -x "$XDEV/usr/bin/python3" ] && export PATH="$XDEV/usr/bin:$PATH"
+. "$(dirname "$0")/lib.sh"; sections "1 4 5 6 7 8 9 10" "$@"; fixture
+mkdir "$T/gitbin"
 REALGIT="$(command -v git)"; export REALGIT
 # A git that fails `worktree add` after creating the branch and the folder, as a sandboxed config write did (6);
 # FAKE_WT_FAIL=2 also leaves a file in the folder. FAKE_RACE=<folder>: right after wt.py's branch-existence check,
@@ -57,23 +42,8 @@ fi
 exec "$REALGIT" "$@"
 G
 chmod +x "$T/gitbin/git"
-export PATH="$T/bin:$PATH" HOME="$T/home"
-DP="python3 $T/concord/concord.py"
-WT="python3 $T/concord/wt.py"
-R="$T/repo"
-. "$(dirname "$0")/lib.sh"
-pass=0; fail=0
-ok(){ pass=$((pass+1)); echo "  ok   $1"; }
-bad(){ fail=$((fail+1)); echo "  FAIL $1"; }
-has(){ grep -F -- "$1" "$T/out.txt" > /dev/null; }
-sel(){ case "$SEL" in *" all "*|*" $1 "*) return 0;; esac; return 1; }
-rid(){ sed -n 's/^DELEGATE RESULT \([^ ]*\).*/\1/p' "$T/out.txt" | head -1; }
-calls(){ [ -f "$T/qwen_calls" ] && wc -l < "$T/qwen_calls" | tr -d ' ' || echo 0; }
-sha(){ shasum -a 256 "$1" | cut -d' ' -f1; }
-gitrepo(){ mkdir -p "$1" && ( cd "$1" && git init -q -b main && git config user.email t@t && git config user.name t ); }
 # mkrepo PHASE_TEXT: a.py, a .gitignore and PLAN_T.md holding "# Plan" and PHASE_TEXT (printf %s, so no escapes)
-mkrepo(){ rm -rf "$R"; gitrepo "$R"; ( cd "$R" && printf 'x = 1\n' > a.py && printf '.claude/\n' > .gitignore &&
-  git add -A && git commit -qm init && printf '# Plan\n%s\n' "$1" > PLAN_T.md ); approve PLAN_T.md "$R" || exit 1; }
+mkrepo(){ rm -rf "$R"; gitrepo "$R" 'printf "x = 1\n" > a.py'; printf '# Plan\n%s\n' "$1" > "$R/PLAN_T.md"; approve PLAN_T.md "$R"; }
 run(){ FAKE_ACTIONS="$1" $DP 1 --plan PLAN_T.md --via qwen --model fake/m --no-baseline --repo "$R" > "$T/out.txt" 2>&1; }
 # fc ARGS: concord.py on $R; true when it exits 2 without a Python traceback
 fc(){ $DP "$@" --repo "$R" > "$T/out.txt" 2>&1; RC=$?; [ $RC -eq 2 ] && ! has "Traceback (most recent call last)"; }
@@ -143,9 +113,6 @@ plan --lint --lint 1 --plan @ --dry-run --via qwen --model fake/m
 PLANS=(PLAN_bad.md); WHAT="a non-UTF-8 plan (read_plan, as for --lint)"
 plan --begin --begin 1 --plan @
 plan "a run" 1 --plan @ --via qwen --model fake/m --dry-run
-# 'a real run id and last still resolve' went: every check that names a run resolves it through find_run, here
-# harmony "8 an untouched run restores a.py; a second --restore after a new edit changes nothing" (a real id) and
-# grading_state "an out-of-scope edit of a skip-worktree file rejects the run, and the real index keeps the bit" (--end last)
 fi
 
 if sel 4; then
@@ -176,7 +143,7 @@ setup5(){ rm -rf "$P" "$M"; mkdir -p "$S/commands" "$S/agents" "$C" "$M/.claude-
   printf '{"plugins": [{"name": "concord", "source": "./adapters/claude-code", "version": "1.0.0"}]}\n' > "$M/.claude-plugin/marketplace.json"
   printf '{"version": 2, "plugins": {"concord@concord": [{"scope": "user", "installPath": "%s", "version": "1.0.0"}]}}\n' "$C" > "$P/installed_plugins.json"
   printf '{"concord": {"source": {"source": "directory", "path": "%s"}, "installLocation": "%s"}}\n' "$M" "$M" > "$P/known_marketplaces.json"; }
-chk(){ PATH="$T/bin:${XDEV:+$XDEV/usr/bin:}/usr/bin:/bin" $DP --check > "$T/out.txt" 2>&1; RC=$?; }   # no real harness binaries
+chk(){ PATH="$T/bin:/usr/bin:/bin" $DP --check > "$T/out.txt" 2>&1; RC=$?; }   # no real harness binaries
 setup5; chk
 [ $RC -eq 0 ] && has "release   plugin concord@concord 1.0.0: in sync with $S" && has "release   dispatcher: same as $M/concord/concord.py" \
   && ok "5 in sync: one line for the plugin, one for the dispatcher" || { bad "5 in sync rc=$RC"; grep release "$T/out.txt"; }
@@ -211,8 +178,8 @@ fi
 
 if sel 6; then
 echo "== 6 wt.py new: base, no .git/config write, nothing left behind, plan files git-excluded"
-M2="$T/main"; U="$T/up.git"; rm -rf "$M2" "$U"; git init -q --bare "$U"; gitrepo "$M2"
-( cd "$M2" && printf 'x\n' > a && git add a && git commit -qm one && git remote add harness "$U" && git push -q harness main \
+M2="$T/main"; U="$T/up.git"; rm -rf "$M2" "$U"; git init -q --bare "$U"; gitrepo "$M2" "echo x > a"
+( cd "$M2" && git remote add harness "$U" && git push -q harness main \
   && git remote set-head harness main && printf 'y\n' >> a && git commit -qam two ) > /dev/null 2>&1
 HS=$(git -C "$M2" rev-parse --short=7 harness/main); LS=$(git -C "$M2" rev-parse --short=7 HEAD)
 CFG=$(sha "$M2/.git/config")
@@ -235,16 +202,13 @@ FAKE_WT_FAIL=1 PATH="$T/gitbin:$PATH" $WT new T2 --repo "$M2" --no-fetch > "$T/o
   && ok "6 a failed new removes the branch it made and the empty worktree folder" || { bad "6 rollback rc=$RC"; git -C "$M2" branch; ls "$M2/.claude/worktrees"; }
 [ $RC -eq 2 ] && has "wt: git worktree add " && has "failed: fatal: simulated failure after the branch was made" \
   && ! has "Traceback" && ok "6 a failed add exits 2 with git's own message" || { bad "6 add message rc=$RC"; tail -3 "$T/out.txt"; }
-# 'a retry after a failed new starts clean' went: a failed new makes only the branch and the folder before the add
-# (wt.py cmd_new), and harmony "6 a failed new removes the branch it made and the empty worktree folder" checks both
 $WT new T4 --repo "$M2" --no-fetch --base HEAD > "$T/out.txt" 2>&1; RC=$?
 [ $RC -eq 0 ] && has "branch feature/T4 (new from HEAD at $LS)" && ok "6 --base is used as given (HEAD, not the remote default)" || { bad "6 --base rc=$RC"; cat "$T/out.txt"; }
 $WT new T9 --repo "$M2" --no-fetch --branch bad..name > "$T/out.txt" 2>&1; RC=$?
 [ $RC -eq 2 ] && has "fatal: 'bad..name' is not a valid branch name" && ! has "update-ref" && [ ! -e "$M2/.claude/worktrees/T9" ] \
   && ok "6 an invalid branch name: exit 2 with git's reason, no folder left" || { bad "6 invalid branch rc=$RC"; tail -3 "$T/out.txt"; }
 # Its own repository, whose previous checkout was a detached HEAD, so a renamed branch cannot spill into later checks.
-M4="$T/main4"; rm -rf "$M4"; gitrepo "$M4"
-( cd "$M4" && printf 'x\n' > a && git add a && git commit -qm one && git checkout -q --detach && git checkout -q main ) > /dev/null 2>&1
+M4="$T/main4"; rm -rf "$M4"; gitrepo "$M4" "echo x > a"; git -C "$M4" checkout -q --detach; git -C "$M4" checkout -q main
 NB=$(git -C "$M4" for-each-ref refs/heads | wc -l | tr -d ' '); n=0
 # -f is refused by the same check-ref-format --branch as -m (git: "'-f' is not a valid branch name"), so -m stands for both
 for v in -m '@{-1}'; do
@@ -273,14 +237,11 @@ FAKE_WT_FAIL=1 PATH="$T/gitbin:$PATH" $WT new T3 --repo "$M2" --no-fetch > "$T/o
   && ok "6 a failed new never deletes a branch that existed before (characterization)" || bad "6 existing branch rc=$RC"
 [ ! -e "$M2/.claude/worktrees/T3" ] && ok "6 a failed new on an existing branch removes the empty folder it left" \
   || { bad "6 existing-branch folder left"; rm -rf "$M2/.claude/worktrees/T3"; }
-# 'an existing branch: existing at <sha>' went: harmony "6 a tag named like the existing branch: the branch's sha is
-# printed" is an existing branch too and asserts the same 'existing at <sha>' line
 git -C "$M2" branch feature/T11 HEAD && git -C "$M2" tag feature/T11 harness/main
 $WT new T11 --repo "$M2" --no-fetch > "$T/out.txt" 2>&1; RC=$?
 [ $RC -eq 0 ] && has "branch feature/T11 (existing at $LS)" && [ "$(git -C "$M2/.claude/worktrees/T11" rev-parse --short=7 HEAD)" = "$LS" ] \
   && ok "6 a tag named like the existing branch: the branch's sha is printed" || { bad "6 tag shadow rc=$RC"; cat "$T/out.txt"; }
-M3="$T/main3"; rm -rf "$M3"; gitrepo "$M3"
-( cd "$M3" && printf 'x\n' > a && git add a && git commit -qm one ) > /dev/null 2>&1
+M3="$T/main3"; rm -rf "$M3"; gitrepo "$M3" "echo x > a"
 L3=$(git -C "$M3" rev-parse --short=7 HEAD)
 $WT new T7 --repo "$M3" --no-fetch > "$T/out.txt" 2>&1; RC=$?
 [ $RC -eq 0 ] && has "branch feature/T7 (new from HEAD at $L3)" && ok "6 no remote: HEAD, named with its sha" || { bad "6 no remote rc=$RC"; cat "$T/out.txt"; }
@@ -315,12 +276,12 @@ fi
 
 if sel 8; then
 echo "== 8 --restore puts back only what the run left, in the checkout the run belongs to"
-mkrepo "$BASIC"; run "echo y >> a.py"; G=$(rid); [ -n "$G" ] || { echo "setup failed: run"; cat "$T/out.txt"; exit 1; }
+mkrepo "$BASIC"; run "echo y >> a.py"; G=$(rid); [ -n "$G" ] || setup_failed "run" "$T/out.txt"
 # The checks below up to the deleted-file one each start from the repository exactly as this run left it: a copy of the
 # whole checkout (the run folder, its meta.json and backup, the plan approval, a.py) is put back at the same path,
 # which the run recorded, before each of them.
-S8="$T/repo8"; rm -rf "$S8"; cp -Rp "$R" "$S8" || { echo "setup failed: copy of the run's repository"; exit 1; }
-fresh8(){ rm -rf "$R" && cp -Rp "$S8" "$R" || { echo "setup failed: restore of the run's repository"; exit 1; }; }
+S8="$T/repo8"; rm -rf "$S8"; cp -Rp "$R" "$S8" || setup_failed "copy of the run's repository"
+fresh8(){ rm -rf "$R" && cp -Rp "$S8" "$R" || setup_failed "restore of the run's repository"; }
 echo "z = 9" >> "$R/a.py"; EDITED=$(cat "$R/a.py")
 $DP --restore "$G" --repo "$R" > "$T/out.txt" 2>&1; RC=$?
 [ "$(cat "$R/a.py")" = "$EDITED" ] && has "not restored" && has "a.py" \
@@ -346,12 +307,9 @@ $DP --restore "$G" --repo "$R" > "$T/out.txt" 2>&1
 [ "$(cat "$T/escape.txt")" = "$ESC" ] && has "../escape.txt: not restored (its path leaves the repository)" && ! has "Traceback" \
   && ok "8 a backup path that resolves outside the repository is not restored, though its end state and start hash match" || { bad "8 backup path outside the repository was written or not named"; cat "$T/out.txt"; }
 rm -f "$T/escape.txt"
-# "a chmod +x after the run" went: a later chmod +x changes the mode, which restore_run's mode check refuses for any
-# change of the permission bits (the executable-bit identity check refuses it first); the keeper is harmony "8 a chmod
-# 600 after the run (bytes unchanged): --restore keeps the bytes and the 0600 mode and lists a.py as not restored".
 fmode(){ python3 -c 'import os, sys; print("%o" % (os.stat(sys.argv[1]).st_mode & 0o7777))' "$1"; }   # BSD and GNU stat disagree on flags
 fresh8; AY=$(cat "$R/a.py")
-{ grep -q '^y$' "$R/a.py" && chmod 600 "$R/a.py" && [ "$(fmode "$R/a.py")" = 600 ]; } || { echo "setup failed: run, then chmod 600 a.py"; exit 1; }
+{ grep -q '^y$' "$R/a.py" && chmod 600 "$R/a.py" && [ "$(fmode "$R/a.py")" = 600 ]; } || setup_failed "run, then chmod 600 a.py"
 $DP --restore "$G" --repo "$R" > "$T/out.txt" 2>&1; RCM=$?
 MODE=$(fmode "$R/a.py")
 [ "$(cat "$R/a.py")" = "$AY" ] && [ "$MODE" = 600 ] && has "a.py: not restored" \
@@ -359,7 +317,7 @@ MODE=$(fmode "$R/a.py")
   || { bad "8 later chmod 600 undone rc=$RCM: mode=$MODE a.py='$(tr '\n' '|' < "$R/a.py")'"; cat "$T/out.txt"; }
 fresh8; AY=$(cat "$R/a.py")
 printf '%s\n' "$AY" > "$R/same-bytes.py"   # inside the repository: a link out of it is refused by the path rule, not tested here
-{ grep -q '^y$' "$R/a.py" && rm "$R/a.py" && ln -s same-bytes.py "$R/a.py" && [ "$(cat "$R/a.py")" = "$AY" ]; } || { echo "setup failed: a.py replaced by a link to the same bytes"; exit 1; }
+{ grep -q '^y$' "$R/a.py" && rm "$R/a.py" && ln -s same-bytes.py "$R/a.py" && [ "$(cat "$R/a.py")" = "$AY" ]; } || setup_failed "a.py replaced by a link to the same bytes"
 $DP --restore "$G" --repo "$R" > "$T/out.txt" 2>&1; RCL=$?
 [ -L "$R/a.py" ] && [ "$(readlink "$R/a.py")" = same-bytes.py ] && [ "$(cat "$R/same-bytes.py")" = "$AY" ] && has "a.py: not restored" && ! has "resolves outside" \
   && ok "8 a.py replaced by a symlink to a file with the same bytes: --restore leaves the link and its target unchanged and lists a.py" \
@@ -371,17 +329,17 @@ $DP --restore "$G" --repo "$R" > "$T/out.txt" 2>&1
   && ok "8 a run with no recorded end state: a.py is left alone, and the message says the run did not finish or ran before 3.0" || { bad "8 no end state message"; cat "$T/out.txt"; }
 mkrepo "${BASIC/Files: a.py/Files: a.py, b.py, local.cfg}"
 ( cd "$R" && printf 'keep = 1\n' > b.py && printf 'local.cfg\n' >> .gitignore && printf 'secret = 1\n' > local.cfg && git add b.py .gitignore && git commit -qm more ) \
-  || { echo "setup failed: tracked b.py and ignored local.cfg"; exit 1; }
+  || setup_failed "tracked b.py and ignored local.cfg"
 run "echo y >> a.py; rm b.py local.cfg"; G=$(rid)
-{ [ -n "$G" ] && [ ! -e "$R/b.py" ] && [ ! -e "$R/local.cfg" ]; } || { echo "setup failed: a run that deleted b.py and local.cfg"; cat "$T/out.txt"; exit 1; }
+{ [ -n "$G" ] && [ ! -e "$R/b.py" ] && [ ! -e "$R/local.cfg" ]; } || setup_failed "a run that deleted b.py and local.cfg" "$T/out.txt"
 $DP --restore "$G" --repo "$R" > "$T/out.txt" 2>&1; RCD=$?
 [ $RCD -eq 0 ] && [ "$(cat "$R/b.py" 2>/dev/null)" = "keep = 1" ] && [ "$(cat "$R/local.cfg" 2>/dev/null)" = "secret = 1" ] && has "restored b.py" && has "restored local.cfg" \
   && ok "8 a tracked file and an ignored in-scope file the run deleted and nobody recreated: --restore brings both back from the backup" \
   || { bad "8 deleted files not restored rc=$RCD: b.py=$([ -e "$R/b.py" ] && echo present || echo absent) local.cfg=$([ -e "$R/local.cfg" ] && echo present || echo absent)"; cat "$T/out.txt"; }
 mkrepo "${BASIC/Files: a.py/Files: l.py}"
-( cd "$R" && ln -s a.py l.py && git add l.py && git commit -qm link ) || { echo "setup failed: tracked link l.py"; exit 1; }
+( cd "$R" && ln -s a.py l.py && git add l.py && git commit -qm link ) || setup_failed "tracked link l.py"
 run "rm l.py"; G=$(rid)
-{ [ -n "$G" ] && [ ! -e "$R/l.py" ] && [ ! -L "$R/l.py" ]; } || { echo "setup failed: a run that deleted the link l.py"; cat "$T/out.txt"; exit 1; }
+{ [ -n "$G" ] && [ ! -e "$R/l.py" ] && [ ! -L "$R/l.py" ]; } || setup_failed "a run that deleted the link l.py" "$T/out.txt"
 cp "$R/.git/concord/$G/meta.json" "$T/meta.keep"
 $DP --restore "$G" --repo "$R" > "$T/out.txt" 2>&1; RCK=$?
 [ $RCK -eq 0 ] && [ -L "$R/l.py" ] && [ "$(readlink "$R/l.py")" = a.py ] \
@@ -394,9 +352,9 @@ $DP --restore "$G" --repo "$R" > "$T/out.txt" 2>&1
   && ok "8 a deleted symlink in a run that holds no link evidence: l.py is left absent and listed as not restored, never written as a regular file" \
   || { bad "8 link without evidence: l.py is $([ -e "$R/l.py" ] && echo present || echo absent)"; cat "$T/out.txt"; }
 mkrepo "${BASIC/Files: a.py/Files: l.py}"
-( cd "$R" && ln -s a.py l.py && git add l.py && git commit -qm link ) || { echo "setup failed: tracked link l.py"; exit 1; }
+( cd "$R" && ln -s a.py l.py && git add l.py && git commit -qm link ) || setup_failed "tracked link l.py"
 run "rm l.py && echo plain > l.py"; G=$(rid)
-{ [ -n "$G" ] && [ -f "$R/l.py" ] && [ ! -L "$R/l.py" ]; } || { echo "setup failed: a run that replaced the link l.py with a file"; cat "$T/out.txt"; exit 1; }
+{ [ -n "$G" ] && [ -f "$R/l.py" ] && [ ! -L "$R/l.py" ]; } || setup_failed "a run that replaced the link l.py with a file" "$T/out.txt"
 $DP --restore "$G" --repo "$R" > "$T/out.txt" 2>&1; RCLF=$?
 [ $RCLF -eq 0 ] && [ -L "$R/l.py" ] && [ "$(readlink "$R/l.py")" = a.py ] \
   && ok "8 a symlink the run replaced with a regular file: --restore brings the symlink back" \
@@ -408,9 +366,9 @@ $DP --restore "$G" --repo "$R" > "$T/out.txt" 2>&1
   && ok "8 a link the run replaced with a file, in a run that holds no link evidence: the run's file stays and l.py is listed as not restored" \
   || { bad "8 legacy replaced link: l.py is $([ -L "$R/l.py" ] && echo a link || echo "a file holding '$(cat "$R/l.py")'")"; cat "$T/out.txt"; }
 mkrepo "${BASIC/Files: a.py/Files: l.py}"
-( cd "$R" && ln -s a.py l.py && git add l.py && git commit -qm link && rm l.py && echo mine > l.py ) || { echo "setup failed: a committed link replaced by a file"; exit 1; }
+( cd "$R" && ln -s a.py l.py && git add l.py && git commit -qm link && rm l.py && echo mine > l.py ) || setup_failed "a committed link replaced by a file"
 run "rm l.py"; G=$(rid)
-{ [ -n "$G" ] && [ ! -e "$R/l.py" ]; } || { echo "setup failed: a run that deleted the file l.py"; cat "$T/out.txt"; exit 1; }
+{ [ -n "$G" ] && [ ! -e "$R/l.py" ]; } || setup_failed "a run that deleted the file l.py" "$T/out.txt"
 $DP --restore "$G" --repo "$R" > "$T/out.txt" 2>&1
 [ ! -L "$R/l.py" ] && [ "$(cat "$R/l.py" 2>/dev/null)" = mine ] \
   && ok "8 a file the run deleted where the commit holds a link: a run that records link evidence restores the file it backed up" \
@@ -419,11 +377,10 @@ fi
 
 if sel 9; then
 echo "== 9 a permission-only change of a tracked file is a change of the run"
-bid(){ sed -n 's/.*concord.py --end \([^ ]*\).*/\1/p' "$T/out.txt" | tail -1; }
 mkrepo "$BASIC"
-( cd "$R" && printf 'k = 1\n' > b.py && git add b.py && git commit -qm more ) || { echo "setup failed: tracked b.py"; exit 1; }
+( cd "$R" && printf 'k = 1\n' > b.py && git add b.py && git commit -qm more ) || setup_failed "tracked b.py"
 $DP --begin 1 --label me --plan PLAN_T.md --repo "$R" > "$T/out.txt" 2>&1; B9=$(bid)
-{ [ -n "$B9" ] && chmod 600 "$R/b.py" && chmod 600 "$R/a.py" && [ -z "$(git -C "$R" status --porcelain -uno)" ]; } || { echo "setup failed: --begin, then chmod 600 on clean a.py and b.py"; cat "$T/out.txt"; exit 1; }
+{ [ -n "$B9" ] && chmod 600 "$R/b.py" && chmod 600 "$R/a.py" && [ -z "$(git -C "$R" status --porcelain -uno)" ]; } || setup_failed "--begin, then chmod 600 on clean a.py and b.py" "$T/out.txt"
 $DP --end "$B9" --repo "$R" > "$T/out.txt" 2>&1
 grep '^OUT OF SCOPE (source):' "$T/out.txt" | grep -q 'b\.py' && grep '^changed in scope:' "$T/out.txt" | grep -q 'a\.py' \
   && ok "9 chmod 600 on clean tracked files: b.py (outside Files:) is reported out of scope, a.py (in Files:) as changed in scope" \
@@ -450,12 +407,11 @@ Files: a.py
 Follow-through: tests/**
 Acceptance:
 - `sh tests/t.sh`'
-( cd "$R" && mkdir tests && printf 'grep -q y a.py\n' > tests/t.sh && git add tests && git commit -qm test ) || { echo "setup failed: tests/t.sh"; exit 1; }
+( cd "$R" && mkdir tests && printf 'grep -q y a.py\n' > tests/t.sh && git add tests && git commit -qm test ) || setup_failed "tests/t.sh"
 run "echo y >> a.py; echo true > tests/t.sh"
 has "REJECTED" && grep '^OUT OF SCOPE (source):' "$T/out.txt" | grep -q 'tests/t\.sh' \
   && ok "10 a Test plan file that Follow-through: covers stays a grading file: the executor's edit of it is out of scope" \
   || { bad "10 Follow-through: made a graded test writable"; grep -e '^REJECTED' -e '^changed in scope' -e '^OUT OF SCOPE' "$T/out.txt"; }
 fi
 
-echo "passed $pass, failed $fail"
-[ "$fail" -eq 0 ]
+finish

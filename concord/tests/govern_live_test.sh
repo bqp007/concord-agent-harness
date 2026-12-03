@@ -15,17 +15,8 @@
 #   R  every route, evidence only through the task's records, the decision page, live.js, no write to Concord's
 #      records or the Git metadata
 # Zero model tokens, offline, fake HOME. The server sections need local port binding; where it is refused (a sandbox)
-# they print SKIP. Run: bash concord/tests/govern_live_test.sh [S|L|D|O|R]...   (no letter = every section; letters may
-# be one word or separate words). --sections prints the section letters and exits; an unknown letter exits 2.
-set -u
-SECTIONS="S L D O R"
-[ "${1:-}" = --sections ] && { echo "$SECTIONS"; exit 0; }
-SEL="${*:-$SECTIONS}"
-for s in $(printf '%s' "$SEL" | tr -d ' ' | sed 's/./& /g'); do
-  case " $SECTIONS " in *" $s "*) ;; *) echo "govern_live_test.sh: unknown section '$s' (sections: $SECTIONS)" >&2; exit 2;; esac
-done
-SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
-T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/govern-live-test.XXXXXX")" && pwd -P)"; export T
+# they print SKIP. Run: bash concord/tests/govern_live_test.sh [S|L|D|O|R]...   (no letter = every section)
+. "$(dirname "$0")/lib.sh"; sections "S L D O R" "$@"; fixture govern.py
 cleanup(){
   for f in "$T"/k.*.pid; do [ -f "$f" ] && kill -9 "$(< "$f")" 2> /dev/null; done
   for f in "$T"/k.*.pgid; do [ -f "$f" ] && kill -9 -- "-$(< "$f")" 2> /dev/null; done
@@ -33,18 +24,9 @@ cleanup(){
   for p in $(jobs -p); do kill -9 "$p" 2> /dev/null; done
   chmod -R u+rwx "$T" 2> /dev/null; rm -rf "$T"; }
 trap cleanup EXIT
-mkdir -p "$T/concord" "$T/home" "$T/bin"
-bash "$SRC/tests/copy_concord.sh" "$T/concord" govern.py
-rm -f "$T/concord/runs.jsonl"   # an installed copy holds an index
-XDEV="$(xcode-select -p 2>/dev/null)"; [ -n "$XDEV" ] && [ -x "$XDEV/usr/bin/git" ] && [ -x "$XDEV/usr/bin/python3" ] && export PATH="$XDEV/usr/bin:$PATH"
-export PATH="$T/bin:$PATH" HOME="$T/home"
 unset XDG_STATE_HOME CONCORD_GOVERN_TEST_PROBES
 for v in $(env | sed -n 's/^\(CMUX[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
 PY="$(command -v python3)"
-pass=0; fail=0
-ok(){ pass=$((pass+1)); echo "  ok   $1"; }
-bad(){ fail=$((fail+1)); echo "  FAIL $1"; }
-sel(){ case "$SEL" in *$1*) return 0;; esac; return 1; }
 starts(){ case "$1" in "$2"*) return 0;; esac; return 1; }
 has(){ case "$1" in *"$2"*) return 0;; esac; return 1; }
 
@@ -486,7 +468,8 @@ else:
     main()
 PY
 cat > "$T/fx.py" <<'PY'
-import hashlib, importlib.util, json, os, platform, sys, tempfile
+import hashlib, json, os, platform, sys, tempfile
+sys.path.insert(0, os.environ["T"] + "/concord")
 def kv(args):
     out = {}
     for a in args:
@@ -508,15 +491,11 @@ def holders(lock):
         return json.load(open(lock))["holders"]
     except (OSError, ValueError, KeyError):
         return []
-LOADED = {}
 def main():
     cmd, a = sys.argv[1], sys.argv[2:]
-    if cmd == "ident":        # PID: the dispatcher's process_identity of PID (concord.py loads once per process)
-        if "d" not in LOADED:
-            spec = importlib.util.spec_from_file_location("d", os.environ["T"] + "/concord/concord.py")
-            LOADED["d"] = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(LOADED["d"])
-        print(json.dumps(LOADED["d"].process_identity(int(a[0]))))
+    if cmd == "ident":        # PID: the dispatcher's process_identity of PID
+        from concordlib.decisions import process_identity
+        print(json.dumps(process_identity(int(a[0]))))
     elif cmd == "fake":       # PID [NS]: an identity of this platform's shape for a process this test makes up
         pid = int(a[0])
         if platform.system() == "Darwin":
@@ -583,12 +562,11 @@ else:
     main()
 PY
 cat > "$T/procs.py" <<'PY'
-import importlib.util, json, os, sys, time
+import json, os, sys, time
+sys.path.insert(0, os.environ["T"] + "/concord")
 def ident(pid):
-    spec = importlib.util.spec_from_file_location("d", os.environ["T"] + "/concord/concord.py")
-    d = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(d)
-    return d.process_identity(pid)
+    from concordlib.decisions import process_identity
+    return process_identity(pid)
 def write(path, text):
     with open(path + ".tmp", "w") as fh:
         fh.write(text)
@@ -625,7 +603,7 @@ PY
 # ask reads the whole answer before it prints it, so a reader that stops early leaves nothing in the pipe; two requests
 # to one helper must never be in flight at once (not in two parts of one pipeline): they share its pipes.
 # The helper is no job of this shell (cleanup kills it through its pid file, as the stand-ins).
-pyserve(){ mkfifo "$T/$1.in" "$T/$1.out" || { echo "setup failed: the $1 pipes"; exit 1; }
+pyserve(){ mkfifo "$T/$1.in" "$T/$1.out" || setup_failed "the $1 pipes"
   ( "$PY" -B "$4" serve < "$T/$1.in" > "$T/$1.out" & echo $! > "$T/k.helper-$1.pid" )
   eval "exec $2> \"\$T/$1.in\" $3< \"\$T/$1.out\""; read -r "HP_$1" < "$T/k.helper-$1.pid"; }
 ask(){ local name=$1 fin=$2 fout=$3 line pid out=; shift 3; eval "pid=\${HP_$name:-}"
@@ -693,9 +671,9 @@ if sel S || sel L || sel D || sel O || sel R; then pyserve t 7 8 "$T/t.py"; pyse
 if sel S || sel L || sel O || sel R; then
 LV="$T/lv"; LVW="$T/lv-wt"; mkdir -p "$LV"
 ( cd "$LV" && "${G[@]}" init -q && printf 'x\n' > a.txt && "${G[@]}" add a.txt && "${G[@]}" commit -qm init \
-  && "${G[@]}" worktree add -q "$LVW" -b lvw ) > /dev/null 2>&1 || { echo "setup failed: fixture repository"; exit 1; }
+  && "${G[@]}" worktree add -q "$LVW" -b lvw ) > /dev/null 2>&1 || setup_failed "fixture repository"
 REC="$LV/.git/concord"; ML="$LV/.git/concord.lock"; WL="$LV/.git/worktrees/lv-wt/concord.lock"
-[ -d "$LV/.git/worktrees/lv-wt" ] || { echo "setup failed: no worktree git dir"; exit 1; }
+[ -d "$LV/.git/worktrees/lv-wt" ] || setup_failed "no worktree git dir"
 TL=a2a2a2a2a2a2a201; TL2=a2a2a2a2a2a2a202
 NOW=$(date +%s)
 NS=$(readlink /proc/self/ns/pid 2> /dev/null || true)
@@ -733,7 +711,7 @@ mk c34 3 dispatcher_identity="$(id_ c34)"; fx hold "$WL" lv-c34 pid=$(pidof_ c34
 # probe interval outlasts a slow read, so that the read in the gap falls inside the provisional interval on a loaded host
 GV="$T/gv"; mkdir -p "$GV"; RECG="$GV/.git/concord"; MLG="$GV/.git/concord.lock"; TG=a2a2a2a2a2a2a203
 ( cd "$GV" && "${G[@]}" init -q && printf 'x\n' > a.txt && "${G[@]}" add a.txt && "${G[@]}" commit -qm init ) > /dev/null 2>&1 \
-  || { echo "setup failed: abort-gap repository"; exit 1; }
+  || setup_failed "abort-gap repository"
 fx state "$RECG/lv-gap" ticket=$TG repo="$GV" plan=PLAN_G.md phase=4 started=$((NOW - 296)) name=qwen model=fake/m \
   dispatcher_identity="$(id_ gap)"
 fx hold "$MLG" lv-gap pid=$(pidof_ gap) repo="$GV"
@@ -833,7 +811,6 @@ hok || HOK="$HOK 200"
 S9=$(req POST / "cookie=$CK" "hdr=X-Concord-Govern:1" "origin=http://127.0.0.1:$PORT"); hok || HOK="$HOK 405"
 [ -z "$HOK" ] && ok "every response (200, 303, 403, 404, 405) carries a content security policy that allows scripts only from the server, nosniff, no-referrer, no-store and DENY" \
   || bad "security headers missing on:$HOK ($(< "$T/r.hok"))"
-# the other refusals of the write gate (no session, no custom header, a foreign Origin) are govern_steer_test.sh W4's
 W2=$(req POST / "cookie=$CK" "hdr=X-Concord-Govern:1")
 [ "$W2" = 403 ] && [ "$S9" = 405 ] \
   && ok "a write with the session cookie and the custom header but no Origin is refused (403); one that passes the gate gets 405, as A2 has no write route" \
@@ -1091,7 +1068,6 @@ mkdir -p "$T/home/.config/concord-keys" "$T/home/.pi/agent"; printf 'test-key\n'
 for f in models.json models-store.json settings.json; do printf '{}\n' > "$T/home/.pi/agent/$f"; done
 printf 'REVIEW-JSON\n{"findings": [], "clauses": [], "tests": [], "verdict": "CLEAN"}\nEND-REVIEW-JSON\n' > "$T/clean.txt"
 DP="$PY $T/concord/concord.py"; WT="$PY $T/concord/wt.py"
-. "$(dirname "$0")/lib.sh"      # its last line adds the fake executors' environment to executors.conf
 srid(){ sed -n 's/^delegate: started \([^:]*\):.*/\1/p' "$1" | head -1; }
 nrid(){ sed -n 's/^NOT RUN \([^ :]*\).*/\1/p' "$1" | head -1; }
 plan_d(){ cat > "$1/PLAN_D.md" <<'EOF'
@@ -1125,11 +1101,11 @@ Phase 1 deepseek-flash 20 min ──> Phase 2 deepseek-flash 10 min
 EOF
 }
 DM="$T/dm"; mkdir -p "$DM"
-( cd "$DM" && git init -q -b main && git config user.email t@t && git config user.name t && printf 'readme\n' > README.md \
-  && printf '.claude/\n' > .gitignore && git add -A && git commit -qm init ) > /dev/null 2>&1 || { echo "setup failed: dispatcher repository"; exit 1; }
+( cd "$DM" && git init -q && printf 'readme\n' > README.md \
+  && printf '.claude/\n' > .gitignore && git add -A && git commit -qm init ) > /dev/null 2>&1 || setup_failed "dispatcher repository"
 for w in w1 w2; do
-  $WT new $w --repo "$DM" --no-fetch --base main > "$T/wt.$w.txt" 2>&1 || { echo "setup failed: wt.py new $w"; cat "$T/wt.$w.txt"; exit 1; }
-  plan_d "$DM/.claude/worktrees/$w"; approve PLAN_D.md "$DM/.claude/worktrees/$w" || exit 1
+  $WT new $w --repo "$DM" --no-fetch --base main > "$T/wt.$w.txt" 2>&1 || setup_failed "wt.py new $w" "$T/wt.$w.txt"
+  plan_d "$DM/.claude/worktrees/$w"; approve PLAN_D.md "$DM/.claude/worktrees/$w"
 done
 W1="$DM/.claude/worktrees/w1"; W2="$DM/.claude/worktrees/w2"; DR="$DM/.git/concord"
 SERVE_ENV="XDG_STATE_HOME=$T/state-d"
@@ -1187,5 +1163,4 @@ $DP 3 --plan PLAN_D.md --via qwen --model fake/m --repo "$W2" > "$T/d3.txt" 2>&1
 else bad "D: the server did not start or pair"; sed -n '1,5p' "$T/srv.d.out" "$T/srv.d.err"; fi
 fi
 
-echo "passed $pass, failed $fail"
-[ $fail = 0 ]
+finish

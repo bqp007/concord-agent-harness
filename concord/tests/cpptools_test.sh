@@ -6,50 +6,18 @@
 # --repo takes a directory (8); the field heading "Inputs and failure classes:" (9); the lint of git inside $( )
 # (10); a Files: glob on Python 3.9 (11, found while planning). Sections 2 and 3 build a small CMake project (SKIP
 # without cmake, ctest, c++).
-# Sections 5-7 (--stats, --map, --close-round) went with those commands in the lean revision (2026-10-23, kit-lean).
 # No network: fake qwen executor and reviewer.
 # Run: bash ~/.claude/concord/tests/cpptools_test.sh [SECTION ...]   (default all; exit 0 = every selected check passed)
-set -u
-SEL=" ${*:-all} "
-SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
-T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/cpptools-test.XXXXXX")" && pwd -P)"; export T
-trap 'rm -rf "$T"' EXIT
-mkdir -p "$T/bin" "$T/concord" "$T/home/.claude" "$T/tmp"
-bash "$SRC/tests/copy_concord.sh" "$T/concord"
-cat > "$T/bin/qwen" <<'Q'
-#!/bin/sh
-if [ -n "${FAKE_ACTIONS:-}" ]; then sh -c "$FAKE_ACTIONS"; exit 0; fi
-printf 'REVIEW-JSON\n{"findings": [], "clauses": [], "tests": [], "verdict": "CLEAN"}\nEND-REVIEW-JSON\n'
-Q
-chmod +x "$T/bin/qwen"
-# Prefer the developer dir's real git/python3 over the /usr/bin xcrun shims (they print cache errors in the sandbox).
-XDEV="$(xcode-select -p 2>/dev/null)"; [ -n "$XDEV" ] && [ -x "$XDEV/usr/bin/git" ] && [ -x "$XDEV/usr/bin/python3" ] && export PATH="$XDEV/usr/bin:$PATH"
-export PATH="$T/bin:$PATH" HOME="$T/home"
-DP="python3 $T/concord/concord.py"
-R="$T/repo"
-. "$(dirname "$0")/lib.sh"
-pass=0; fail=0
-ok(){ pass=$((pass+1)); echo "  ok   $1"; }
-bad(){ fail=$((fail+1)); echo "  FAIL $1"; }
-has(){ grep -F -- "$1" "$T/out.txt" > /dev/null; }
-sel(){ case "$SEL" in *" all "*|*" $1 "*) return 0;; esac; return 1; }
-rid(){ sed -n 's/^DELEGATE RESULT \([^ ]*\).*/\1/p' "$T/out.txt" | head -1; }
-bid(){ sed -n 's/.*concord.py --end \([^ ]*\).*/\1/p' "$T/out.txt" | tail -1; }
-mj(){ python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); print(eval(sys.argv[2], {"m": m}))' "$1" "$2" 2>&1; }
+. "$(dirname "$0")/lib.sh"; sections "4 8 9 10 11 3 3b 1c 2" "$@"; fixture
+mkdir "$T/tmp"
 lint(){ sed -n 's/^ACCEPTANCE LINT: //p' "$T/out.txt"; }
-sha(){ shasum -a 256 "$1" | cut -d' ' -f1; }
 mtime(){ python3 -I -c 'import os,sys; print(os.stat(sys.argv[1]).st_mtime_ns)' "$1"; }
-counted(){ [ "$1" -eq 0 ] && pass=$((pass+1)) || fail=$((fail+1)); }
-gitrepo(){ mkdir -p "$1" && ( cd "$1" && git init -q -b main && git config user.email t@t && git config user.name t ); }
 # newrepo PLAN_BODY: a.py, tests/test_a.py (passes) and PLAN_T.md whose phase 1 text is PLAN_BODY (printf format)
-newrepo(){ rm -rf "$R"; gitrepo "$R"; ( cd "$R" && mkdir -p tests
-  printf 'x = 1\n' > a.py; printf 'assert True\n' > tests/test_a.py; printf '.claude/\n' > .gitignore
-  git add -A && git commit -qm init
-  printf "# Plan\n## Phase 1 - change a\nExecutor: deepseek-flash\n$1" > PLAN_T.md ); approve PLAN_T.md "$R" || exit 1; }
+newrepo(){ rm -rf "$R"; gitrepo "$R" 'mkdir tests; printf "x = 1\n" > a.py; printf "assert True\n" > tests/test_a.py'
+  printf "# Plan\n## Phase 1 - change a\nExecutor: deepseek-flash\n$1" > "$R/PLAN_T.md"; approve PLAN_T.md "$R"; }
 run(){ FAKE_ACTIONS="$1" $DP 1 --plan PLAN_T.md --via qwen --model fake/m --repo "$R" > "$T/out.txt" 2>&1; }
 # mut FILE [ARGS]: --mutate run $MR with the mutants listed in FILE; the isolated copy goes under $T/tmp
 mut(){ TMPDIR="$T/tmp" $DP --mutate "$MR" --mutants "$1" "${@:2}" --repo "$R" > "$T/out.txt" 2>&1; }
-# leftover: what a mutation run left in $T/tmp; the xcrun_db* cache that macOS compilers write to TMPDIR is not ours
 leftover(){ ls -A "$T/tmp" | grep -v "^xcrun_db"; }
 # PLAN_L.md: phases for --lint with a Claude executor (dry runs: no model call)
 lintplan(){ cat > "$R/PLAN_L.md" <<'P'
@@ -75,23 +43,19 @@ P
 
 if sel 4; then
 echo "== 4 the (characterization) marker: a qualifier inside the parentheses, the wrapped next line, a lint near miss"
-python3 -I - "$T/concord/concord.py" <<'EOF'
-import importlib.util, sys
-sys.dont_write_bytecode = True
-spec = importlib.util.spec_from_file_location("d", sys.argv[1]); d = importlib.util.module_from_spec(spec); spec.loader.exec_module(d)
+unit "parse_acceptance_marked: (characterization...) after the command or on its wrapped next line; nothing else marks" <<'EOF'
+import sys
+from concordlib.plan import parse_acceptance_marked
 p = []
-got = d.parse_acceptance_marked("Acceptance:\n- `true` (characterization: the P4 list)\n- `ls`\n  (characterization)\n"
+got = parse_acceptance_marked("Acceptance:\n- `true` (characterization: the P4 list)\n- `ls`\n  (characterization)\n"
                                 "- `pwd` characterization of x\n- `id` (Characterization)\n")
 if got != [("true", True), ("ls", True), ("pwd", False), ("id", True)]:
     p.append(f"variants: {got}")
-got = d.parse_acceptance_marked("Acceptance:\n- `a`\n- (characterization) `b`\n- `c` (characterizations)\n")
+got = parse_acceptance_marked("Acceptance:\n- `a`\n- (characterization) `b`\n- `c` (characterizations)\n")
 if got != [("a", False), ("b", False), ("c", False)]:
     p.append(f"a marker before a command or on the next bullet, or another word, must not mark: {got}")
-print("  ok   parse_acceptance_marked: (characterization...) after the command or on its wrapped next line; nothing else marks"
-      if not p else "  FAIL marker: " + "; ".join(p))
-sys.exit(1 if p else 0)
+assert not p, "; ".join(p)
 EOF
-counted $?
 # One run holds both marker forms, each on its own command that passes before the change. A refused run prints one NOT
 # RUN line listing every unmarked command that passes before the change, so each check reads its own command there:
 # it passes when the run went on, or when only the other form's command was refused.
@@ -124,24 +88,20 @@ fi
 
 if sel 9; then
 echo "== 9 'Inputs and failure classes:' is the Inputs field"
-python3 -I - "$T/concord/concord.py" <<'EOF'
-import importlib.util, sys
-sys.dont_write_bytecode = True
-spec = importlib.util.spec_from_file_location("d", sys.argv[1]); d = importlib.util.module_from_spec(spec); spec.loader.exec_module(d)
+unit "field_block reads 'Inputs <qualifier>:' as Inputs; other field names take no qualifier" <<'EOF'
+import sys
+from concordlib.plan import field_block
 p = []
-got = d.field_block("## Phase 1 - x\nInputs and failure classes:\n- n: int in [0, 9]\nAcceptance:\n- `true`\n", "Inputs")
+got = field_block("## Phase 1 - x\nInputs and failure classes:\n- n: int in [0, 9]\nAcceptance:\n- `true`\n", "Inputs")
 if got != ("", ["- n: int in [0, 9]"]):
     p.append(f"qualified Inputs heading: {got}")
-if d.field_block("Inputs:\n- x\n", "Inputs") != ("", ["- x"]):
+if field_block("Inputs:\n- x\n", "Inputs") != ("", ["- x"]):
     p.append("plain Inputs: broken")
-got = d.field_block("Steps:\n- a\n- Files of note: x\n- b\n", "Steps")
+got = field_block("Steps:\n- a\n- Files of note: x\n- b\n", "Steps")
 if got != ("", ["- a", "- Files of note: x", "- b"]):
     p.append(f"a qualifier after another field name must not start that field: {got}")
-print("  ok   field_block reads 'Inputs <qualifier>:' as Inputs; other field names take no qualifier"
-      if not p else "  FAIL Inputs field: " + "; ".join(p))
-sys.exit(1 if p else 0)
+assert not p, "; ".join(p)
 EOF
-counted $?
 fi
 
 if sel 10; then
@@ -306,12 +266,11 @@ mut "$T/m_sur.json"; R2=$?; T2=$(grep -c -e Traceback -e "unrecognized arguments
   && ok "3 a --mutants string that cannot name a file or be encoded (a NUL in file, a lone surrogate in old): exit 2 before any copy" \
   || bad "3 NUL/surrogate rc=$R1/$R2 tracebacks=$T1$T2"
 
-python3 -I - "$T/concord/concord.py" <<'EOF'
-import importlib.util, sys
-sys.dont_write_bytecode = True
-spec = importlib.util.spec_from_file_location("d", sys.argv[1]); d = importlib.util.module_from_spec(spec); spec.loader.exec_module(d)
+unit "3 operators: delete reads the code part before //; drop-arg passes over calls with fewer than two arguments and counts commas after a nested call; a && at column 0 is swapped" <<'EOF'
+import sys
+from concordlib.mutation import c_mutation_candidates
 def ops(src):
-    return [(c["operator"], c["source"]) for c in d.c_mutation_candidates(src, [(1, 1)])]
+    return [(c["operator"], c["source"]) for c in c_mutation_candidates(src, [(1, 1)])]
 p = []
 got = ops("  total += x;  // accumulate")
 if ("delete", "") not in got:
@@ -331,12 +290,8 @@ if ("drop-arg", "  y = h(f(a));") not in got:
 got = ops("&& ready)")
 if ("boolop", "|| ready)") not in got:
     p.append(f"a && at the very start of the line gets no boolop candidate: {got}")
-print("  ok   3 operators: delete reads the code part before //; drop-arg passes over calls with fewer than two arguments"
-      " and counts commas after a nested call; a && at column 0 is swapped"
-      if not p else "  FAIL 3 operators: " + "; ".join(p))
-sys.exit(1 if p else 0)
+assert not p, "; ".join(p)
 EOF
-counted $?
 fi
 
 if sel 3b; then
@@ -383,11 +338,6 @@ GOT=$(mj "$R/.git/concord/$MR/meta.json" '(m["mutation"]["mode"], m["mutation"][
   && ok "3b generated mode whose C/C++ change has nothing to mutate (a comment line): exit 0, meta records an isolated run with 0 candidates" \
   || { bad "3b isolated run without candidates rc=$RC meta=$GOT"; tail -3 "$T/out.txt"; }
 
-# "a run whose only C/C++ file lies inside a build tree" went: --mutate has one path (mutate_isolated), so that run is
-# the two checks above together; the keepers are cpptools "3b generated mode takes no candidate from a created C/C++
-# file inside a directory holding CMakeCache.txt (the copy leaves it out)" (the left-out file) and "3b generated mode
-# whose C/C++ change has nothing to mutate (a comment line): exit 0, meta records an isolated run with 0 candidates"
-# (nothing to mutate: exit 0, no copy).
 fi
 
 if sel 1c || sel 2 || sel 3; then
@@ -395,7 +345,7 @@ echo "== 1c 2 3 a C++ phase in a CMake-shaped repo"
 if ! command -v cmake > /dev/null 2>&1 || ! command -v ctest > /dev/null 2>&1 || ! command -v c++ > /dev/null 2>&1; then
   echo "  SKIP cmake, ctest or c++ not on PATH: sections 1c, 2 and 3 did not run"
 else
-C="$T/cxx"; gitrepo "$C"
+C="$T/cxx"; git init -q "$C"
 ( cd "$C" && mkdir -p src tests cmake
 cat > CMakeLists.txt <<'X'
 cmake_minimum_required(VERSION 3.10)
@@ -453,7 +403,7 @@ Files: src/calc.h
 Acceptance:
 - `true`
 P
-approve PLAN_C.md "$C" || exit 1
+approve PLAN_C.md "$C"
 # Like a real executor, the fake one builds after its edit (the red run built in a grading copy, not here); the touch
 # stands for build files of a test target.
 FAKE_ACTIONS="cp '$T/calc_impl.cpp' src/calc.cpp && cmake -S . -B build -DBUILD_TESTING=ON > /dev/null 2>&1 && cmake --build build -j4 > /dev/null 2>&1; touch build/CMakeFiles/calc_test.dir/flags.make" \
@@ -473,9 +423,6 @@ TMPDIR="$T/tmp" $DP --mutate "$CR" --max 20 --build "cmake -S . -B build -DBUILD
 [ $RC -eq 0 ] && [ "$(sha "$C/src/calc.cpp")" = "$H0" ] && [ "$(mtime "$C/src/calc.cpp")" = "$M0" ] && [ "$(sha "$C/build/calc_print")" = "$B0" ] \
   && [ -z "$(leftover)" ] && ok "3 the live checkout and its build are untouched while another run holds the lock; the copy is removed" \
   || { bad "3 live checkout touched or copy left"; leftover | head -3; }
-# Each listed mutant here costs a C++ build. An "occ" mutant and one killed by its own check went (they built and ran
-# like M1): the keeper for both is cpptools "3 a listed mutant changes only its old text (a non-UTF-8 byte elsewhere is
-# kept) and occ counts non-overlapping occurrences; meta records each as killed" (each of its mutants has a check, one an occ).
 cat > "$T/mutants.json" <<'J'
 [{"id": "M1", "file": "src/calc.cpp", "old": "return 10;", "new": "return 11;", "what": "clamp value off by one"},
  {"id": "M2", "file": "src/calc.cpp", "old": "a + b", "new": "a - b", "what": "ambiguous: the text occurs twice"},
@@ -495,7 +442,7 @@ $DP --abort "$HB" --repo "$C" > /dev/null 2>&1
 fi
 
 if sel 2; then
-cmake --build "$C/build" -j4 > /dev/null 2>&1; [ "$("$C/build/calc_print")" = 5 ] || { echo "setup failed: the live build does not run the executor's code"; exit 1; }
+cmake --build "$C/build" -j4 > /dev/null 2>&1; [ "$("$C/build/calc_print")" = 5 ] || setup_failed "the live build does not run the executor's code"
 # a changed file dated in the future (clock skew): the restored source must still come out newer than it
 touch -t 203001010000 "$C/src/calc.cpp" "$T/ref2030"
 $DP --restore "$CR" --repo "$C" > "$T/out.txt" 2>&1
@@ -509,5 +456,4 @@ fi
 fi
 fi
 
-echo "passed $pass, failed $fail"
-[ $fail -eq 0 ]
+finish

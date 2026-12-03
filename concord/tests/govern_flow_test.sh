@@ -10,16 +10,10 @@
 #   V3 the loop dots: ran, graded, verdict                  V7 decision records placed by their own time, per task
 #   V4 asks and the inbox: needs you first
 # Zero model tokens, offline, fake HOME. Run: bash concord/tests/govern_flow_test.sh   (exit 0 = every check passed)
-set -u
-SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
-T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/govern-flow-test.XXXXXX")" && pwd -P)"
-trap 'rm -rf "$T"' EXIT
-mkdir -p "$T/home" && bash "$SRC/tests/copy_concord.sh" "$T/concord" --only govern.py
-XDEV="$(xcode-select -p 2>/dev/null)"; [ -n "$XDEV" ] && [ -x "$XDEV/usr/bin/git" ] && [ -x "$XDEV/usr/bin/python3" ] && export PATH="$XDEV/usr/bin:$PATH"
-export HOME="$T/home"
+. "$(dirname "$0")/lib.sh"; fixture --only govern.py
 PY="$(command -v python3)"
 
-"$PY" -I -B - "$T/fx" <<'PY' || { echo "setup failed: fixtures"; exit 1; }
+"$PY" -I -B - "$T/fx" <<'PY' || setup_failed "fixtures"
 import hashlib, json, os, subprocess, sys
 from datetime import datetime, timezone
 root = sys.argv[1]; repo = os.path.join(root, "repo"); os.makedirs(repo)

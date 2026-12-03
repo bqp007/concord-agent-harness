@@ -15,41 +15,9 @@
 #   C  --verdict measures the run's own checkout
 # Each section builds its own repositories (H, X and N share the plan of the main repository), so any set of sections
 # runs alone; run_all.sh starts the suite in parts this way.
-# Run: bash ~/.claude/concord/tests/guards_test.sh [V|R|H|X|N|D|K|P|S|U|C]...   (no letter = every section; letters may
-# be one word or separate words; exit 0 = every selected check passed). --sections prints the section letters and
-# exits; an unknown letter exits 2.
-set -u
-SECTIONS="V R H X N D K P S U C"
-[ "${1:-}" = --sections ] && { echo "$SECTIONS"; exit 0; }
-SEL="${*:-$SECTIONS}"
-for s in $(printf '%s' "$SEL" | tr -d ' ' | sed 's/./& /g'); do
-  case " $SECTIONS " in *" $s "*) ;; *) echo "guards_test.sh: unknown section '$s' (sections: $SECTIONS)" >&2; exit 2;; esac
-done
-SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
-T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/guards-test.XXXXXX")" && pwd -P)"; export T
-trap 'rm -rf "$T"' EXIT
-mkdir -p "$T/bin" "$T/concord" "$T/home/.claude"
-bash "$SRC/tests/copy_concord.sh" "$T/concord" drift_hook.sh
-cat > "$T/bin/qwen" <<'Q'
-#!/bin/sh
-echo ran >> "$T/qwen_calls"
-sh -c "${FAKE_ACTIONS:-true}"; exit 0
-Q
-chmod +x "$T/bin/qwen"
-# Prefer the developer dir's real git/python3 over the /usr/bin xcrun shims (they print cache errors in the sandbox).
-XDEV="$(xcode-select -p 2>/dev/null)"; [ -n "$XDEV" ] && [ -x "$XDEV/usr/bin/git" ] && [ -x "$XDEV/usr/bin/python3" ] && export PATH="$XDEV/usr/bin:$PATH"
-export PATH="$T/bin:$PATH" HOME="$T/home"
-DP="python3 $T/concord/concord.py"
-R="$T/repo"; RUNS="$R/.git/concord"
-. "$(dirname "$0")/lib.sh"
-pass=0; fail=0
-ok(){ pass=$((pass+1)); echo "  ok   $1"; }
-bad(){ fail=$((fail+1)); echo "  FAIL $1"; }
-sel(){ case "$SEL" in *$1*) return 0;; esac; return 1; }
-has(){ grep -F -- "$1" "$T/out.txt" > /dev/null; }
-calls(){ [ -f "$T/qwen_calls" ] && wc -l < "$T/qwen_calls" | tr -d ' ' || echo 0; }
-rid(){ sed -n 's/^DELEGATE RESULT \([^ ]*\).*/\1/p' "$T/out.txt" | head -1; }
-bid(){ sed -n 's/.*concord.py --end \([^ ]*\).*/\1/p' "$T/out.txt" | head -1; }
+# Run: bash ~/.claude/concord/tests/guards_test.sh [V|R|H|X|N|D|K|P|S|U|C]...   (no letter = every section; exit 0 = every
+# selected check passed).
+. "$(dirname "$0")/lib.sh"; sections "V R H X N D K P S U C" "$@"; fixture drift_hook.sh
 # run PHASE PLAN [args]: one fake executor run that appends to a.py; output in out.txt
 run(){ local ph=$1 pl=$2; shift 2
   FAKE_ACTIONS="echo '# r' >> a.py" $DP "$ph" --plan "$pl" --via qwen --model fake/m --no-baseline --repo "$R" "$@" > "$T/out.txt" 2>&1; }
@@ -61,35 +29,33 @@ dget(){ python3 -I -c 'import json,sys; p,c,code=sys.argv[1:4]; d=json.load(open
 clock(){ dedit "${3:-$D}" "e.update(elapsed=float($1), last=time.time()-float($2))"; }
 # tid8 CHECKOUT PLAN: the first 8 characters of the plan's ticket id in that checkout
 tid8(){ python3 -I -c 'import hashlib,sys; print(hashlib.sha256(("%s::%s" % (open(sys.argv[1]).read().strip(), sys.argv[2])).encode()).hexdigest()[:8])' "$(git -C "$1" rev-parse --path-format=absolute --git-dir)/concord-id" "$2"; }
-printf 'REVIEW-JSON\n{"findings": [], "clauses": [], "tests": [], "verdict": "CLEAN"}\nEND-REVIEW-JSON\n' > "$T/clean.txt"
 phase(){ printf '## Phase %s - p%s\nExecutor: deepseek-flash\n%bFiles: %s\nAcceptance:\n- `%s`\n' "$1" "$1" "$2" "${4:-a.py}" "$3"; }
-mkdir -p "$R" && ( cd "$R" && git init -q -b main && git config user.email t@t && git config user.name t
+mkdir -p "$R" && ( cd "$R" && git init -q
   printf 'x = 1\n' > a.py; printf '.claude/\n' > .gitignore; git add -A && git commit -qm init
   { echo '# Plan'; phase 1 '' 'grep -q 2 a.py'; phase 2 '' 'grep -q 2 a.py'; phase 3 'Risk: medium\n' 'grep -q 2 a.py'
-    phase 5 'Risk: low\n' 'grep -q 2 a.py'; } > PLAN_G.md ) || { echo "setup failed"; exit 1; }
-approve PLAN_G.md "$R" || exit 1
+    phase 5 'Risk: low\n' 'grep -q 2 a.py'; } > PLAN_G.md ) || setup_failed "the repository"
+approve PLAN_G.md "$R"
 
 # vtext FILE TEXT: write PLAN_V.md to FILE: a Tier: plan, an Open questions section, TEXT, then phase 1
 vtext(){ { printf '# Plan\nTier: M\nSize: ~4 lines\nETA: 10 min\n\n## Open questions\n- Q1 none\n%b\n' "${2:-}"; phase 1 '' 'grep -q 2 a.py'; } > "$1"; }
 # mkv NAME TEXT: repo $T/NAME (V) holding PLAN_V.md (vtext)
 # The repo is a copy of one template repository (a.py and b.py committed on main, built at the first call; no Concord
 # state, so each copy gets its own checkout id); NAME must be new.
-mkv(){ V="$T/$1"; [ ! -e "$V" ] || { echo "setup failed: $1 exists"; exit 1; }
-  [ -d "$T/vtpl" ] || { mkdir -p "$T/vtpl" && ( cd "$T/vtpl" && git init -q -b main && git config user.email t@t && git config user.name t
-    printf 'x = 1\n' > a.py; printf 'y = 1\n' > b.py; git add -A && git commit -qm init ); } || { echo "setup failed: template repository"; exit 1; }
-  cp -R "$T/vtpl" "$V" && vtext "$V/PLAN_V.md" "${2:-}" || { echo "setup failed: $1"; exit 1; }; }
+mkv(){ V="$T/$1"; [ ! -e "$V" ] || setup_failed "$1 exists"
+  [ -d "$T/vtpl" ] || { mkdir -p "$T/vtpl" && ( cd "$T/vtpl" && git init -q
+    printf 'x = 1\n' > a.py; printf 'y = 1\n' > b.py; git add -A && git commit -qm init ); } || setup_failed "template repository"
+  cp -R "$T/vtpl" "$V" && vtext "$V/PLAN_V.md" "${2:-}" || setup_failed "$1"; }
 # edhash FILE OLD NEW [FILE OLD NEW]...: per FILE, "changes" or "keeps": whether replacing OLD by NEW changes the
 # plan-verifier hash of its text (verified_hash, as lib.sh's vhash computes it; one Python start for every FILE);
 # "missing" when OLD is not in the file exactly once
-edhash(){ python3 -I -B - "$T/concord/concord.py" "$@" <<'PY'
-import importlib.util, sys
-sys.dont_write_bytecode = True
-spec = importlib.util.spec_from_file_location("d", sys.argv[1]); d = importlib.util.module_from_spec(spec); spec.loader.exec_module(d)
-rows = sys.argv[2:]
+edhash(){ pkg "$@" <<'PY'
+import sys
+from concordlib.plan import verified_hash
+rows = sys.argv[1:]
 for path, old, new in zip(rows[0::3], rows[1::3], rows[2::3]):
     text = open(path, errors="replace").read()
     print("missing" if text.count(old) != 1 else
-          "changes" if d.verified_hash(text) != d.verified_hash(text.replace(old, new)) else "keeps")
+          "changes" if verified_hash(text) != verified_hash(text.replace(old, new)) else "keeps")
 PY
 }
 P2='\n### Phase 2 - second\nExecutor: deepseek-flash\nFiles: b.py\nAcceptance:\n- `grep -q 2 b.py`\n'
@@ -110,7 +76,7 @@ mkv v3; $DP --lint 1 --plan PLAN_V.md --repo "$V" > "$T/out.txt" 2>&1; PRD=$(sed
 if [ -f "$PRD" ]; then printf '\nsneaked in after the read\n' >> "$PRD"; vverdict "$(basename "$PRD" .md)"; RC=$?; vrun; RC2=$?
   [ $RC -ne 0 ] && [ $RC2 -eq 11 ] && ok "a plan read whose content no longer hashes to its name is refused and opens nothing" || bad "altered read: verdict rc=$RC, then run rc=$RC2"
 else bad "altered read: --lint wrote no plan read to alter"; fi
-mkv v3s; approve PLAN_V.md "$V" || exit 1; HV=$(vhash "$V/PLAN_V.md")
+mkv v3s; approve PLAN_V.md "$V"; HV=$(vhash "$V/PLAN_V.md")
 printf '\nsneaked in after the APPROVE\n' >> "$V/.git/concord/plan-reads/$HV.md"; vbegin 1; RC=$?; [ $RC -eq 0 ] && vabort; vrun; RC2=$?
 [ $RC -eq 11 ] && [ $RC2 -eq 11 ] && grep -qF "$HV" "$T/out.txt" \
   && ok "a plan read altered after the APPROVE opens nothing: --begin and an executor run exit 11, naming the read" \
@@ -125,7 +91,7 @@ perl -pi -e 's/grep -q 2 a.py/grep -q 3 a.py/' "$V/PLAN_V.md"; vverdict "$H1"; v
 [ $RC -eq 11 ] && ok "a plan edited after the verifier's read: the approval of the read text opens nothing for the new text (--begin exits 11)" \
   || { bad "edit after the read: --begin rc=$RC"; [ $RC -eq 0 ] && vabort; }
 mkv v5 "\n## Handoff\nnotes for the executor\n$P2"
-approve PLAN_V.md "$V" || exit 1; vbegin 2 --no-baseline; RC=$?; [ $RC -eq 0 ] && vabort
+approve PLAN_V.md "$V"; vbegin 2 --no-baseline; RC=$?; [ $RC -eq 0 ] && vabort
 perl -pi -e 's/grep -q 2 b.py/grep -q 7 b.py/' "$V/PLAN_V.md"; vbegin 2; RC2=$?; [ $RC2 -eq 0 ] && vabort
 [ $RC -eq 0 ] && [ $RC2 -eq 11 ] && ok "a ### phase under ## Handoff is part of the approved text (edited: --begin exits 11)" || bad "phase under Handoff: rc=$RC then $RC2"
 vrun 2; RC3=$?
@@ -167,7 +133,7 @@ for i in "${!WANT[@]}"; do
 done
 mkv v7; { printf '# Plan\nSize: ~4 lines\n\n'; phase 1 '' 'grep -q 2 a.py'; } > "$V/PLAN_V.md"
 vbegin 1; RC=$?; [ $RC -eq 0 ] && vabort
-approve PLAN_V.md "$V" || exit 1; vbegin 1 --no-baseline; RC2=$?; [ $RC2 -eq 0 ] && vabort
+approve PLAN_V.md "$V"; vbegin 1 --no-baseline; RC2=$?; [ $RC2 -eq 0 ] && vabort
 [ $RC -eq 11 ] && [ $RC2 -eq 0 ] && ok "a plan with no Tier: line needs an APPROVE (exit 11, then 0 once approved)" || bad "plan without Tier:: rc=$RC then $RC2"
 mkv v8; vbegin 1 --user-approved "go on after the drift"; RC=$?; [ $RC -eq 0 ] && vabort
 [ $RC -eq 11 ] && ok "no owner words open the verifier gate: --begin --user-approved on an unverified plan exits 11" || bad "--user-approved on an unverified plan: rc=$RC"
@@ -186,12 +152,12 @@ vverdict "$HW"; RC=$?; has "$HW" && has "$HV" && BOTH=1 || BOTH=0; vrun; RC2=$?
 # edits: one that opens after them shows both the APPROVE and that the edits kept it.)
 HO=$(grep -m1 '^## Handoff' "$T/concord/PLAN_TEMPLATE.md")
 mkv vd "\n$HO\nnotes marker-h\n\n## Passes\nPhase 1 p 1 min\n"
-approve PLAN_V.md "$V" || exit 1
+approve PLAN_V.md "$V"
 perl -pi -e 's/marker-h/changed words/; s/Phase 1 p 1 min/Phase 1 p 9 min/; s/Q1 none/Q1 settled/' "$V/PLAN_V.md"; vbegin 1 --no-baseline; RC=$?; [ $RC -eq 0 ] && vabort
 [ $RC -eq 0 ] && ok "after the APPROVE, edits of the template's Handoff prose, of Passes and of Open questions still open --begin" \
   || bad "edits outside the approval: --begin rc=$RC (template heading: $HO)"
 # A run records the revision it ran under; its snapshot is that revision's text, not the plan on disk.
-mkv vb "\n## Passes\nPhase 1 p 1 min\n"; approve PLAN_V.md "$V" || exit 1; HV=$(vhash "$V/PLAN_V.md")
+mkv vb "\n## Passes\nPhase 1 p 1 min\n"; approve PLAN_V.md "$V"; HV=$(vhash "$V/PLAN_V.md")
 perl -pi -e 's/Phase 1 p 1 min/Phase 1 p 1 min marker-passes-after/' "$V/PLAN_V.md"; vrun; RC=$?; RID=$(rid); RD="$V/.git/concord/$RID"
 python3 -I -c '
 import json, sys
@@ -204,7 +170,7 @@ for name in ("state", "meta"):
   || bad "run record of the revision: rc=$RC"
 # Drift reads Size from the approved revision: an edit of the live plan moves no limit. A gated --begin starts the
 # ticket's drift clock as a run does (both pass plan_gates), so the drift checks here begin and abort a session run.
-mkv vc; approve PLAN_V.md "$V" || exit 1; vbegin 1 --no-baseline && vabort
+mkv vc; approve PLAN_V.md "$V"; vbegin 1 --no-baseline && vabort
 perl -pi -e 's/Size: ~4 lines/Size: ~400 lines/' "$V/PLAN_V.md"; $DP --drift --plan PLAN_V.md --repo "$V" > "$T/out.txt" 2>&1
 has "size 0/4 lines" && ok "an unapproved live edit of Size does not change drift's limit" || { bad "drift limit from the live plan"; tail -2 "$T/out.txt"; }
 # A drift.json of 3.0.5 (verdicts only, plus the checkout's own entry) gives the ticket revision 1 and its clock, once.
@@ -225,15 +191,15 @@ $DP --begin 1 --label implementer --plan PLAN_V.md --repo "$T/ve-sib" > "$T/out.
 [ $RC -eq 11 ] && ok "a 3.0.5 verdict does not approve a sibling worktree holding the same text: --begin there exits 11" || bad "3.0.5 verdict leaked to a sibling worktree: rc=$RC"
 git -C "$V" worktree remove --force "$T/ve-sib" > /dev/null 2>&1
 # A plan put back to an earlier approved text runs under that revision, and drift reads that revision, not the newest.
-mkv vf; approve PLAN_V.md "$V" || exit 1
-perl -pi -e 's/^Files: a.py$/Files: a.py, b.py/' "$V/PLAN_V.md"; approve PLAN_V.md "$V" || exit 1
+mkv vf; approve PLAN_V.md "$V"
+perl -pi -e 's/^Files: a.py$/Files: a.py, b.py/' "$V/PLAN_V.md"; approve PLAN_V.md "$V"
 perl -pi -e 's/^Files: a.py, b.py$/Files: a.py/' "$V/PLAN_V.md"; vbegin 1 --no-baseline; RC=$?; [ $RC -eq 0 ] && vabort
 printf 'y = 2\n' > "$V/b.py"; $DP --drift --plan PLAN_V.md --repo "$V" > "$T/out.txt" 2>&1
 [ $RC -eq 0 ] && has "changed outside Files: b.py" && ok "a plan put back to an earlier approved revision opens --begin under it, and drift reads that revision's Files" \
   || { bad "reverted plan: --begin rc=$RC; drift read another revision"; tail -2 "$T/out.txt"; }
 # The drift hook ticks each ticket of a checkout on its own: a ticket whose plan file is gone stops no other.
 mkv vg; ( cd "$V" && sed 's/ - p1/ - other/; s/^Files: a.py$/Files: z.py/' PLAN_V.md > PLAN_Z.md && git add PLAN_V.md PLAN_Z.md && git commit -qm plans )
-approve PLAN_V.md "$V" || exit 1; approve PLAN_Z.md "$V" || exit 1
+approve PLAN_V.md "$V"; approve PLAN_Z.md "$V"
 for PL in PLAN_V.md PLAN_Z.md; do $DP --begin 1 --label implementer --plan $PL --no-baseline --repo "$V" > /dev/null 2>&1 && vabort; done
 git -C "$V" rm -q PLAN_Z.md; printf '# 1\n# 2\n# 3\n# 4\n# 5\n' >> "$V/a.py"
 printf '{"cwd": "%s"}' "$V" | $DP --drift-hook > "$T/out.txt" 2>&1
@@ -244,7 +210,7 @@ fi
 if sel H; then
 echo "== an open --begin run holds its files"
 $DP --begin 1 --label implementer --plan PLAN_G.md --no-baseline --repo "$R" > "$T/out.txt" 2>&1; RC=$?; B1=$(bid)
-[ $RC -eq 0 ] && [ -n "$B1" ] || { echo "setup failed: --begin"; cat "$T/out.txt"; exit 1; }
+[ $RC -eq 0 ] && [ -n "$B1" ] || setup_failed "--begin" "$T/out.txt"
 C0=$(calls); run 1 PLAN_G.md; RC=$?
 [ $RC -eq 2 ] && [ "$(calls)" = "$C0" ] && has "$B1" && ok "an executor run on the files of an open --begin run is refused (exit 2), no executor call, the open run named" \
   || { bad "run beside an open --begin rc=$RC"; tail -2 "$T/out.txt"; }
@@ -261,10 +227,10 @@ fi
 if sel X; then
 echo "== an aborted run cannot be ended"
 $DP --begin 1 --label implementer --plan PLAN_G.md --no-baseline --repo "$R" > "$T/out.txt" 2>&1; BA=$(bid)
-[ -n "$BA" ] || { echo "setup failed: --begin"; cat "$T/out.txt"; exit 1; }
+[ -n "$BA" ] || setup_failed "--begin" "$T/out.txt"
 # The run is marked aborted while this checkout's lock still holds it: what an --abort in another checkout leaves when
 # the run's own checkout was missing then (it can release only its own checkout's lock). The lock-holder test of --end
-# passes here, so only the aborted-run guard can refuse; its own refusal is run_lifecycle_test.sh D's.
+# passes here, so only the aborted-run guard can refuse.
 date +%s > "$RUNS/$BA/aborted"
 snap(){ ( cd "$RUNS/$BA" && find . -type f | sort | xargs shasum ); }
 S0=$(snap); $DP --end last --repo "$R" > "$T/out.txt" 2>&1; RC=$?
@@ -287,7 +253,7 @@ fi
 
 if sel N; then
 echo "== agent names (the hint names the role; the installed rules give the name, concord:<name> inside the plugin)"
-run 3 PLAN_G.md; P=$(rid); [ -n "$P" ] || { echo "setup failed: run 3"; cat "$T/out.txt"; exit 1; }
+run 3 PLAN_G.md; P=$(rid); [ -n "$P" ] || setup_failed "run 3" "$T/out.txt"
 $DP --review "$P" --packet --repo "$R" > "$T/out.txt" 2>&1
 has "next: spawn the reviewer-opus55 agent, by the name the Concord rules in CLAUDE.md give it, with prompt" && ! has "concord:reviewer" \
   && ok "the packet hint names the reviewer-opus55 agent and leaves its name to the installed rules" || bad "packet hint"
@@ -302,10 +268,10 @@ fi
 
 if sel D; then
 echo "== drift brakes (2026-10-25)"
-D="$T/d"; mkdir -p "$D" && ( cd "$D" && git init -q -b main && git config user.email t@t && git config user.name t
+D="$T/d"; mkdir -p "$D" && ( cd "$D" && git init -q
   printf 'x = 1\n' > a.py; git add -A && git commit -qm init
   { printf '# Plan\nTier: M\nSize: ~4 lines\nETA: 10 min\n\n## Open questions\n- Q1 none\n\n'; phase 1 '' 'grep -q 2 a.py'; } > PLAN_D.md ) \
-  || { echo "setup failed"; exit 1; }
+  || setup_failed "the repository"
 drun(){ FAKE_ACTIONS=true $DP 1 --plan PLAN_D.md --via qwen --model fake/m --no-baseline --repo "$D" "$@" > "$T/out.txt" 2>&1; }
 drift(){ $DP --drift --plan PLAN_D.md --repo "$D" > "$T/out.txt" 2>&1; }
 hook(){ printf '{"cwd": "%s"}' "$D" | $DP --drift-hook > "$T/out.txt" 2>&1; }
@@ -331,11 +297,11 @@ drun --user-approved "go on"; RC=$?; drift
 grep -rqs "user approved: go on" "$D/.git/concord" && ok "the run records the owner's words that passed a gate" || bad "approval note"
 printf 'y = 1\n' > "$D/b.py"; drun; RC=$?
 [ $RC -eq 10 ] && has "changed outside Files: b.py" && ok "a changed file outside Files blocks (exit 10)" || { bad "scope rc=$RC"; tail -2 "$T/out.txt"; }
-FT="$T/ft"; mkdir -p "$FT" && ( cd "$FT" && git init -q -b main && git config user.email t@t && git config user.name t
+FT="$T/ft"; mkdir -p "$FT" && ( cd "$FT" && git init -q
   printf 'x = 1\n' > a.py; git add -A && git commit -qm init
   printf '# Plan\nTier: M\nSize: ~40 lines\nETA: 60 min\n\n## Phase 1 - p1\nExecutor: deepseek-flash\nFiles: a.py\nFollow-through: docs/**\nAcceptance:\n- `true`\n' > PLAN_FT.md ) \
-  || { echo "setup failed"; exit 1; }
-approve PLAN_FT.md "$FT" || exit 1
+  || setup_failed "the repository"
+approve PLAN_FT.md "$FT"
 $DP --begin 1 --label implementer --plan PLAN_FT.md --no-baseline --repo "$FT" > /dev/null 2>&1 && $DP --abort last --repo "$FT" > /dev/null 2>&1
 mkdir -p "$FT/docs" && printf 'n\n' > "$FT/docs/n.md" && printf 'y = 1\n' > "$FT/b.py"
 $DP --drift --plan PLAN_FT.md --repo "$FT" > "$T/out.txt" 2>&1
@@ -393,13 +359,13 @@ DOK=$(dget "$D" 'e.get("ok", {}).get("files")')
 $DP --lint 1 --via qwen --model fake/m --plan PLAN_G.md --repo "$R" > "$T/out.txt" 2>&1
 has 'PLAN LINT: no `Size:` line' && has 'PLAN LINT: no `ETA:` line' && ok "--lint flags a plan with no Size: or ETA:" || { bad "lint"; tail -3 "$T/out.txt"; }
 
-E="$T/e"; mkdir -p "$E" && ( cd "$E" && git init -q -b main && git config user.email t@t && git config user.name t
+E="$T/e"; mkdir -p "$E" && ( cd "$E" && git init -q
   printf 'x = 1\n' > café.py; git add -A && git commit -qm init
   printf '# Plan\nTier: L\nSize: ~1,200 lines\nETA: 10 min\n\n### Phase 1 - p\nExecutor: deepseek-flash\nFiles: café.py\nAcceptance:\n- `true`\n' > PLAN_E.md ) \
-  || { echo "setup failed"; exit 1; }
-approve PLAN_E.md "$E" || exit 1
+  || setup_failed "the repository"
+approve PLAN_E.md "$E"
 $DP --begin 1 --label implementer --plan PLAN_E.md --no-baseline --repo "$E" > "$T/out.txt" 2>&1 && $DP --abort last --repo "$E" > /dev/null 2>&1 \
-  || { echo "setup failed: --begin of PLAN_E"; cat "$T/out.txt"; exit 1; }
+  || setup_failed "--begin of PLAN_E" "$T/out.txt"
 printf 'y = 2\n' >> "$E/café.py"; $DP --drift --plan PLAN_E.md --repo "$E" > "$T/out.txt" 2>&1
 has "DRIFT OK" && has "size 1/1200 lines" && has "every changed file is in Files" \
   && ok "### Phase heads, a non-ASCII path and Size: ~1,200 are read right" || { bad "heads, path, size"; tail -2 "$T/out.txt"; }
@@ -421,13 +387,13 @@ has "time 0/10 min" && ok "a killed run (no report, its process gone) covers no 
 printf 'NOT RUN\n' > "$E/.git/concord/run-x/report.md"; clock 0 1200 "$E"; $DP --drift --plan PLAN_E.md --repo "$E" > "$T/out.txt" 2>&1
 has "time 0/10 min" && ok "a refused run (a report, no meta.json) covers no gap" || { bad "refused run"; tail -2 "$T/out.txt"; }
 
-F="$T/f"; mkdir -p "$F" && ( cd "$F" && git init -q -b main && git config user.email t@t && git config user.name t
+F="$T/f"; mkdir -p "$F" && ( cd "$F" && git init -q
   printf 'x = 1\n' > a.py; git add -A && git commit -qm init
-  { printf '# Plan\nTier: M\nSize: ~40 lines\nETA: 10 min\n\n'; phase 1 '' 'true'; } > PLAN_F.md ) || { echo "setup failed"; exit 1; }
-approve PLAN_F.md "$F" || exit 1
+  { printf '# Plan\nTier: M\nSize: ~40 lines\nETA: 10 min\n\n'; phase 1 '' 'true'; } > PLAN_F.md ) || setup_failed "the repository"
+approve PLAN_F.md "$F"
 python3 "$T/concord/wt.py" fork TF 1 --repo "$F" > /dev/null 2>&1; FF="$F/.claude/worktrees/TF-p1"
 $DP --begin 1 --label implementer --plan PLAN_F.md --no-baseline --repo "$FF" > "$T/out.txt" 2>&1 && $DP --abort last --repo "$FF" > /dev/null 2>&1 \
-  || { echo "setup failed: --begin in the fork"; cat "$T/out.txt"; exit 1; }
+  || setup_failed "--begin in the fork" "$T/out.txt"
 printf 'y = 2\n' >> "$F/a.py"; git -C "$F" worktree remove --force "$FF"      # wt.py join: patch applied, fork removed
 $DP --drift --plan PLAN_F.md --repo "$F" > "$T/out.txt" 2>&1; RC=$?
 [ $RC -eq 0 ] && has "DRIFT OK" && has "size 1/40 lines" && [ "$(dget "$F" 'len(d["tickets"])')" = 1 ] \
@@ -436,11 +402,11 @@ fi
 
 if sel K; then
 echo "== drift against the stored --estimate ETA; ## Passes edits keep the APPROVE; --report closes the plan"
-K="$T/k"; mkdir -p "$K" && ( cd "$K" && git init -q -b main && git config user.email t@t && git config user.name t
+K="$T/k"; mkdir -p "$K" && ( cd "$K" && git init -q
   printf 'x = 1\n' > a.py; git add -A && git commit -qm init
   { printf '# Plan\nTier: M\nSize: ~400 lines\nETA: 600 min\n\n'; phase 1 '' 'true'; printf '\n## Passes\nPhase 1 deepseek-flash\n'; } > PLAN_K.md ) \
-  || { echo "setup failed"; exit 1; }
-approve PLAN_K.md "$K" || exit 1
+  || setup_failed "the repository"
+approve PLAN_K.md "$K"
 krun(){ FAKE_ACTIONS=true $DP 1 --plan PLAN_K.md --via qwen --model fake/m --no-baseline --repo "$K" > "$T/out.txt" 2>&1; }
 kbegin(){ $DP --begin 1 --label implementer --plan PLAN_K.md --repo "$K" "$@" > "$T/out.txt" 2>&1; }
 # the gated --begin starts the drift clock; it is aborted, and --report counts no aborted run, so the plan can be
@@ -452,7 +418,7 @@ clock 960 0 "$K"; $DP --drift --plan PLAN_K.md --repo "$K" > /dev/null 2>&1; $DP
 has "time 16/10 min" && has "DRIFT BLOCK" && ok "drift measures time against the stored estimate, not the plan's ETA: line; the estimate survives a save" \
   || { bad "estimate drift"; tail -2 "$T/out.txt"; }
 el(){ dget "$K" 'e["elapsed"]'; }
-$DP --report --plan PLAN_K.md --repo "$K" > "$T/rep.txt" 2>&1 || { echo "setup failed: --report"; cat "$T/rep.txt"; exit 1; }
+$DP --report --plan PLAN_K.md --repo "$K" > "$T/rep.txt" 2>&1 || setup_failed "--report" "$T/rep.txt"
 E0=$(el); krun; RC=$?; kbegin; RCB=$?
 $DP --drift --plan PLAN_K.md --repo "$K" > "$T/d.txt" 2>&1; E1=$(el)
 [ $RC -eq 10 ] && [ $RCB -eq 10 ] && grep -q "DRIFT OFF" "$T/d.txt" && [ "$E0" = "$E1" ] && ok "after --report the plan refuses new runs and --begin (exit 10); its drift clock stays stopped" \
@@ -461,20 +427,20 @@ fi
 
 if sel P; then
 echo "== --report waits for the plan's runs; an edited reported plan is closed (exit 10, not 11)"
-mkv v12; approve PLAN_V.md "$V" || exit 1
+mkv v12; approve PLAN_V.md "$V"
 vbegin 1; RC=$?; B=$(bid)
-[ $RC -eq 0 ] && [ -n "$B" ] || { echo "setup failed: --begin of the plan to be reported"; cat "$T/out.txt"; exit 1; }
+[ $RC -eq 0 ] && [ -n "$B" ] || setup_failed "--begin of the plan to be reported" "$T/out.txt"
 printf 'x = 2\n' > "$V/a.py"
 REPV="$V/.git/concord/reports/REPORT_V-$(tid8 "$V" PLAN_V.md).md"
 $DP --report --plan PLAN_V.md --repo "$V" > "$T/out.txt" 2>&1; RC=$?
 [ $RC -eq 2 ] && has "$B" && [ ! -e "$REPV" ] && ok "--report while a run of the plan is open is refused (exit 2), names the run and writes no report" \
   || bad "report beside an open run: rc=$RC, report written=$([ -e "$REPV" ] && echo yes || echo no): $(tail -2 "$T/out.txt")"
-$DP --end "$B" --repo "$V" > "$T/out.txt" 2>&1 || { echo "setup failed: --end"; cat "$T/out.txt"; exit 1; }
+$DP --end "$B" --repo "$V" > "$T/out.txt" 2>&1 || setup_failed "--end" "$T/out.txt"
 rm -f "$REPV"
 $DP --report --plan PLAN_V.md --repo "$V" > "$T/out.txt" 2>&1; RC=$?
 [ $RC -eq 2 ] && has "$B" && [ ! -e "$REPV" ] && ok "--report for a run that ended with no verdict is refused (exit 2) and names the run" \
   || bad "report of a run with no verdict: rc=$RC, report written=$([ -e "$REPV" ] && echo yes || echo no): $(tail -2 "$T/out.txt")"
-$DP --verdict "$B" PASS --repo "$V" > "$T/out.txt" 2>&1 || { echo "setup failed: PASS of the ended run"; cat "$T/out.txt"; exit 1; }
+$DP --verdict "$B" PASS --repo "$V" > "$T/out.txt" 2>&1 || setup_failed "PASS of the ended run" "$T/out.txt"
 rm -f "$REPV"; $DP --report --plan PLAN_V.md --repo "$V" > "$T/out.txt" 2>&1; RC=$?
 [ $RC -eq 0 ] && [ -f "$REPV" ] && grep -Eq '^\| 1 \| [^|]+ \| 1 \| PASS \| 1/1 pass \|' "$REPV" \
   && ok "after --end and a verdict --report writes the report with that run's verdict and acceptance result" \
@@ -487,7 +453,7 @@ fi
 
 if sel S; then
 echo "== --report closes the plan only if no run registered since its scan of the runs (a git shim pauses it between)"
-mkv vs; approve PLAN_V.md "$V" || exit 1
+mkv vs; approve PLAN_V.md "$V"
 REALGIT=$(command -v git); mkdir -p "$T/gshim"
 cat > "$T/gshim/git" <<G
 #!/bin/sh
@@ -509,7 +475,7 @@ fi
 
 if sel U; then
 echo "== --report: a run whose state.json cannot be read is an open run, not a dropped one"
-mkv vu; approve PLAN_V.md "$V" || exit 1
+mkv vu; approve PLAN_V.md "$V"
 TORN="$(date +%Y%m%d-%H%M%S)-implementer-p1"; mkdir -p "$V/.git/concord/$TORN"; printf '{"run_id": "%s", "plan": "PLAN_V.md", "sta' "$TORN" > "$V/.git/concord/$TORN/state.json"
 REPV="$V/.git/concord/reports/REPORT_V-$(tid8 "$V" PLAN_V.md).md"; $DP --report --plan PLAN_V.md --repo "$V" > "$T/out.txt" 2>&1; RC=$?
 [ $RC -eq 2 ] && has "$TORN" && [ ! -e "$REPV" ] && ok "--report with a run folder whose state.json is unreadable is refused (exit 2), names the run and writes no report" \
@@ -519,11 +485,11 @@ fi
 
 if sel C; then
 echo "== --verdict measures the run's own checkout (a run of a fork resolves by id from the shared runs root)"
-mkv vt; approve PLAN_V.md "$V" || exit 1
-W="$T/vtwt"; ( cd "$V" && git worktree add -q -b vt "$W" ) && cp "$V/PLAN_V.md" "$W/" || { echo "setup failed: worktree of vt"; exit 1; }
-approve PLAN_V.md "$W" || exit 1
+mkv vt; approve PLAN_V.md "$V"
+W="$T/vtwt"; ( cd "$V" && git worktree add -q -b vt "$W" ) && cp "$V/PLAN_V.md" "$W/" || setup_failed "worktree of vt"
+approve PLAN_V.md "$W"
 FAKE_ACTIONS="echo 'x = 2' >> a.py" $DP 1 --plan PLAN_V.md --via qwen --model fake/m --no-baseline --repo "$W" > "$T/out.txt" 2>&1; RC=$?; WR=$(rid)
-[ $RC -eq 0 ] && [ -n "$WR" ] || { echo "setup failed: run in the second checkout"; cat "$T/out.txt"; exit 1; }
+[ $RC -eq 0 ] && [ -n "$WR" ] || setup_failed "run in the second checkout" "$T/out.txt"
 cp "$W/a.py" "$V/a.py"      # the first checkout now matches the state the run recorded, so only its path tells it apart
 $DP --verdict "$WR" FAIL --cause EXECUTOR --repo "$V" > "$T/out.txt" 2>&1; RC=$?
 [ $RC -eq 0 ] && [ "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("verdict"))' "$V/.git/concord/$WR/meta.json")" = FAIL ] \
@@ -545,7 +511,7 @@ echo "$*" >> "$T/py_calls"; cat >> "$T/py_in"
 P
 chmod +x "$T/pybin/python3"
 hk(){ rm -f "$T/py_calls" "$T/py_in"; printf '{"session_id": "s1", "cwd": "%s", "hook_event_name": "PostToolUse"}' "$1" | PATH="$T/pybin:$PATH" sh "$T/concord/drift_hook.sh" > "$T/out.txt" 2>&1; RC=$?; }
-NODRIFT="$T/nodrift"; mkdir -p "$NODRIFT" && ( cd "$NODRIFT" && git init -q -b main && git config user.email t@t && git config user.name t && printf 'x\n' > a.py && git add -A && git commit -qm init )
+NODRIFT="$T/nodrift"; mkdir -p "$NODRIFT" && ( cd "$NODRIFT" && git init -q && printf 'x\n' > a.py && git add -A && git commit -qm init )
 if [ -f "$T/concord/drift_hook.sh" ]; then
   hk "$D"; RC1=$RC; P1=$(cat "$T/py_calls" 2>/dev/null); IN1=$(cat "$T/py_in" 2>/dev/null)
   hk "$NODRIFT"; RC2=$RC; P2=$(cat "$T/py_calls" 2>/dev/null)
@@ -568,5 +534,4 @@ printf '{"cwd": "%s"}' "$NODRIFT" | $DP --drift-hook >> "$T/out.txt" 2>&1; RCS="
   || { bad "a reading command in a plain repository: exit codes '$RCS', in .git: $(ls "$NODRIFT/.git" | grep concord | tr '\n' ' ')"; cat "$T/out.txt"; }
 fi
 
-echo "passed $pass, failed $fail"
-[ $fail -eq 0 ]
+finish
