@@ -459,7 +459,7 @@ def grade_listed(copy, mutants, acceptance):
     results, skipped = [], []
     for m in mutants:
         f, at, why = m["file"], None, "the file is not in the run's graded candidate"
-        if (copy.work / f).is_file():
+        if f in copy.originals or (copy.work / f).is_file():    # an earlier check may have moved the file away
             data = copy.original(f)
             at, why = locate(data, m)
         if why:
