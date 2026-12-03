@@ -35,7 +35,7 @@ Over 46 days of production use by one developer, Concord recorded 1,315 verdicts
 
 ## Principles
 
-Each promise is kept by code up to its limit. A test asserts each refusal in the table: `guards_test.sh` for P1 and P6, `delegate_test.sh` and `testquality_test.sh` for P2, `papers_test.sh` for P3, P4 and P7, and `prgate_test.sh` for P5, all in `concord/tests/` ([exit codes](docs/REFERENCE.md#exit-codes)).
+Each promise is kept by code up to its limit. A test asserts each refusal in the table: `guards_test.sh` for P1 and P6, `testquality_test.sh` for P2, `papers_test.sh` for P3 and P4, `prgate_test.sh` for P5 and `grading_state_test.sh` for P7, all in `concord/tests/` ([exit codes](docs/REFERENCE.md#exit-codes)).
 
 | Promise | Mechanism | Refusal you can reproduce | Limit |
 |---|---|---|---|
@@ -124,9 +124,10 @@ The live pages update themselves. Start `serve` in your own terminal: inside Cla
 
 | Path | What it is |
 |---|---|
-| `concord/concord.py` | The dispatcher |
+| `concord/concord.py` | The dispatcher's command line |
 | `concord/wt.py` | One git worktree per ticket |
-| `concord/govern.py` | The governance view: the records as static or live pages, and the owner's decision control |
+| `concord/govern.py` | The command line of the governance view: the records as static or live pages, and the owner's decision control |
+| `concord/concordlib/` | The modules of all three: plans, records and rules at the bottom, then runs, grading, reviews, the PR gate and the view |
 | `concord/*.md`, `*.conf` | Executor contract, review task, plan format, model registry, settings |
 | `adapters/claude-code/` | The plugin: command, skills, agents, hook rules |
 | `concord/tests/`, `tests/` | Suites and repository checks |

@@ -122,9 +122,10 @@ Every FAIL verdict takes a cause with `--cause`. A FAIL recorded without one is 
 
 | Path | Installs to | What it is |
 |---|---|---|
-| `concord/concord.py` | `~/.claude/concord/` | The dispatcher: runs one plan phase on one executor, reports the evidence, reviews it, records the verdict |
+| `concord/concord.py` | `~/.claude/concord/` | The dispatcher's command line: runs one plan phase on one executor, reports the evidence, reviews it, records the verdict |
 | `concord/wt.py` | `~/.claude/concord/` | One git worktree per ticket; links large untracked folders from the main checkout |
-| `concord/govern.py` | `~/.claude/concord/` | The governance view: the records as static pages (an inbox of open items, a Flow tab and a Records page per task, a page per session) at a cutoff time, or served live on loopback with process checks and the owner's decision control |
+| `concord/concordlib/` | `~/.claude/concord/concordlib/` | The modules behind the three commands, in layers without a circular import. At the bottom `base`, `plan`, `records` and `rules`, which read plans and records and hold the rules derived from them. Then the parts of a run (`store`, `tree`, `checks`, `executors`, `gates`, `decisions`, `runs`, `verdicts`, `restore`, `mutation`), the reviews and the PR gate (`schema`, `tiers`, `diffs`, `review`, `prgate`, `prreview`) and the test report (`report`). `view/` holds the governance view, which takes every decision from the modules below it |
+| `concord/govern.py` | `~/.claude/concord/` | The command line of the governance view: the records as static pages (an inbox of open items, a Flow tab and a Records page per task, a page per session) at a cutoff time, or served live on loopback with process checks and the owner's decision control |
 | `concord/CONTRACT.md` | `~/.claude/concord/` | The contract every executor reads first: twelve rules and the report format |
 | `concord/PLAN_TEMPLATE.md` | `~/.claude/concord/` | The plan format |
 | `concord/REVIEW.md` | `~/.claude/concord/` | The review task: three closed questions, severities, the REVIEW-JSON format |
@@ -136,7 +137,7 @@ Every FAIL verdict takes a cause with `--cause`. A FAIL recorded without one is 
 | `site/` | Nowhere; GitHub Pages serves it | The website: `index.html`, the explainer that plays one ticket's loop step by step, and `map/index.html`, the interactive map of every command, skill, agent and record, which reads its data from `map/data.js` |
 | `scripts/site_map.py` | Nowhere | Builds `site/map/data.js` from the map's nodes, views and edges in the script and from the repository: the front matter of the adapter's commands, skills and agents, and the help text of `concord.py` and `wt.py`. `--check` fails when `data.js` differs from a fresh build, a node's source file is missing, or a command, skill or agent has no node. Run `--write` after changing a command, skill or agent, the help text of `concord.py` or `wt.py`, or the map's nodes |
 | `.github/workflows/pages.yml` | Nowhere | Publishes `site/` to GitHub Pages on each push to `main` that changes `site/` or the workflow, and when run by hand |
-| `tests/` | Nowhere | The repository's own checks: `package_test.sh` (scrub, layout, agents, Python, install, style, hygiene, docs, site) and `demo_test.sh` |
+| `tests/` | Nowhere | The repository's own checks: `package_test.sh` (scrub, layout, Python, install, hygiene, docs, site) and `demo_test.sh` |
 | `docs/` | Nowhere | Setup, the workflow, this reference, the comparison, the pilot, figures |
 
 ## The four outcomes
