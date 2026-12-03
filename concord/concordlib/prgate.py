@@ -612,12 +612,15 @@ def graded_line(repo, root, head):
             f"(phase {newest.get('phase')}), in {differ}")
 
 
-def pr_evaluation(n, slug, head, base, mb, tier, code, word, line, files=None, open_findings=(), waived=(), runs=()):
+def pr_evaluation(n, slug, head, base, mb, tier, code, word, line, files=None, open_findings=(), waived=(), runs=(),
+                  graded=""):
     """One record of an evaluation that judged a PR head: its diff identity, the tier, the exit code and word, the
-    headline as printed, each file's printed coverage, the open finding ids and the ids of the runs that produced it."""
+    headline as printed, each file's printed coverage, the open finding ids, the ids of the runs that produced it and the
+    GRADED line as printed (`graded`), so a saved judgment says by itself what it judged."""
     return {"v": 1, "at": datetime.now(timezone.utc).isoformat(timespec="microseconds"), "pr": n, "slug": slug or "",
             "head": head, "base": base, "merge_base": mb, "tier": tier, "exit": code, "word": word, "line": line,
-            "files": dict(files or {}), "open_findings": list(open_findings), "waived": list(waived), "runs": list(runs)}
+            "files": dict(files or {}), "open_findings": list(open_findings), "waived": list(waived), "runs": list(runs),
+            "graded": graded}
 
 
 def save_pr_evaluation(root, n, slug, evaluation):
@@ -628,10 +631,17 @@ def save_pr_evaluation(root, n, slug, evaluation):
         append_record(Path(root) / "ledger" / f"{key}.status.jsonl", evaluation)
 
 
-def print_pr_state(repo, root, n, slug, head, base, mb, files, need, entries, runs):
-    """The gate text: one headline (REVIEWED at T, UNREVIEWED, FINDINGS OPEN), the open findings, one line per file of
-    the diff saying which review covers it or that the owner waived it. Returns (the exit code, the evaluation record):
-    the exit code is 0 only for REVIEWED."""
+def judge_head(repo, root, n, slug, head, base, mb, entries):
+    """The gate's judgment of the PR's diff from the merge base `mb` to `head`, as (the evaluation record, the gate text's
+    lines): one headline (REVIEWED at T, UNREVIEWED, FINDINGS OPEN, or NO CHANGES for an empty diff), the open findings,
+    one line per file of the diff saying which review covers it or that the owner waived it, and the GRADED line. The
+    record's exit code is 0 only for REVIEWED. Nothing is printed or saved."""
+    files = pr_files_at(repo, mb, head)
+    if not files:
+        line = f"NO CHANGES (no file differs from the merge base {mb[:8]}: nothing to review)"
+        return (pr_evaluation(n, slug, head, base, mb, "", 1, "NO CHANGES", line), [f"CURRENT HEAD {head[:8]}: {line}"])
+    ranks, runs = pr_attributable_runs(repo, root, mb, head)
+    need = pr_needed_tiers(repo, files, ranks)
     valid = pr_valid_entries(repo, entries, base, mb, head)
     credits = phase_review_credits(repo, root, runs)
     cover = pr_coverage(repo, entries, base, mb, head, credits)
@@ -664,16 +674,16 @@ def print_pr_state(repo, root, n, slug, head, base, mb, files, need, entries, ru
     else:
         head_line = f"REVIEWED at {tier}" + (f" WITH OWNER WAIVER: {', '.join(waived)} excluded" if waived else "")
         word = "REVIEWED"
-    print(f"CURRENT HEAD {head[:8]}: {head_line}")
+    lines = [f"CURRENT HEAD {head[:8]}: {head_line}"]
     if stale and not valid:
-        print(f"  {stale} earlier review(s) are at another base branch, merge base or head and are not credited (base "
-              f"{base}, merge base {mb[:8]})")
+        lines.append(f"  {stale} earlier review(s) are at another base branch, merge base or head and are not credited "
+                     f"(base {base}, merge base {mb[:8]})")
     for f in open_:
         where = "" if f.get("severity") == "CLAUSE" else f" {f.get('path')}:L{f.get('line')}:"
         carried = (f"; carried: its head is not in this history (merge base {str(f.get('merge_base'))[:8]})"
                    if not is_ancestor(repo, f.get("head"), head) else "")
-        print(f"  {f['id']} [{f.get('severity')}]{where} {_trim(f.get('problem'))} (found at {str(f.get('head'))[:8]} by "
-              f"{f.get('reviewer')}{carried})")
+        lines.append(f"  {f['id']} [{f.get('severity')}]{where} {_trim(f.get('problem'))} (found at "
+                     f"{str(f.get('head'))[:8]} by {f.get('reviewer')}{carried})")
     file_lines = {}
     for f in files:
         if f in waived:
@@ -685,13 +695,12 @@ def print_pr_state(repo, root, n, slug, head, base, mb, files, need, entries, ru
                 f" and {other[f][1]}" if need[f] == high else "")
         else:
             file_lines[f] = f"needs {wants(f)}"
-        print(f"  {f}: {file_lines[f]}")
-    print(graded_line(repo, root, head))
-    code = 0 if not open_ and not uncovered else 1
-    evaluation = pr_evaluation(n, slug, head, base, mb, tier, code, word, head_line,
-                               files=file_lines, open_findings=[f["id"] for f in open_], waived=waived,
-                               runs=[m.get("run_id") for m in runs])
-    return code, evaluation
+        lines.append(f"  {f}: {file_lines[f]}")
+    graded = graded_line(repo, root, head)
+    return (pr_evaluation(n, slug, head, base, mb, tier, 0 if word == "REVIEWED" else 1, word, head_line,
+                          files=file_lines, open_findings=[f["id"] for f in open_], waived=waived,
+                          runs=[m.get("run_id") for m in runs], graded=graded),
+            [*lines, graded])
 
 
 def pr_waiver_metas(root, n, slug, base, mb, head):
