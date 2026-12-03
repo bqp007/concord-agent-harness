@@ -68,6 +68,82 @@ def parse_review_json(text):
     return None, ["review: no REVIEW-JSON block and no JSON object with a findings key"]
 
 
+def _whole(value):
+    """The integer a digit string names; any other value as it is."""
+    text = value.strip() if isinstance(value, str) else ""
+    return int(text) if text.isascii() and text.isdigit() else value
+
+
+def clean_finding(k, f, errors):
+    """Finding k in one shape; what is wrong with it joins `errors`."""
+    if not isinstance(f, dict):
+        errors.append(f"finding {k}: must be an object")
+        return None
+    sev, path, problem, repro = f.get("severity"), f.get("path"), f.get("problem"), f.get("repro")
+    if not isinstance(sev, str) or sev.upper() not in REVIEW_SEVERITIES:
+        errors.append(f"finding {k}: severity must be one of {', '.join(REVIEW_SEVERITIES)}")
+    if not isinstance(path, str) or not path.strip():
+        errors.append(f"finding {k}: path must be a non-empty string")
+    line, line_end = _whole(f.get("line")), _whole(f.get("line_end"))
+    if not isinstance(line, int) or isinstance(line, bool) or line < 1:
+        errors.append(f"finding {k}: line must be an integer >= 1")
+        line = line if isinstance(line, int) else 1
+    line_end = line if line_end is None else line_end
+    if not isinstance(line_end, int) or isinstance(line_end, bool) or line_end < line:
+        errors.append(f"finding {k}: line_end must be an integer >= line")
+    if not isinstance(problem, str) or not problem.strip():
+        errors.append(f"finding {k}: problem must be a non-empty string")
+    if repro is None:
+        repro = {}
+    if not isinstance(repro, dict):
+        errors.append(f"finding {k}: repro must be an object")
+        repro = {}
+    path = _coerce_str(path).strip()
+    return {"severity": _coerce_str(sev).upper(), "path": path[2:] if path.startswith("./") else path,
+            "line": line, "line_end": line_end, "problem": problem, "fix": _coerce_str(f.get("fix", "")),
+            "repro": {key: _coerce_str(repro.get(key, "")) for key in ("input", "expected", "actual")},
+            "clause": _coerce_str(f.get("clause", "")), "test": _coerce_str(f.get("test", "")), "auto": []}
+
+
+def clean_clause(k, c, errors):
+    if not isinstance(c, dict):
+        errors.append(f"clause {k}: must be an object")
+        return None
+    clause, status = c.get("clause"), c.get("status")
+    if not isinstance(clause, str) or not clause.strip():
+        errors.append(f"clause {k}: clause must be a non-empty string")
+    if not isinstance(status, str) or status.upper() not in REVIEW_STATUSES:
+        errors.append(f"clause {k}: status must be one of {', '.join(REVIEW_STATUSES)}")
+    return {"clause": _coerce_str(clause), "status": _coerce_str(status).upper(),
+            "note": _coerce_str(c.get("note", ""))}
+
+
+def clean_test(k, t, errors):
+    if not isinstance(t, dict):
+        errors.append(f"test {k}: must be an object")
+        return None
+    name, disc = t.get("test"), t.get("discriminates")
+    if not isinstance(name, str) or not name.strip():
+        errors.append(f"test {k}: test must be a non-empty string")
+    if not isinstance(disc, str) or disc.lower() not in REVIEW_DISCRIMINATES:
+        errors.append(f"test {k}: discriminates must be one of {', '.join(REVIEW_DISCRIMINATES)}")
+    return {"test": _coerce_str(name), "discriminates": _coerce_str(disc).lower(), "why": _coerce_str(t.get("why", ""))}
+
+
+def clean_entries(name, obj, keys, errors):
+    """The delta review's optional list `name` (resolutions or hunks), each entry with its text fields."""
+    raw = obj.get(name)
+    if raw is not None and not isinstance(raw, list):
+        errors.append(f"review: {name} must be a list")
+    out = []
+    for k, e in enumerate(raw if isinstance(raw, list) else [], 1):
+        if not isinstance(e, dict):
+            errors.append(f"{name[:-1]} {k}: must be an object")
+            continue
+        out.append({key: _coerce_str(e.get(key, "")).strip() for key in keys})
+    return out
+
+
 def validate_review(obj):
     """Schema-check and normalise a review object. Returns (clean dict, []) or (None, [errors]). A complete answer holds
     the findings, the clauses and the tests as lists (each [] when there is none) and a verdict, as REVIEW.md asks: an
@@ -77,118 +153,24 @@ def validate_review(obj):
         return None, ["review: the top level must be a JSON object"]
     if not isinstance(obj.get("findings"), list):
         return None, ["review: findings must be a list"]
-    errors = []
-    clauses_raw = obj.get("clauses")
-    tests_raw = obj.get("tests")
-    if not isinstance(clauses_raw, list):
-        errors.append("review: clauses must be a list ([] when the task gives no spec)")
-        clauses_raw = []
-    if not isinstance(tests_raw, list):
-        errors.append("review: tests must be a list ([] when the diff touches no test)")
-        tests_raw = []
+    errors, lists = [], {}
+    for name, none in (("clauses", "the task gives no spec"), ("tests", "the diff touches no test")):
+        lists[name] = obj.get(name)
+        if not isinstance(lists[name], list):
+            errors.append(f"review: {name} must be a list ([] when {none})")
+            lists[name] = []
     verdict = obj.get("verdict")
     if not isinstance(verdict, str) or verdict.strip().upper() not in REVIEW_VERDICTS:
         errors.append(f"review: verdict must be one of {', '.join(REVIEW_VERDICTS)}")
-    findings = []
-    for k, f in enumerate(obj["findings"], 1):
-        if not isinstance(f, dict):
-            errors.append(f"finding {k}: must be an object")
-            continue
-        clean = {}
-        sev = f.get("severity")
-        if not isinstance(sev, str) or sev.upper() not in REVIEW_SEVERITIES:
-            errors.append(f"finding {k}: severity must be one of {', '.join(REVIEW_SEVERITIES)}")
-            clean["severity"] = _coerce_str(sev).upper()
-        else:
-            clean["severity"] = sev.upper()
-        path = f.get("path")
-        if not isinstance(path, str) or not path.strip():
-            errors.append(f"finding {k}: path must be a non-empty string")
-            clean["path"] = ""
-        else:
-            path = path.strip()
-            clean["path"] = path[2:] if path.startswith("./") else path
-        line = f.get("line")
-        if isinstance(line, str) and line.strip().isascii() and line.strip().isdigit():
-            line = int(line.strip())
-        if not isinstance(line, int) or isinstance(line, bool) or line < 1:
-            errors.append(f"finding {k}: line must be an integer >= 1")
-            clean["line"] = line if isinstance(line, int) else 1
-        else:
-            clean["line"] = line
-        line_end = f.get("line_end", clean.get("line"))
-        if isinstance(line_end, str) and line_end.strip().isascii() and line_end.strip().isdigit():
-            line_end = int(line_end.strip())
-        if line_end is None:
-            line_end = clean.get("line")
-        if not isinstance(line_end, int) or isinstance(line_end, bool) or line_end < clean.get("line", 1):
-            errors.append(f"finding {k}: line_end must be an integer >= line")
-            clean["line_end"] = clean.get("line", 1)
-        else:
-            clean["line_end"] = line_end
-        problem = f.get("problem")
-        if not isinstance(problem, str) or not problem.strip():
-            errors.append(f"finding {k}: problem must be a non-empty string")
-            clean["problem"] = problem if isinstance(problem, str) else ""
-        else:
-            clean["problem"] = problem
-        clean["fix"] = _coerce_str(f.get("fix", ""))
-        repro = f.get("repro", {})
-        if repro is None:
-            repro = {}
-        if not isinstance(repro, dict):
-            errors.append(f"finding {k}: repro must be an object")
-            repro = {}
-        clean["repro"] = {key: _coerce_str(repro.get(key, "")) for key in ("input", "expected", "actual")}
-        clean["clause"] = _coerce_str(f.get("clause", ""))
-        clean["test"] = _coerce_str(f.get("test", ""))
-        clean["auto"] = []
-        findings.append(clean)
-    clauses = []
-    for k, c in enumerate(clauses_raw, 1):
-        if not isinstance(c, dict):
-            errors.append(f"clause {k}: must be an object")
-            continue
-        clause = c.get("clause")
-        if not isinstance(clause, str) or not clause.strip():
-            errors.append(f"clause {k}: clause must be a non-empty string")
-        status = c.get("status")
-        if not isinstance(status, str) or status.upper() not in REVIEW_STATUSES:
-            errors.append(f"clause {k}: status must be one of {', '.join(REVIEW_STATUSES)}")
-        clauses.append({"clause": _coerce_str(clause), "status": _coerce_str(status).upper(),
-                        "note": _coerce_str(c.get("note", ""))})
-    tests = []
-    for k, t in enumerate(tests_raw, 1):
-        if not isinstance(t, dict):
-            errors.append(f"test {k}: must be an object")
-            continue
-        name = t.get("test")
-        if not isinstance(name, str) or not name.strip():
-            errors.append(f"test {k}: test must be a non-empty string")
-        disc = t.get("discriminates")
-        if not isinstance(disc, str) or disc.lower() not in REVIEW_DISCRIMINATES:
-            errors.append(f"test {k}: discriminates must be one of {', '.join(REVIEW_DISCRIMINATES)}")
-        tests.append({"test": _coerce_str(name), "discriminates": _coerce_str(disc).lower(),
-                      "why": _coerce_str(t.get("why", ""))})
-    resolutions, hunks = [], []
-    for name, raw, keys, out in (("resolutions", obj.get("resolutions"), ("finding", "fixed", "evidence"), resolutions),
-                                 ("hunks", obj.get("hunks"), ("hunk", "explained_by", "change"), hunks)):
-        if raw is None:
-            continue
-        if not isinstance(raw, list):
-            errors.append(f"review: {name} must be a list")
-            continue
-        for k, e in enumerate(raw, 1):
-            if not isinstance(e, dict):
-                errors.append(f"{name[:-1]} {k}: must be an object")
-                continue
-            out.append({key: _coerce_str(e.get(key, "")).strip() for key in keys})
-    for e in resolutions:
+    clean = {"findings": [clean_finding(k, f, errors) for k, f in enumerate(obj["findings"], 1)],
+             "clauses": [clean_clause(k, c, errors) for k, c in enumerate(lists["clauses"], 1)],
+             "tests": [clean_test(k, t, errors) for k, t in enumerate(lists["tests"], 1)],
+             "resolutions": clean_entries("resolutions", obj, ("finding", "fixed", "evidence"), errors),
+             "hunks": clean_entries("hunks", obj, ("hunk", "explained_by", "change"), errors),
+             "packet_sha": _coerce_str(obj.get("packet_sha")).strip().lower()}
+    for e in clean["resolutions"]:
         e["fixed"] = e["fixed"].lower()
-    if errors:
-        return None, errors
-    return {"findings": findings, "clauses": clauses, "tests": tests, "resolutions": resolutions, "hunks": hunks,
-            "packet_sha": _coerce_str(obj.get("packet_sha")).strip().lower()}, []
+    return (None, errors) if errors else (clean, [])
 
 
 def has_repro(f):

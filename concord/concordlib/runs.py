@@ -17,8 +17,8 @@ from .plan import (acceptance_tails, approval_text, clean_executor_name, current
 from .records import read_json, run_records
 from .rules import RESOURCE_RC, acceptance_problems, baseline_failing, nothing_ran, phase_run_folder, red_result
 from .base import (CONF, HERE, NOTES_DIR, branch_of, conf_flag, die, extract_phase, file_hash, file_identity,
-                   file_mode, fork_origin, git, load_models, load_plan_phase, plan_text, repo_name, repo_root,
-                   runs_root, test_pause, ticket_id, write_atomic)
+                   file_mode, fork_origin, git, load_conf, load_models, load_plan_phase, plan_text, repo_name,
+                   repo_root, runs_root, test_pause, ticket_id, write_atomic)
 from .executors import (ANSI, SESSION_EXECUTORS, billing, build_command, executor_blocked, executor_tokens, guard,
                         norm, opencode_tool_calls, opencode_usage, parse_wall, pi_usage, provider_refusals, redact_cmd,
                         resolve_bin, resolve_target, run_process, tail, try_resolve, usage_line)
@@ -55,6 +55,62 @@ def acceptance_list(repo, plan_text, files):
     return out
 
 
+def declared(phase_text):
+    """What the phase text declares for its run: the scope, the acceptance commands with their marks and expected
+    results, the risk, the baseline mode and the characterization commands."""
+    own, follow = parse_scope(phase_text)
+    return SimpleNamespace(
+        own=own, follow=follow, files=own + follow, acceptance=parse_acceptance(phase_text),
+        marks=[marked for _, marked in parse_acceptance_marked(phase_text)],
+        expect=["red" if FAILS_UNTIL.search(rest) else "green" for _cmd, rest in acceptance_tails(phase_text)],
+        risk=parse_word(phase_text, "Risk", ("low", "medium", "high"), "medium"),
+        baseline=parse_word(phase_text, "Baseline", ("fail", "pass", "skip"), "fail"),
+        characterize=parse_backticked(phase_text, "Characterize"))
+
+
+def back_up(repo, run_dir, paths):
+    """Copy the files into the run's backup folder. Returns their start record: type, executable bit, content hash of
+    the backup and, for a link, its target text."""
+    saved = {"backup_hashes": {}, "start_kinds": {}, "start_exec": {}, "backup_links": {}}
+    for f in paths:
+        saved["start_kinds"][f], saved["start_exec"][f] = file_identity(repo / f)[:2]
+        dst = run_dir / "backup" / f
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if (repo / f).is_symlink():
+            saved["backup_links"][f] = os.readlink(repo / f)      # --restore writes the link again from this text
+        shutil.copy2(repo / f, dst, follow_symlinks=False)  # a link is backed up as the link, never its target's bytes
+        saved["backup_hashes"][f] = file_identity(dst)[2]   # a file's content hash, a link's target-text hash
+    return saved
+
+
+def red_run_results(work, want):
+    """Each acceptance command's result on the grading copy of the start tree."""
+    out = []
+    for c in want.acceptance:
+        rc, text = run_check(c, work, want.timeout)
+        out.append({"cmd": c, "rc": rc, "nothing_ran": nothing_ran(c, rc, text),
+                    "tail": "\n".join(text.strip().splitlines()[-12:])})
+    return out
+
+
+def judge_red_run(want, baseline):
+    """Per-command red run (D1), as (green and unmarked, marked and failed, no red result). An unmarked acceptance
+    command that already passes before an implementing change makes the dispatcher refuse (done in cmd_run, exit 6); a
+    marked command that fails before the change is only noted. An unmarked command that times out, cannot run, ends by a
+    signal other than an abort (failing_test) or shows that nothing ran (nothing_ran) is no red result: the report and
+    the start line say so. `Baseline: pass` and `skip` are unchanged."""
+    green, char_failed, not_red = [], [], []
+    for i, b in enumerate(baseline if want.baseline == "fail" else []):
+        marked = want.marks[i] if i < len(want.marks) else False
+        if b["rc"] == 0 and not marked:
+            green.append(b["cmd"])
+        elif b["rc"] != 0 and marked:
+            char_failed.append(b["cmd"])
+        elif not marked and not red_result(b["rc"], b.get("nothing_ran")):
+            not_red.append(f"{b['cmd']} (exit {b['rc']}" + (", nothing ran)" if b.get("nothing_ran") else ")"))
+    return green, char_failed, not_red
+
+
 def start_state(run_dir, repo, plan, plan_rel, phase, phase_text, who, mode, track_ignored, notes,
                 executor="", model="", name="", conf=None, do_baseline=True, *, revision, extra=None):
     """Refuse a declared path that leaves the checkout, back up in-scope files, record plan hash, take the start tree,
@@ -62,31 +118,17 @@ def start_state(run_dir, repo, plan, plan_rel, phase, phase_text, who, mode, tra
     and outside files), then run the baseline (red run), characterization and static checks on a grading copy of the
     start tree, so what they change in the checkout counts as the run's change."""
     conf = conf or {}
-    own, follow = parse_scope(phase_text)
-    files = own + follow
-    grading = acceptance_list(repo, plan_text(plan), own)
-    if outside := [p for p in files + grading if leaves_checkout(p)]:
+    want = declared(phase_text)
+    grading = acceptance_list(repo, plan_text(plan), want.own)
+    if outside := [p for p in want.files + grading if leaves_checkout(p)]:
         die("a path the plan declares must stay inside the checkout (relative, with no `..` part): " + ", ".join(outside))
-    acceptance = parse_acceptance(phase_text)
-    risk = parse_word(phase_text, "Risk", ("low", "medium", "high"), "medium")
-    baseline_mode = parse_word(phase_text, "Baseline", ("fail", "pass", "skip"), "fail")
-    char_cmds = parse_backticked(phase_text, "Characterize")
-    timeout_s = parse_wall(conf.get("check_timeout") or f"{CHECK_TIMEOUT_S}s")
-    if not files:
+    want.timeout = parse_wall(conf.get("check_timeout") or f"{CHECK_TIMEOUT_S}s")
+    if not want.files:
         notes.append("phase has no parsable `Files:` list; every change will count as out of scope")
-    backup = run_dir / "backup"
-    to_back_up, cap_note = expand_scope(repo, files)
+    to_back_up, cap_note = expand_scope(repo, want.files)
     if cap_note:
         notes.append(cap_note)
-    backup_hashes, start_kinds, start_exec, backup_links = {}, {}, {}, {}
-    for f in to_back_up:
-        start_kinds[f], start_exec[f] = file_identity(repo / f)[:2]
-        dst = backup / f
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        if (repo / f).is_symlink():
-            backup_links[f] = os.readlink(repo / f)      # --restore writes the link again from this text
-        shutil.copy2(repo / f, dst, follow_symlinks=False)  # a link is backed up as the link, never its target's bytes
-        backup_hashes[f] = file_identity(dst)[2]         # a file's content hash, a link's target-text hash
+    saved = back_up(repo, run_dir, to_back_up)
     (run_dir / "plan.snapshot.md").write_text(revision["text"] + "\n")     # the verified approved text (plan_gates)
     (run_dir / "phase.md").write_text(phase_text + "\n")
     # The start tree, the pinned grading files and the start state are taken first; the red run, the characterization
@@ -103,23 +145,22 @@ def start_state(run_dir, repo, plan, plan_rel, phase, phase_text, who, mode, tra
              "pre": snapshot(repo, track_ignored), "modes_before": tracked_modes(repo)}
     static_on = conf_flag(conf, "static_checks", True)
     runner = static_runner(repo, to_back_up, conf) if static_on else None
-    red_run = bool(do_baseline and baseline_mode != "skip" and acceptance and conf_flag(conf, "baseline", True))
-    red_skipped = "" if red_run or not acceptance else ("--no-baseline" if not do_baseline else
-                                                        "Baseline: skip" if baseline_mode == "skip" else
-                                                        "baseline = no (executors.conf)")
+    red_run = bool(do_baseline and want.baseline != "skip" and want.acceptance and conf_flag(conf, "baseline", True))
+    red_skipped = "" if red_run or not want.acceptance else ("--no-baseline" if not do_baseline else
+                                                             "Baseline: skip" if want.baseline == "skip" else
+                                                             "baseline = no (executors.conf)")
     baseline, static_pre = [], {}
-    if red_run or char_cmds or runner:                    # a copy only when something runs in it
+    if red_run or want.characterize or runner:            # a copy only when something runs in it
         try:
             with grading_copy(repo, start_tree, run_dir, pins) as work:
-                for c in acceptance if red_run else []:
-                    rc, out = run_check(c, work, timeout_s)
-                    baseline.append({"cmd": c, "rc": rc, "nothing_ran": nothing_ran(c, rc, out),
-                                     "tail": "\n".join(out.strip().splitlines()[-12:])})
-                if char_cmds:
-                    (run_dir / "characterize.before.txt").write_text(characterize(char_cmds, work, timeout_s))
+                if red_run:
+                    baseline = red_run_results(work, want)
+                if want.characterize:
+                    (run_dir / "characterize.before.txt").write_text(
+                        characterize(want.characterize, work, want.timeout))
                 if runner:
                     try:
-                        static_pre = static_findings(work, to_back_up, runner, timeout_s)
+                        static_pre = static_findings(work, to_back_up, runner, want.timeout)
                     except (subprocess.TimeoutExpired, OSError) as exc:
                         notes.append(f"static checks skipped before the run ({exc.__class__.__name__})")
         except TreeError as exc:
@@ -127,40 +168,20 @@ def start_state(run_dir, repo, plan, plan_rel, phase, phase_text, who, mode, tra
     if red_run:
         (run_dir / "baseline.txt").write_text(
             "\n\n".join(f"$ {b['cmd']}\n[exit {b['rc']}]\n{b['tail']}" for b in baseline) + "\n")
-    # Per-command red run (D1): an unmarked acceptance command that already passes before an implementing change
-    # makes the dispatcher refuse (done in cmd_run, exit 6); a marked command that fails before the change is only
-    # noted. An unmarked command that times out, cannot run, ends by a signal other than an abort (failing_test) or
-    # shows that nothing ran (nothing_ran) is no red result: the report and the start line say so. `Baseline: pass` and
-    # `skip` are unchanged.
-    marks = [marked for _, marked in parse_acceptance_marked(phase_text)]
-    green_unmarked, char_failed, not_red = [], [], []
-    if baseline_mode == "fail":
-        for i, b in enumerate(baseline):
-            marked = marks[i] if i < len(marks) else False
-            if b["rc"] == 0 and not marked:
-                green_unmarked.append(b["cmd"])
-            elif b["rc"] != 0 and marked:
-                char_failed.append(b["cmd"])
-            elif not marked and not red_result(b["rc"], b.get("nothing_ran")):
-                not_red.append(f"{b['cmd']} (exit {b['rc']}" + (", nothing ran)" if b.get("nothing_ran") else ")"))
+    green_unmarked, char_failed, not_red = judge_red_run(want, baseline)
     if char_failed:
         notes.append("characterization command failed before the change: " + "; ".join(char_failed))
-    expect = ["red" if FAILS_UNTIL.search(tail) else "green" for _cmd, tail in acceptance_tails(phase_text)]
     origin_branch, origin_head = fork_origin(repo)
     state = {
         "run_id": run_dir.name, "repo": str(repo), "plan": plan_rel, "plan_hash": text_hash(plan_text(plan)),
         "ticket": revision["ticket"], "revision": revision["n"], "revision_hash": revision["hash"],
-        "acceptance_expect": expect, "no_baseline": not do_baseline, "backup_hashes": backup_hashes,
-        "start_kinds": start_kinds, "start_exec": start_exec, "backup_links": backup_links,
+        "acceptance_expect": want.expect, "no_baseline": not do_baseline, **saved,
         "phase": phase, "who": who, "executor": executor, "model": model, "name": name, "mode": mode,
-        "files": files, "follow_through": follow, "acceptance": acceptance, "grading_files": grading,
-        "grading_inputs": pins,
-        "grading_inputs_exec": pin_execs,
-        "backed_up": to_back_up, "notes": notes,
-        "risk": risk, "baseline_mode": baseline_mode, "baseline": baseline,
-        "baseline_green_unmarked": green_unmarked,
-        "baseline_not_red": not_red, "red_run_skipped": red_skipped,
-        "characterize": char_cmds, "check_timeout": timeout_s,
+        "files": want.files, "follow_through": want.follow, "acceptance": want.acceptance, "grading_files": grading,
+        "grading_inputs": pins, "grading_inputs_exec": pin_execs, "backed_up": to_back_up, "notes": notes,
+        "risk": want.risk, "baseline_mode": want.baseline, "baseline": baseline,
+        "baseline_green_unmarked": green_unmarked, "baseline_not_red": not_red, "red_run_skipped": red_skipped,
+        "characterize": want.characterize, "check_timeout": want.timeout,
         "pid": os.getpid(), "track_ignored": track_ignored, **start,
         "origin_branch": origin_branch, "origin_head": origin_head,
         "generated_globs": list(generated_globs(conf)), "static_on": static_on, "static_pre": static_pre,
@@ -171,269 +192,297 @@ def start_state(run_dir, repo, plan, plan_rel, phase, phase_text, who, mode, tra
     return state
 
 
-def finish_run(run_dir, rc, secs=None, st=None):
-    """Snapshot after the run and write report.md + meta.json. Returns the report text. An executor run passes its
-    start state from memory, so the executor cannot rewrite the hashes that grade it; that state is written back to
-    state.json, which --grade reads."""
-    if st is not None:
-        write_state(run_dir, st)
-    st = st if st is not None else json.loads((run_dir / "state.json").read_text())
-    repo = Path(st["repo"])
-    plan = repo / st["plan"]
-    files, pre = st["files"], st["pre"]
-    secs = secs if secs is not None else time.time() - st["started"]
-    post = snapshot(repo, st["track_ignored"])
-    head_after = git(repo, "rev-parse", "HEAD").strip()
-    branch_after = branch_of(repo)
-    plan_modified = file_hash(plan) != st["plan_hash"]
-    # D4: an executor's `FOUND: path:line fact` lines reach this plan's notes file, once each, for later tasks.
-    record_found_notes(repo, st.get("plan"), run_dir / "output.log")
-
-    changed, created, deleted = compare(pre, post, repo)
-    changed = sorted(set(changed) | (set(mode_changes(repo, st.get("modes_before"))) - set(created) - set(deleted)))
-    # The Files of a run that held the lock beside this one: its changes are that run's work, not this run's, so
-    # they leave DELETED, the diff size, diff_lines and OUT OF SCOPE alike.
-    concurrent = lock_shared(repo, st["run_id"])
-    changed, created, deleted = ([p for p in group if in_scope(p, files) or not in_scope(p, concurrent)]
-                                 for group in (changed, created, deleted))
-    # The write scope is the phase's Files: and Follow-through: (a planner session run also writes the plan and the
-    # grading files, the tests that grade the phase): a change outside it, like the other changes listed below, rejects
-    # the run.
-    touched = changed + created
-    scope_in = [p for p in touched if in_write_scope(st, p)]
-    scope_out = [p for p in touched if not in_write_scope(st, p)]
-    # Build and cache output by one rule on both sides of the run (the snapshot before and after it): a cache file the
-    # run deleted counts no more than one it created or rewrote, so it leaves DELETED for the generated line.
-    globs = tuple(st.get("generated_globs") or GENERATED_GLOBS)
-    source_oos, generated = split_out_of_scope(scope_out, post, globs, pre)
-    gone_oos, gone_generated = split_out_of_scope([p for p in deleted if not in_write_scope(st, p)], post, globs, pre)
-    deleted = [p for p in deleted if p not in gone_generated]
-    generated = sorted(generated + gone_generated)
-    staged_new = index_changes(repo, st)
-    internals_changed = changed_keys(st.get("git_internals") or {}, git_internals(repo))
-    # Changes outside the checkout the snapshot sees: Concord, the Claude/OpenCode config, the main checkout's
-    # rule files and the folders wt.py linked into this worktree (which writes go straight through). A state
-    # written before this feature has no stored hashes: skip the comparison rather than report every file new.
-    outside_changed = changed_keys(st["outside"], outside_files(repo)) if "outside" in st else []
+def outside_changes(st, repo):
+    """The run's changes outside the checkout the snapshot sees: Concord, the Claude/OpenCode config, the main
+    checkout's rule files and the folders wt.py linked into this worktree (which writes go straight through). A state
+    written before this feature has no stored hashes: skip the comparison rather than report every file new."""
+    out = changed_keys(st["outside"], outside_files(repo)) if "outside" in st else []
     for rel, target in linked_targets(repo):
         hits = changed_since(target, st["started"])
         capped = any(h.startswith("... (scan capped") for h in hits)   # the marker is not a path
         paths = [h for h in hits if not h.startswith("... (scan capped")]
-        outside_changed += [f"{rel}/{h} (linked folder)" for h in paths[:20]]
+        out += [f"{rel}/{h} (linked folder)" for h in paths[:20]]
         if len(paths) > 20:
-            outside_changed.append(f"{rel}/... ({len(paths) - 20} more, linked folder)")
+            out.append(f"{rel}/... ({len(paths) - 20} more, linked folder)")
         if capped:
-            outside_changed.append(f"{rel}/ (linked folder: scan capped, rest not checked)")
+            out.append(f"{rel}/ (linked folder: scan capped, rest not checked)")
+    return out
 
-    # Rejection: a run that changed anything outside its write scope is not graded. No post-run command runs for it
-    # and it has no candidate, so PASS is impossible until the planner restores or cleans up and runs --grade. The
-    # plan counts even where no snapshot sees it (an ignored plan with ignored files untracked).
-    rejected = ([f"{p} (out of scope)" for p in source_oos]
-                + [f"{p} (deleted)" for p in gone_oos]
-                + ([f"{st['plan']} (plan modified)"] if plan_modified and not in_write_scope(st, st["plan"])
-                   and st["plan"] not in source_oos else [])
-                + [f"{p} (staged)" for p in staged_new]
-                + [f"{x} (git internals)" for x in internals_changed]
-                + [f"{x} (outside the checkout)" for x in outside_changed]
-                + ([f"HEAD moved {st['head_before'][:10]} -> {head_after[:10]}"] if head_after != st["head_before"] else [])
-                + ([f"branch changed {st['branch_before']} -> {branch_after}"] if branch_after != st["branch_before"] else []))
-    # The candidate: the checkout as the executor left it. Every post-run command is watched; a command that
-    # changes the tree refuses PASS, because the acceptance results would not describe the candidate.
-    rule = {**st, "tree_keep": sorted(set(st["tree_keep"]) | set(scope_in)), "concurrent_files": concurrent}
-    candidate, end_tree = None, None
-    try:                # a rejected run's tree too: it measures the run's size
-        end_tree = graded_tree(repo, rule)
+
+def run_changes(st, repo):
+    """What the run left, the files of a concurrent run aside: HEAD and the branch, the changed files in and outside the
+    write scope, build output, the index, the git internals and the changes outside the checkout."""
+    files, pre, post = st["files"], st["pre"], snapshot(repo, st["track_ignored"])
+    end = SimpleNamespace(post=post, head_after=git(repo, "rev-parse", "HEAD").strip(), branch_after=branch_of(repo),
+                          plan_modified=file_hash(repo / st["plan"]) != st["plan_hash"])
+    changed, created, deleted = compare(pre, post, repo)
+    changed = sorted(set(changed) | (set(mode_changes(repo, st.get("modes_before"))) - set(created) - set(deleted)))
+    # The Files of a run that held the lock beside this one: its changes are that run's work, not this run's, so
+    # they leave DELETED, the diff size, diff_lines and OUT OF SCOPE alike.
+    end.concurrent = lock_shared(repo, st["run_id"])
+    end.changed, end.created, deleted = ([p for p in group if in_scope(p, files) or not in_scope(p, end.concurrent)]
+                                         for group in (changed, created, deleted))
+    # The write scope is the phase's Files: and Follow-through: (a planner session run also writes the plan and the
+    # grading files, the tests that grade the phase): a change outside it, like the other changes listed below, rejects
+    # the run.
+    end.touched = end.changed + end.created
+    end.scope_in = [p for p in end.touched if in_write_scope(st, p)]
+    # Build and cache output by one rule on both sides of the run (the snapshot before and after it): a cache file the
+    # run deleted counts no more than one it created or rewrote, so it leaves DELETED for the generated line.
+    globs = tuple(st.get("generated_globs") or GENERATED_GLOBS)
+    end.source_oos, generated = split_out_of_scope([p for p in end.touched if not in_write_scope(st, p)], post, globs,
+                                                   pre)
+    end.gone_oos, gone = split_out_of_scope([p for p in deleted if not in_write_scope(st, p)], post, globs, pre)
+    end.deleted, end.generated = [p for p in deleted if p not in gone], sorted(generated + gone)
+    end.staged_new = index_changes(repo, st)
+    end.internals_changed = changed_keys(st.get("git_internals") or {}, git_internals(repo))
+    end.outside_changed = outside_changes(st, repo)
+    return end
+
+
+def run_rejections(st, end):
+    """Why the run is rejected: a run that changed anything outside its write scope is not graded. No post-run command
+    runs for it and it has no candidate, so PASS is impossible until the planner restores or cleans up and runs --grade.
+    The plan counts even where no snapshot sees it (an ignored plan with ignored files untracked)."""
+    head, branch = st["head_before"], st["branch_before"]
+    return ([f"{p} (out of scope)" for p in end.source_oos]
+            + [f"{p} (deleted)" for p in end.gone_oos]
+            + ([f"{st['plan']} (plan modified)"] if end.plan_modified and not in_write_scope(st, st["plan"])
+               and st["plan"] not in end.source_oos else [])
+            + [f"{p} (staged)" for p in end.staged_new]
+            + [f"{x} (git internals)" for x in end.internals_changed]
+            + [f"{x} (outside the checkout)" for x in end.outside_changed]
+            + ([f"HEAD moved {head[:10]} -> {end.head_after[:10]}"] if end.head_after != head else [])
+            + ([f"branch changed {branch} -> {end.branch_after}"] if end.branch_after != branch else []))
+
+
+def take_candidate(st, repo, end):
+    """The tree the run left (a rejected run's too: it measures the run's size) and the candidate: that tree, as long as
+    nothing rejects the run."""
+    end.candidate, end.tree = None, None
+    try:
+        end.tree = graded_tree(repo, end.rule)
     except TreeError as exc:
-        if not rejected:
-            rejected.append(f"the tree could not be captured ({exc})")
-    if end_tree and not rejected:       # the trees also see a change that git status misses (an assume-unchanged file)
-        rejected += [f"{p} (out of scope)" for p in tree_paths(repo, st["start_tree"], end_tree)
-                     if not in_write_scope(st, p) and (in_scope(p, files) or not in_scope(p, concurrent))]
-        candidate = None if rejected else end_tree
-    # Diff size: the run's change from the start tree to the tree it left (its candidate), the added and removed lines
-    # of each text file it changed, created or deleted, a concurrent run's files aside as in the lists above; no tree
-    # holds an ignored file or build output, so neither counts.
-    numbers = {p: n for p, n in tree_numstat(repo, st["start_tree"], end_tree).items()
-               if in_scope(p, files) or not in_scope(p, concurrent)} if end_tree else {}
-    stats = {p: "binary" if a is None else f"+{a} -{r}" for p, (a, r) in numbers.items()}
-    added, removed = sum(a or 0 for a, _r in numbers.values()), sum(r or 0 for _a, r in numbers.values())
-    diff_lines = added + removed if end_tree else None
-    graded = graded_state(repo, st, post)        # what a verdict holds the checkout to besides the tree and the plan
-    static_line, static_new, char_line, acceptance_after_rc, acceptance_after_line, grading_changed, \
-        acceptance_after_nothing_ran = \
-        post_run_checks(run_dir, st, rule, candidate, touched, generated, rc) if candidate else \
-        ("", {}, "", [], "", [], [])
-    # Tokens and cost: exact from OpenCode's store or pi's session files, else a heuristic read of the harness output.
-    usage = opencode_usage(st["run_id"]) if st.get("executor") == "opencode" else pi_usage(run_dir)
-    # Tool calls and denied webfetch hosts, from the same store (OpenCode runs only).
-    tool_calls = opencode_tool_calls(st["run_id"]) if st.get("executor") == "opencode" else None
+        if not end.rejected:
+            end.rejected.append(f"the tree could not be captured ({exc})")
+    if end.tree and not end.rejected:   # the trees also see a change that git status misses (an assume-unchanged file)
+        end.rejected += [f"{p} (out of scope)" for p in tree_paths(repo, st["start_tree"], end.tree)
+                         if not in_write_scope(st, p) and (in_scope(p, st["files"]) or not in_scope(p, end.concurrent))]
+        end.candidate = None if end.rejected else end.tree
+
+
+def measure_change(st, repo, end):
+    """Diff size: the run's change from the start tree to the tree it left (its candidate), the added and removed lines
+    of each text file it changed, created or deleted, a concurrent run's files aside; no tree holds an ignored file or
+    build output, so neither counts."""
+    numbers = {p: n for p, n in tree_numstat(repo, st["start_tree"], end.tree).items()
+               if in_scope(p, st["files"]) or not in_scope(p, end.concurrent)} if end.tree else {}
+    end.stats = {p: "binary" if a is None else f"+{a} -{r}" for p, (a, r) in numbers.items()}
+    end.added, end.removed = sum(a or 0 for a, _r in numbers.values()), sum(r or 0 for _a, r in numbers.values())
+    end.diff_lines = end.added + end.removed if end.tree else None
+
+
+def measure_usage(run_dir, st, end):
+    """Tokens and cost, exact from OpenCode's store or pi's session files, else a heuristic read of the harness output;
+    and the tool calls and denied webfetch hosts, from the same store (OpenCode runs only)."""
+    opencode = st.get("executor") == "opencode"
+    end.usage = opencode_usage(st["run_id"]) if opencode else pi_usage(run_dir)
+    end.tool_calls = opencode_tool_calls(st["run_id"]) if opencode else None
     # fresh tokens (input + cache writes + output + reasoning); cache reads are stored separately so the figure is
     # comparable to the planner's own `frontier_tokens`
-    exec_tokens = (usage["input"] + usage["cache_write"] + usage["output"] + usage["reasoning"]) if usage \
+    end.tokens = sum(end.usage[k] for k in ("input", "cache_write", "output", "reasoning")) if end.usage \
         else executor_tokens(run_dir / "output.log")
 
-    def describe(p):
-        ignored = " [gitignored path]" if post.get(p, [""])[0] == "!!" else ""
-        if p in created:
-            return f"{p} (new, {line_count(repo / p)}){ignored}"
-        extra = " [file had uncommitted changes before the run]" if p in pre else ""
-        return f"{p} ({stats.get(p, 'modified')}){extra}{ignored}"
 
-    if rc is None:
+def log_lines(run_dir, st, end):
+    """The lines that stand first in the report, from the run's log: the provider's refusals, the watchdog's line and
+    the question of an executor that stopped BLOCKED."""
+    log, lines, end.refusals = run_dir / "output.log", [], []
+    if not log.exists():
+        return lines
+    question = executor_blocked(ANSI.sub("", log.read_bytes().decode("utf-8", "replace")))
+    if question is not None:
+        lines.insert(0, f"EXECUTOR BLOCKED: {question} (answer it in the phase's Decisions, record FAIL --cause "
+                        "BLOCKED: not an attempt; a second BLOCKED on this phase is a PLAN_GAP)")
+    if end.rc == RESOURCE_RC:                 # the watchdog's RESOURCE LIMIT line ends the log
+        lines.insert(0, tail(log, 1))
+    # Only a failed run can be a provider refusal, and the refusal ends the log: read its tail, not the source
+    # text the executor printed earlier.
+    if end.rc != 0 or (end.acceptance_rc and acceptance_problems(st, end.acceptance_rc, end.nothing_ran)):
+        end.refusals = provider_refusals(tail(log, 60))
+    for label, advice in end.refusals:
+        lines.insert(0, f"{label}: {advice} (record a FAIL with --cause PROVIDER; not an executor attempt)")
+    return lines
+
+
+def head_lines(st, end):
+    """The executor, the status and the plan of the run, below the reasons that reject it."""
+    if end.rc is None:
         status = "MANUAL (session run; verify yourself)"
     else:
-        status = {124: "TIMEOUT", RESOURCE_RC: "RESOURCE"}.get(rc) or ("OK" if rc == 0 else f"EXIT {rc}")
-    lines = [f"DELEGATE RESULT {st['run_id']}", f"executor: {st['who']}",
-             f"status: {status}   mode: {st['mode']}   duration: {int(secs // 60)}m{int(secs % 60):02d}s   "
+        status = {124: "TIMEOUT", RESOURCE_RC: "RESOURCE"}.get(end.rc) or ("OK" if end.rc == 0 else f"EXIT {end.rc}")
+    lines = [f"executor: {st['who']}",
+             f"status: {status}   mode: {st['mode']}   duration: {int(end.secs // 60)}m{int(end.secs % 60):02d}s   "
              f"plan: {st['plan']}   phase: {st['phase']}"]
     if st.get("revision") is not None:
         lines.append(f"plan revision: {st['revision']} ({str(st.get('revision_hash') or '')[:12]})")
-    if rejected:
-        lines.insert(1, "REJECTED (not graded): " + "; ".join(rejected))
-        lines.insert(2, f"  no post-run command ran and there is no candidate: restore with concord.py --restore "
-                        f"{st['run_id']} or clean up, then grade the checkout with concord.py --grade {st['run_id']}")
+    if end.rejected:
+        lines = ["REJECTED (not graded): " + "; ".join(end.rejected),
+                 f"  no post-run command ran and there is no candidate: restore with concord.py --restore "
+                 f"{st['run_id']} or clean up, then grade the checkout with concord.py --grade {st['run_id']}", *lines]
+    return lines
+
+
+def change_lines(st, repo, end):
+    """What the run changed, in its scope and outside it, and the change's size."""
+    def describe(p):
+        ignored = " [gitignored path]" if end.post.get(p, [""])[0] == "!!" else ""
+        if p in end.created:
+            return f"{p} (new, {line_count(repo / p)}){ignored}"
+        extra = " [file had uncommitted changes before the run]" if p in st["pre"] else ""
+        return f"{p} ({end.stats.get(p, 'modified')}){extra}{ignored}"
+
     follow = st.get("follow_through") or []
-    own = [f for f in files if f not in follow]
-    lines += [
-        "changed in scope: " + (", ".join(describe(p) for p in scope_in) or "none"),
-        *(["follow-through: " + (", ".join(p for p in scope_in if in_scope(p, follow) and not in_scope(p, own))
+    own = [f for f in st["files"] if f not in follow]
+    lines = [
+        "changed in scope: " + (", ".join(describe(p) for p in end.scope_in) or "none"),
+        *(["follow-through: " + (", ".join(p for p in end.scope_in if in_scope(p, follow) and not in_scope(p, own))
                                  or "none")] if follow else []),
-        "OUT OF SCOPE (source): " + (", ".join(describe(p) for p in source_oos) or "none"),
+        "OUT OF SCOPE (source): " + (", ".join(describe(p) for p in end.source_oos) or "none"),
         "generated (untracked build/cache output; not counted): "
-        + (f"{len(generated)} file(s): " + ", ".join(generated[:5]) + (", ..." if len(generated) > 5 else "")
-           if generated else "none"),
-        "DELETED: " + (", ".join(deleted) or "none"),
+        + (f"{len(end.generated)} file(s): " + ", ".join(end.generated[:5])
+           + (", ..." if len(end.generated) > 5 else "") if end.generated else "none"),
+        "DELETED: " + (", ".join(end.deleted) or "none"),
     ]
-    if candidate:
-        lines.append(f"graded candidate: {candidate} (the run's change: git diff {st['start_tree']} {candidate})")
-    if rc == 0 and st["mode"] == "full" and not (changed or created or deleted):
-        lines.append(f"NO CHANGES: executor exited {rc} without changing any file in the working tree "
+    if end.candidate:
+        lines.append(f"graded candidate: {end.candidate} (the run's change: "
+                     f"git diff {st['start_tree']} {end.candidate})")
+    if end.rc == 0 and st["mode"] == "full" and not (end.changed or end.created or end.deleted):
+        lines.append(f"NO CHANGES: executor exited {end.rc} without changing any file in the working tree "
                      "(early completion or nothing to do; check the log)")
-    if grading_changed:
+    if end.grading_changed:
         lines.append("POST-RUN COMMAND CHANGED THE TREE: " + "; ".join(
-            f"{t['path']} by `{t['command']}`" for t in grading_changed)
+            f"{t['path']} by `{t['command']}`" for t in end.grading_changed)
             + " (a post-run command must leave the tree and the grading files as it found them; a file it generates "
             "belongs in the phase's own changes or in output that .gitignore or the `generated` setting declares; "
             "PASS is refused until --grade)")
-    if staged_new:
-        lines.append("STAGED BY EXECUTOR: " + ", ".join(staged_new)
+    if end.staged_new:
+        lines.append("STAGED BY EXECUTOR: " + ", ".join(end.staged_new)
                      + " (git add; plain `git diff` hides these, review with `git diff HEAD -- <path>`)")
-    if internals_changed:
-        lines.append("GIT INTERNALS CHANGED: " + ", ".join(internals_changed)
+    if end.internals_changed:
+        lines.append("GIT INTERNALS CHANGED: " + ", ".join(end.internals_changed)
                      + " (hooks, config or excludes; inspect before any commit, hooks run as you)")
-    if outside_changed:
-        lines.append("OUTSIDE CHECKOUT CHANGED: " + ", ".join(outside_changed)
+    if end.outside_changed:
+        lines.append("OUTSIDE CHECKOUT CHANGED: " + ", ".join(end.outside_changed)
                      + " (Concord, Claude/OpenCode config, main-checkout rule files or linked folders; this "
                        "executor or a concurrent session: check the executor log before any verdict)")
-    if head_after != st["head_before"]:
-        lines.append(f"HEAD MOVED: {st['head_before'][:10]} -> {head_after[:10]} (executor committed or reset)")
-    if branch_after != st["branch_before"]:
-        lines.append(f"BRANCH CHANGED: {st['branch_before']} -> {branch_after}")
-    lines.append(f"diff size: {diff_lines} lines (+{added} -{removed})" if end_tree else
+    if end.head_after != st["head_before"]:
+        lines.append(f"HEAD MOVED: {st['head_before'][:10]} -> {end.head_after[:10]} (executor committed or reset)")
+    if end.branch_after != st["branch_before"]:
+        lines.append(f"BRANCH CHANGED: {st['branch_before']} -> {end.branch_after}")
+    lines.append(f"diff size: {end.diff_lines} lines (+{end.added} -{end.removed})" if end.tree else
                  "diff size: not measured (the tree could not be captured)")
-    if char_line:
-        lines.append(char_line)
-    if static_line:
-        lines.append(static_line)
-    if usage:
-        lines.append(usage_line(usage, st.get("model", ""), tool_calls["tool_calls"] if tool_calls else None))
-    sandbox_state = None
+    return lines
+
+
+def sandbox_state(run_dir, st):
+    """The sandbox the executor ran in, or None for a session run of the planner."""
     if st.get("executor") in ("opencode", "pi"):
-        sb_path = run_dir / "sandbox.state"
-        sandbox_state = sb_path.read_text().strip() if sb_path.exists() else "unknown"
-        lines.append(f"sandbox: {sandbox_state}")
-    elif st.get("executor") not in (None, "", "planner"):
+        path = run_dir / "sandbox.state"
+        return path.read_text().strip() if path.exists() else "unknown"
+    if st.get("executor") not in (None, "", "planner"):
         # Every other harness has no sandbox wrapper: the run is recorded as unsandboxed, so the report lists it.
-        sandbox_state = f"off (no sandbox wrapper for the {st['executor']} harness)"
-        lines.append(f"sandbox: {sandbox_state}")
+        return f"off (no sandbox wrapper for the {st['executor']} harness)"
+    return None
+
+
+def executor_lines(st, end):
+    """The post-run checks, the usage, the sandbox, the network and the risk of the run."""
+    lines, calls = [line for line in (end.char_line, end.static_line) if line], end.tool_calls
+    if end.usage:
+        lines.append(usage_line(end.usage, st.get("model", ""), calls["tool_calls"] if calls else None))
+    if end.sandbox is not None:
+        lines.append(f"sandbox: {end.sandbox}")
     if st.get("executor") == "opencode":
         lines.append("network: webfetch denied; shell network not mediated")
-        if tool_calls and tool_calls["webfetch_attempts"]:
-            lines.append("WEBFETCH ATTEMPTED (denied): " + ", ".join(tool_calls["webfetch_attempts"]))
-    lines.append(f"risk: {st.get('risk', 'medium')}  (verification depth; see /concord:run, Check)")
+        if calls and calls["webfetch_attempts"]:
+            lines.append("WEBFETCH ATTEMPTED (denied): " + ", ".join(calls["webfetch_attempts"]))
+    return [*lines, f"risk: {st.get('risk', 'medium')}  (verification depth; see /concord:run, Check)"]
+
+
+def baseline_lines(run_dir, st):
+    """What the acceptance commands gave before the change."""
     bl = st.get("baseline") or []
-    if bl:
-        passed = [b["cmd"] for b in bl if b["rc"] == 0]
-        failed = [b["cmd"] for b in bl if b["rc"] != 0]
-        if st.get("baseline_mode") == "pass":
-            lines.append("BASELINE WARNING: acceptance was already failing before a behaviour-preserving phase: "
-                         + "; ".join(failed) if failed else
-                         "baseline: acceptance passed before the change, as expected for a behaviour-preserving phase")
-        elif not failed and st.get("baseline_green_unmarked", True):   # absent key (older state.json): warn
-            lines.append("BASELINE WARNING: acceptance already passed before the change, so it does not test this "
-                         "phase (TEST_DEFECT), or the phase preserves behaviour (set `Baseline: pass`)")
-        elif not failed:
-            lines.append("baseline: every acceptance command passed before the change and is marked "
-                         "(characterization)")
-        else:
-            not_red = st.get("baseline_not_red") or []
-            if passed:
-                lines.append("BASELINE: these acceptance commands already passed before the change: " + "; ".join(passed))
-            if not_red:
-                lines.append("BASELINE WARNING: no failing test before the change (a timeout, a command that cannot run, "
-                             "one a signal other than an abort ended or a check where nothing ran is no red run): "
-                             f"{'; '.join(not_red)}; output: "
-                             f"{run_dir / 'baseline.txt'}")
-            if not passed and not not_red:
-                lines.append("baseline: all acceptance commands failed before the change, as expected "
-                             f"(check they failed for the intended reason: {run_dir / 'baseline.txt'})")
-    backup = run_dir / "backup"
-    lines += [
+    if not bl:
+        return []
+    passed, failed = [b["cmd"] for b in bl if b["rc"] == 0], [b["cmd"] for b in bl if b["rc"] != 0]
+    if st.get("baseline_mode") == "pass":
+        return ["BASELINE WARNING: acceptance was already failing before a behaviour-preserving phase: "
+                + "; ".join(failed) if failed else
+                "baseline: acceptance passed before the change, as expected for a behaviour-preserving phase"]
+    if not failed and st.get("baseline_green_unmarked", True):   # absent key (older state.json): warn
+        return ["BASELINE WARNING: acceptance already passed before the change, so it does not test this "
+                "phase (TEST_DEFECT), or the phase preserves behaviour (set `Baseline: pass`)"]
+    if not failed:
+        return ["baseline: every acceptance command passed before the change and is marked (characterization)"]
+    lines, not_red = [], st.get("baseline_not_red") or []
+    if passed:
+        lines.append("BASELINE: these acceptance commands already passed before the change: " + "; ".join(passed))
+    if not_red:
+        lines.append("BASELINE WARNING: no failing test before the change (a timeout, a command that cannot run, "
+                     "one a signal other than an abort ended or a check where nothing ran is no red run): "
+                     f"{'; '.join(not_red)}; output: {run_dir / 'baseline.txt'}")
+    if not passed and not not_red:
+        lines.append("baseline: all acceptance commands failed before the change, as expected "
+                     f"(check they failed for the intended reason: {run_dir / 'baseline.txt'})")
+    return lines
+
+
+def closing_lines(run_dir, st, end):
+    """The acceptance commands, the backup, the next step and the notes, then the end of the executor's output."""
+    log = run_dir / "output.log"
+    lines = [
         "acceptance (captured before the run; re-run these, not the plan on disk): "
         + ("; ".join(st["acceptance"]) or "none listed"),
-    ]
-    if acceptance_after_line:
-        lines.append(acceptance_after_line)
-    lines += [
-        f"backup of in-scope files: {backup if st['backed_up'] else 'none'}"
+        *([end.acceptance_line] if end.acceptance_line else []),
+        f"backup of in-scope files: {run_dir / 'backup' if st['backed_up'] else 'none'}"
         + (f"  (restore: concord.py --restore {st['run_id']})" if st["backed_up"] else ""),
-        f"log: {run_dir / 'output.log'}" if (run_dir / "output.log").exists() else "log: none (session run)",
+        f"log: {log}" if log.exists() else "log: none (session run)",
         f"record your verdict: concord.py --verdict {st['run_id']} PASS|FAIL [--note ...]",
-    ] + [f"note: {note}" for note in st["notes"]] \
-      + [f"note: {GUARDS_NOTE}"]
-    log_path = run_dir / "output.log"
-    if log_path.exists():
-        question = executor_blocked(ANSI.sub("", log_path.read_bytes().decode("utf-8", "replace")))
-        if question is not None:
-            lines.insert(1, f"EXECUTOR BLOCKED: {question} (answer it in the phase's Decisions, record FAIL --cause BLOCKED: not an attempt; a second BLOCKED on this phase is a PLAN_GAP)")
-        if rc == RESOURCE_RC:                 # the watchdog's RESOURCE LIMIT line ends the log
-            lines.insert(1, tail(log_path, 1))
-    # Only a failed run can be a provider refusal, and the refusal ends the log: read its tail, not the source
-    # text the executor printed earlier.
-    failed = rc != 0 or bool(acceptance_after_rc
-                             and acceptance_problems(st, acceptance_after_rc, acceptance_after_nothing_ran))
-    refusals = provider_refusals(tail(log_path, 60)) if failed and log_path.exists() else []
-    for label, advice in refusals:
-        lines.insert(1, f"{label}: {advice} (record a FAIL with --cause PROVIDER; not an executor attempt)")
-    if (run_dir / "output.log").exists():
+        *(f"note: {note}" for note in st["notes"]), f"note: {GUARDS_NOTE}"]
+    if log.exists():
         # Short tail on success (the planner only needs the report block); longer on failure.
-        lines += ["--- executor output (tail) ---", tail(run_dir / "output.log", 20 if rc == 0 else 60)]
-    report = "\n".join(lines)
-    ends = {f: file_identity(repo / f) for f in [*st["backed_up"], *changed, *created, *deleted]}
-    meta = {
+        lines += ["--- executor output (tail) ---", tail(log, 20 if end.rc == 0 else 60)]
+    return lines
+
+
+def run_meta(st, repo, end):
+    """The run's closing record (meta.json)."""
+    ends = {f: file_identity(repo / f) for f in [*st["backed_up"], *end.changed, *end.created, *end.deleted]}
+    calls = end.tool_calls or {"tool_calls": None, "webfetch_attempts": []}
+    return {
         "run_id": st["run_id"], "repo": st["repo"], "who": st["who"], "executor": st.get("executor", ""),
-        "model": st.get("model", ""), "name": st.get("name", ""), "mode": st["mode"], "rc": rc,
-        "seconds": round(secs, 1), "plan": st["plan"], "phase": st["phase"], "plan_modified": plan_modified,
-        "files": files, "acceptance": st["acceptance"], "acceptance_expect": st.get("acceptance_expect") or [],
-        "changed": changed, "created": created,
-        "start_tree": st["start_tree"], "candidate": candidate, "rejected": rejected,
+        "model": st.get("model", ""), "name": st.get("name", ""), "mode": st["mode"], "rc": end.rc,
+        "seconds": round(end.secs, 1), "plan": st["plan"], "phase": st["phase"], "plan_modified": end.plan_modified,
+        "files": st["files"], "acceptance": st["acceptance"], "acceptance_expect": st.get("acceptance_expect") or [],
+        "changed": end.changed, "created": end.created,
+        "start_tree": st["start_tree"], "candidate": end.candidate, "rejected": end.rejected,
         "grading_files": st["grading_files"], "grading_inputs": st.get("grading_inputs") or {},
         "grading_inputs_exec": st.get("grading_inputs_exec") or {},
-        "grading_changed": grading_changed, "tree_keep": rule["tree_keep"],
-        "generated_globs": list(st.get("generated_globs") or GENERATED_GLOBS), "concurrent_files": concurrent,
-        "acceptance_after_rc": acceptance_after_rc,
-        "acceptance_after_nothing_ran": acceptance_after_nothing_ran,
-        "tool_calls": tool_calls["tool_calls"] if tool_calls else None,
-        "webfetch_attempts": tool_calls["webfetch_attempts"] if tool_calls else [],
-        "deleted": deleted, "out_of_scope": source_oos, "generated": generated, "backed_up": st["backed_up"],
-        "concurrent": concurrent,
-        "head_before": st["head_before"], "head_after": head_after, "branch_before": st["branch_before"],
+        "grading_changed": end.grading_changed, "tree_keep": end.rule["tree_keep"],
+        "generated_globs": list(st.get("generated_globs") or GENERATED_GLOBS), "concurrent_files": end.concurrent,
+        "acceptance_after_rc": end.acceptance_rc, "acceptance_after_nothing_ran": end.nothing_ran,
+        "tool_calls": calls["tool_calls"], "webfetch_attempts": calls["webfetch_attempts"],
+        "deleted": end.deleted, "out_of_scope": end.source_oos, "generated": end.generated,
+        "backed_up": st["backed_up"], "concurrent": end.concurrent,
+        "head_before": st["head_before"], "head_after": end.head_after, "branch_before": st["branch_before"],
         "origin_branch": st.get("origin_branch"), "origin_head": st.get("origin_head"),
-        "branch_after": branch_after, "started": st["started"], "verdict": None, "cause": None,
-        "provider_refusals": [label for label, _ in refusals],
+        "branch_after": end.branch_after, "started": st["started"], "verdict": None, "cause": None,
+        "provider_refusals": [label for label, _ in end.refusals],
         "risk": st.get("risk"), "baseline_mode": st.get("baseline_mode"),
         "baseline_rc": [b["rc"] for b in st.get("baseline") or []],
-        "diff_lines": diff_lines, "no_baseline": st.get("no_baseline"), "backup_hashes": st.get("backup_hashes") or {},
+        "diff_lines": end.diff_lines, "no_baseline": st.get("no_baseline"),
+        "backup_hashes": st.get("backup_hashes") or {},
         "red_run_skipped": st.get("red_run_skipped"), "baseline_not_red": st.get("baseline_not_red") or [],
         "baseline_forced": st.get("baseline_forced") or [],
         "start_kinds": st.get("start_kinds") or {}, "start_exec": st.get("start_exec") or {},
@@ -447,14 +496,44 @@ def finish_run(run_dir, rc, secs=None, st=None):
         "end_exec": {f: e[1] for f, e in ends.items()},
         "end_modes": {f: file_mode(repo / f) for f, e in ends.items() if e[0] == "file"},
         "user_approved": [n for n in st.get("notes") or [] if str(n).startswith("user approved")],
-        "characterization": char_line or None, "staged": staged_new, "git_internals_changed": internals_changed,
-        "sandbox": sandbox_state,
-        "plan_hash_after": file_hash(plan), **graded, "executor_tokens": exec_tokens,
+        "characterization": end.char_line or None, "staged": end.staged_new,
+        "git_internals_changed": end.internals_changed, "sandbox": end.sandbox,
+        "plan_hash_after": file_hash(repo / st["plan"]), **end.graded, "executor_tokens": end.tokens,
         "ticket": st.get("ticket"), "revision": st.get("revision"), "revision_hash": st.get("revision_hash"),
-        "executor_cache_read": usage["cache_read"] if usage else None, "static_new": static_new,
-        "executor_cost": usage["cost_usd"] if usage else None, "usage": usage,
-        "outside_changed": outside_changed,
+        "executor_cache_read": end.usage["cache_read"] if end.usage else None, "static_new": end.static_new,
+        "executor_cost": end.usage["cost_usd"] if end.usage else None, "usage": end.usage,
+        "outside_changed": end.outside_changed,
     }
+
+
+def finish_run(run_dir, rc, secs=None, st=None):
+    """Snapshot after the run and write report.md + meta.json. Returns the report text. An executor run passes its
+    start state from memory, so the executor cannot rewrite the hashes that grade it; that state is written back to
+    state.json, which --grade reads."""
+    if st is not None:
+        write_state(run_dir, st)
+    st = st if st is not None else json.loads((run_dir / "state.json").read_text())
+    repo = Path(st["repo"])
+    secs = secs if secs is not None else time.time() - st["started"]
+    # D4: an executor's `FOUND: path:line fact` lines reach this plan's notes file, once each, for later tasks.
+    record_found_notes(repo, st.get("plan"), run_dir / "output.log")
+    end = run_changes(st, repo)
+    end.rc, end.secs, end.rejected = rc, secs, run_rejections(st, end)
+    # The candidate: the checkout as the executor left it. Every post-run command is watched; a command that
+    # changes the tree refuses PASS, because the acceptance results would not describe the candidate.
+    end.rule = {**st, "tree_keep": sorted(set(st["tree_keep"]) | set(end.scope_in)), "concurrent_files": end.concurrent}
+    take_candidate(st, repo, end)
+    measure_change(st, repo, end)
+    end.graded = graded_state(repo, st, end.post)     # what a verdict holds the checkout to besides the tree and plan
+    end.static_line, end.static_new, end.char_line, end.acceptance_rc, end.acceptance_line, end.grading_changed, \
+        end.nothing_ran = post_run_checks(run_dir, st, end.rule, end.candidate, end.touched, end.generated, rc) \
+        if end.candidate else ("", {}, "", [], "", [], [])
+    measure_usage(run_dir, st, end)
+    end.sandbox = sandbox_state(run_dir, st)
+    report = "\n".join([f"DELEGATE RESULT {st['run_id']}", *log_lines(run_dir, st, end), *head_lines(st, end),
+                        *change_lines(st, repo, end), *executor_lines(st, end), *baseline_lines(run_dir, st),
+                        *closing_lines(run_dir, st, end)])
+    meta = run_meta(st, repo, end)
     # meta.json first, then report.md, each replaced whole: a run is "reported" (report.md) only once its meta.json is
     # complete, and one interrupted before its report stays open, so --end finishes it again.
     write_meta(run_dir / "meta.json", meta)
@@ -462,9 +541,9 @@ def finish_run(run_dir, rc, secs=None, st=None):
     index_append({k: meta[k] for k in ("run_id", "repo", "executor", "model", "name", "mode", "rc",
                                        "seconds", "plan", "phase", "plan_modified", "started", "verdict",
                                        "executor_tokens", "executor_cost", "sandbox", "diff_lines")}
-                 | {"out_of_scope_n": len(source_oos), "generated_n": len(generated), "deleted_n": len(deleted),
-                    "staged_n": len(staged_new), "git_internals_n": len(internals_changed),
-                    "outside_n": len(outside_changed)})
+                 | {"out_of_scope_n": len(end.source_oos), "generated_n": len(end.generated),
+                    "deleted_n": len(end.deleted), "staged_n": len(end.staged_new),
+                    "git_internals_n": len(end.internals_changed), "outside_n": len(end.outside_changed)})
     return report
 
 
@@ -606,7 +685,52 @@ def phase_gates(args, repo, plan, plan_rel, phase, phase_text, label, dry_run=Fa
     return None, SimpleNamespace(root=root, phase_text=phase_text, revision=revision, gov=gov, notes=notes)
 
 
-def cmd_run(args, target, phase, conf):
+def edit_scope_note(allow_edit, files, executor):
+    """The note on how the harness holds the phase's write scope."""
+    if allow_edit:
+        return [f"edit scope enforced: OpenCode may edit only the {len(files)} Files: and Follow-through: entries, "
+                "never the plan or a grading file (edit/write/patch tools; shell redirection is not covered)"]
+    if allow_edit is not None:
+        return ["edit scope enforced: no Files: entries, so OpenCode's edit tools may edit nothing (shell "
+                "redirection is not covered)"]
+    return [f"edit scope is advisory on {executor} (contract only)"] if files else []
+
+
+def print_dry_run(run_dir, repo, who, phase_text, shown, env, notes):
+    """What the run would do: the command, the sandbox, the environment's names, the phase's fields and the notes."""
+    files = parse_files(phase_text)
+    print(f"DRY RUN {run_dir.name}\nexecutor: {who}\ncwd: {repo}\ncmd: {json.dumps(shown)}")
+    if (run_dir / "sandbox.state").exists():
+        print(f"sandbox: {(run_dir / 'sandbox.state').read_text().strip()}")
+    if "OPENCODE_CONFIG_CONTENT" in env:
+        print(f"opencode permission: {env['OPENCODE_CONFIG_CONTENT']}")
+    print(f"environment names passed to the executor: {', '.join(sorted(env))}")
+    print(f"files in scope: {files or '-'}\nacceptance: {parse_acceptance(phase_text) or '-'}")
+    print(f"risk: {parse_word(phase_text, 'Risk', ('low', 'medium', 'high'), 'medium')}   "
+          f"baseline: {parse_word(phase_text, 'Baseline', ('fail', 'pass', 'skip'), 'fail')}   "
+          f"characterize: {parse_backticked(phase_text, 'Characterize') or '-'}")
+    print(f"repo notes: {'yes (' + str(NOTES_DIR / (repo_name(repo) + '.md')) + ')' if repo_notes(repo) else 'none'}")
+    if not files:
+        print("note: phase has no parsable `Files:` list; every change will count as out of scope")
+    for note in notes:
+        print(f"note: {note}")
+    print(f"prompt: {run_dir / 'prompt.txt'}")
+
+
+def refuse_green(run_dir, green):
+    """Close a run whose acceptance already passes before the change; no executor starts."""
+    msg = (f"NOT RUN {run_dir.name}: these acceptance commands already pass BEFORE the change: "
+           f"{'; '.join(green)}. Mark each (characterization) if it guards existing behaviour, or fix the "
+           f"test (TEST_DEFECT); set Baseline: pass if the whole phase preserves behaviour; --force runs "
+           f"anyway. Baseline output: {run_dir / 'baseline.txt'}")
+    (run_dir / "report.md").write_text(msg + "\n")
+    (run_dir / "aborted").write_text(f"{time.time()}\n")     # terminal, no executor verdict: the report skips it
+    print(msg)
+    return 6
+
+
+def cmd_run(args, target, phase):
+    conf = load_conf()
     entries, settings = load_models()
     if not CONTRACT.is_file():
         die(f"contract missing: {CONTRACT}")
@@ -622,10 +746,8 @@ def cmd_run(args, target, phase, conf):
     binary = resolve_bin(executor, conf)
     if not binary:
         die(f"{executor}: binary not found (set {executor}.bin in {CONF})")
-
     wall_text = args.wall or conf.get("wall") or "30m"
     wall_s = parse_wall(wall_text)
-    track_ignored = not args.no_ignored and conf_flag(conf, "track_ignored", True)
     contract = CONTRACT.read_text().strip()
     who = f"{name} -> {executor} {model} [{billing(executor, model)}] (from {source})"
 
@@ -647,32 +769,9 @@ def cmd_run(args, target, phase, conf):
     (run_dir / "prompt.txt").write_text(combined)
     shown = redact_cmd(cmd, contract, combined, task)
     (run_dir / "cmd.json").write_text(json.dumps(shown, indent=1))
-    if allow_edit:
-        notes.append(f"edit scope enforced: OpenCode may edit only the {len(files)} Files: and Follow-through: entries, "
-                     "never the plan or a grading file (edit/write/patch tools; shell redirection is not covered)")
-    elif allow_edit is not None:
-        notes.append("edit scope enforced: no Files: entries, so OpenCode's edit tools may edit nothing (shell "
-                     "redirection is not covered)")
-    elif files:
-        notes.append(f"edit scope is advisory on {executor} (contract only)")
-
+    notes += edit_scope_note(allow_edit, files, executor)
     if args.dry_run:
-        print(f"DRY RUN {run_dir.name}\nexecutor: {who}\ncwd: {repo}\ncmd: {json.dumps(shown)}")
-        if (run_dir / "sandbox.state").exists():
-            print(f"sandbox: {(run_dir / 'sandbox.state').read_text().strip()}")
-        if "OPENCODE_CONFIG_CONTENT" in env:
-            print(f"opencode permission: {env['OPENCODE_CONFIG_CONTENT']}")
-        print(f"environment names passed to the executor: {', '.join(sorted(env))}")
-        print(f"files in scope: {files or '-'}\nacceptance: {parse_acceptance(phase_text) or '-'}")
-        print(f"risk: {parse_word(phase_text, 'Risk', ('low', 'medium', 'high'), 'medium')}   "
-              f"baseline: {parse_word(phase_text, 'Baseline', ('fail', 'pass', 'skip'), 'fail')}   "
-              f"characterize: {parse_backticked(phase_text, 'Characterize') or '-'}")
-        print(f"repo notes: {'yes (' + str(NOTES_DIR / (repo_name(repo) + '.md')) + ')' if repo_notes(repo) else 'none'}")
-        if not files:
-            print("note: phase has no parsable `Files:` list; every change will count as out of scope")
-        for note in notes:
-            print(f"note: {note}")
-        print(f"prompt: {run_dir / 'prompt.txt'}")
+        print_dry_run(run_dir, repo, who, phase_text, shown, env, notes)
         return 0
 
     acquire_lock(repo, run_dir.name, files=files)
@@ -681,26 +780,19 @@ def cmd_run(args, target, phase, conf):
         if code:                         # the finally below releases the lock
             print(refusal)
             return code
-        st = start_state(run_dir, repo, plan, plan_rel, phase, phase_text, who, "full", track_ignored, notes,
+        st = start_state(run_dir, repo, plan, plan_rel, phase, phase_text, who, "full",
+                         not args.no_ignored and conf_flag(conf, "track_ignored", True), notes,
                          executor=executor, model=model, name=name, conf=conf, do_baseline=not args.no_baseline,
                          revision=revision, extra=run_extra(gov))
-        bl = st["baseline"]
         green = st.get("baseline_green_unmarked") or []
         if green and not args.force:
-            msg = (f"NOT RUN {run_dir.name}: these acceptance commands already pass BEFORE the change: "
-                   f"{'; '.join(green)}. Mark each (characterization) if it guards existing behaviour, or fix the "
-                   f"test (TEST_DEFECT); set Baseline: pass if the whole phase preserves behaviour; --force runs "
-                   f"anyway. Baseline output: {run_dir / 'baseline.txt'}")
-            (run_dir / "report.md").write_text(msg + "\n")
-            (run_dir / "aborted").write_text(f"{time.time()}\n")     # terminal, no executor verdict: the report skips it
-            print(msg)
-            return 6
+            return refuse_green(run_dir, green)
         if green:
             st["notes"].append("forced: acceptance already green before the change: " + "; ".join(green))
             st["baseline_forced"] = green                       # the report lists it under Overrides
             write_state(run_dir, st)
-        bl_note = (f"; baseline: {baseline_failing(st)}/{len(bl)} acceptance commands fail before the change"
-                   if bl else "")
+        bl_note = (f"; baseline: {baseline_failing(st)}/{len(st['baseline'])} acceptance commands fail before the change"
+                   if st["baseline"] else "")
         print(f"delegate: started {run_dir.name}: {who}, wall {wall_text}{bl_note}; "
               f"log: {run_dir / 'output.log'}", flush=True)
         rc, secs = run_process(cmd, env, repo, run_dir / "output.log", wall_s + 60,
@@ -719,9 +811,10 @@ def cmd_run(args, target, phase, conf):
     return rc
 
 
-def cmd_lint(args, phase):
+def cmd_lint(args):
     """Zero-token pre-flight of one phase and the plan head: ACCEPTANCE LINT and PLAN LINT lines, no model call.
     A MODEL word, --via, --model and --dry-run are accepted and ignored (older callers)."""
+    phase = args.lint
     repo, plan, _plan_rel, phase_text = load_plan_phase(args, phase)
     files = parse_files(phase_text)
     for f in acceptance_lint(repo, phase_text, files):
@@ -771,7 +864,8 @@ def session_executor_for(label, phase):
     return "claude"
 
 
-def cmd_begin(args, phase, conf):
+def cmd_begin(args):
+    phase, conf = args.begin, load_conf()
     repo, plan, plan_rel, phase_text = load_plan_phase(args, phase)
     label = clean_executor_name(args.label or "") or parse_executor(phase_text) or "implementer"
     executor = session_executor_for(label, phase)

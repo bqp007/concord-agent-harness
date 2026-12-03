@@ -83,6 +83,7 @@ import os
 import shutil
 import subprocess
 import sys
+from importlib import import_module
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -166,7 +167,8 @@ def cmd_show(args):
     return 0
 
 
-def cmd_list(conf):
+def cmd_list():
+    conf = load_conf()
     for name in EXECUTORS:
         binary = resolve_bin(name, conf) or "NOT FOUND"
         modes = "readonly enforced" if name in MODE_ENFORCED else "readonly by contract only"
@@ -239,11 +241,11 @@ def release_lines():
     return out
 
 
-def cmd_check(conf):
+def cmd_check():
     """Each harness, git and the release lines. Exit 3 when a required tool is missing: git, which every command
     needs, or a harness whose binary executors.conf names (`<name>.bin`); any other harness is optional (a missing
     one is listed and the exit stays 0)."""
-    missing = [] if shutil.which("git") else ["git"]
+    conf, missing = load_conf(), [] if shutil.which("git") else ["git"]
     print(f"{'git':9s} {'found' if not missing else 'NOT FOUND (required)'}")
     for name in EXECUTORS:
         binary = resolve_bin(name, conf)
@@ -267,11 +269,8 @@ def cmd_check(conf):
     return 3 if missing else 0
 
 
-def main():
-    keep_git_layout()
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    modes = parser.add_mutually_exclusive_group()          # one command per call: argparse refuses two (exit 2)
-    parser.add_argument("words", nargs="*", help="[MODEL WORDS ...] PHASE   (with --lint: [MODEL WORDS ...])")
+def run_options(parser):
+    """A run: its target, its limits, its feedback and the gates it passes."""
     parser.add_argument("--plan", default=None, help="plan path, relative to the repo root")
     parser.add_argument("--via", choices=EXECUTORS, help="force this harness for the run")
     parser.add_argument("--model", help="explicit model ID for this run")
@@ -282,18 +281,24 @@ def main():
     parser.add_argument("--no-sandbox", action="store_true",
                         help="launch the opencode executor without sandbox-exec (also CONCORD_NO_SANDBOX=1, "
                              "opencode.sandbox = no)")
+    parser.add_argument("--no-baseline", action="store_true",
+                        help="skip the pre-run acceptance check (red run); the Characterize: commands still run "
+                             "before the change, and the report lists the skip under Overrides")
+    parser.add_argument("--force", action="store_true",
+                        help="run the executor even when acceptance already passes before the change; with "
+                             "--verdict PASS, record the PASS anyway as PASS (forced) over any refusal: an acceptance "
+                             "result missing or not the expected one, a rejected run, a post-run command that changed "
+                             "the tree, or a checkout that no longer holds the graded candidate")
+    parser.add_argument("--user-approved", metavar="QUOTE",
+                        help="the user's words: they lift a DRIFT BLOCK (exit 10) or the PR review-round cap (exit 8) "
+                             "and, with --review-pr --exclude, waive an excluded file they name; they never open "
+                             "the plan-verifier gate (exit 11) and never raise a reviewer's rank; recorded in the run")
     parser.add_argument("--dry-run", action="store_true")
+
+
+def plan_options(modes):
+    """The plan: its check, its approval, its estimate, its phases, its drift and its report."""
     modes.add_argument("--lint", metavar="PHASE", type=phase_arg, help="read-only pre-flight review of a phase")
-    modes.add_argument("--begin", metavar="PHASE", type=phase_arg, help="open a session run (Claude implementer or planner)")
-    parser.add_argument("--label", help="with --begin: executor label for the report (default: plan's Executor)")
-    parser.add_argument("--parent", metavar="ASSIGNMENT", help="governed ticket (`Governance: on`), with --begin or a "
-                        "dispatch: the parent of the phase's assignment, recorded at its first run (default: none)")
-    modes.add_argument("--end", metavar="RUN_ID", help="close a session run and write its report")
-    modes.add_argument("--drift", action="store_true", help="print the plan's drift: time against ETA:, size "
-                        "against Size:, changed files against Files: and Follow-through: (warn at 1.2x, block at 1.5x: "
-                        "exit 10)")
-    modes.add_argument("--drift-hook", action="store_true", help="PostToolUse hook: tick the drift clock; print "
-                        "only when the drift level changes")
     modes.add_argument("--plan-verdict", metavar="FILE", help="record the plan-verifier's answer (its VERDICT: "
                         "line) for this plan text; --begin and executor runs need an APPROVE (exit 11)")
     modes.add_argument("--estimate", action="store_true", help="phase minutes from the run ledger, lanes, critical "
@@ -304,8 +309,22 @@ def main():
                         "OPEN, NO VERDICT or NOT RUN; a CHANGED, SUPERSEDED, FAIL or NOT RUN phase needs a run, an OPEN "
                         "run --end and a verdict, a NO VERDICT run a verdict; exit 11 when the plan on disk has no "
                         "recorded APPROVE")
+    modes.add_argument("--drift", action="store_true", help="print the plan's drift: time against ETA:, size "
+                        "against Size:, changed files against Files: and Follow-through: (warn at 1.2x, block at 1.5x: "
+                        "exit 10)")
+    modes.add_argument("--drift-hook", action="store_true", help="PostToolUse hook: tick the drift clock; print "
+                        "only when the drift level changes")
     modes.add_argument("--report", action="store_true", help="write the test report for the owner's acceptance test "
                         "(REPORT_<ticket>-<id>.md in the runs root) and stop the drift clock")
+
+
+def record_options(parser, modes):
+    """The life of a run: open, close, judge and grade it, join its fork, show, restore or mutate it."""
+    modes.add_argument("--begin", metavar="PHASE", type=phase_arg, help="open a session run (Claude implementer or planner)")
+    parser.add_argument("--label", help="with --begin: executor label for the report (default: plan's Executor)")
+    parser.add_argument("--parent", metavar="ASSIGNMENT", help="governed ticket (`Governance: on`), with --begin or a "
+                        "dispatch: the parent of the phase's assignment, recorded at its first run (default: none)")
+    modes.add_argument("--end", metavar="RUN_ID", help="close a session run and write its report")
     modes.add_argument("--abort", metavar="RUN_ID", help="close an open run without a report: release a session run's "
                         "lock; a live executor run is stopped first")
     modes.add_argument("--verdict", nargs=2, metavar=("RUN_ID", "PASS|FAIL"), help="record the phase's outcome; PASS "
@@ -313,6 +332,13 @@ def main():
                         "failing test (not a timeout 124, a command that cannot run 126 or 127, or a signal other than an "
                         "abort, which a failed C or C++ assertion gives). Acceptance "
                         "commands run under /bin/sh -c without pipefail: a pipeline's exit is its last command's")
+    parser.add_argument("--note", help="with --verdict: short reason")
+    parser.add_argument("--cause", choices=CAUSES, help="with --verdict: why a FAIL failed (only EXECUTOR counts as an attempt)")
+    parser.add_argument("--tokens", metavar="N|auto",
+                        help="with --verdict: Claude-session tokens for this phase; 'auto' sums the repository's newest "
+                             "session transcript since the previous verdict")
+    modes.add_argument("--grade", metavar="RUN_ID", help="grade the current checkout for a reported run: record it as "
+                        "the candidate and re-run the run's acceptance commands on it (after a rejection or an edit)")
     modes.add_argument("--fork-graded", action="store_true", help="wt.py join: whether the fork (--repo) has no open "
                         "run and is the candidate of its newest PASS run")
     parser.add_argument("--dest", metavar="DIR", help="with --fork-graded: the checkout the fork joins; the fork's "
@@ -321,13 +347,22 @@ def main():
                         "open runs and report the fork's grade, joining nothing (wt.py join --ungraded)")
     modes.add_argument("--govern-check", action="store_true", help="wt.py join: exit 12 when the fork (--repo) "
                         "holds stale governed work (a superseded run or a held assignment), else 0; takes no lock")
-    modes.add_argument("--grade", metavar="RUN_ID", help="grade the current checkout for a reported run: record it as "
-                        "the candidate and re-run the run's acceptance commands on it (after a rejection or an edit)")
-    parser.add_argument("--note", help="with --verdict: short reason")
-    parser.add_argument("--cause", choices=CAUSES, help="with --verdict: why a FAIL failed (only EXECUTOR counts as an attempt)")
-    parser.add_argument("--tokens", metavar="N|auto",
-                        help="with --verdict: Claude-session tokens for this phase; 'auto' sums the repository's newest "
-                             "session transcript since the previous verdict")
+    modes.add_argument("--show", metavar="RUN_ID")
+    modes.add_argument("--restore", metavar="RUN_ID")
+    modes.add_argument("--mutate", metavar="RUN_ID",
+                        help="opt-in mutation testing of a reported run's own changed lines (Python, C/C++) in a "
+                             "grading copy of its candidate; each mutant stops at the first acceptance command whose "
+                             "exit code is not its expected result (126 or 127, or a red check that neither fails as "
+                             "a test does nor passes: invalid; a crash by a signal: killed)")
+    parser.add_argument("--max", type=int, default=10, help="with --mutate: sample at most N mutants (default 10)")
+    parser.add_argument("--mutants", metavar="FILE", help="with --mutate: a JSON list of planner-written mutants "
+                        "{id, file, old, new, occ?, check?, what?} to grade in a grading copy of the run's candidate")
+    parser.add_argument("--build", metavar="CMD", help="with --mutate (isolated): build command; it must configure and "
+                        "build from a clean copy (it runs before the acceptance); a mutant whose build fails is stillborn")
+
+
+def review_options(parser, modes):
+    """Reviews of a run and of a pull request."""
     modes.add_argument("--review", metavar="RUN_ID", help="read-only review of a reported run's diff by a cheap model "
                                                            "with the prompt in ~/.claude/concord/REVIEW.md")
     parser.add_argument("--packet", action="store_true",
@@ -350,35 +385,53 @@ def main():
     parser.add_argument("--tier", choices=["low", "medium", "high"], default=None,
                         help="with --review-pr: review tier (default: the highest needed tier of the files in scope; a "
                              "value below a file's needed tier is refused)")
-    parser.add_argument("--no-baseline", action="store_true",
-                        help="skip the pre-run acceptance check (red run); the Characterize: commands still run "
-                             "before the change, and the report lists the skip under Overrides")
-    parser.add_argument("--force", action="store_true",
-                        help="run the executor even when acceptance already passes before the change; with "
-                             "--verdict PASS, record the PASS anyway as PASS (forced) over any refusal: an acceptance "
-                             "result missing or not the expected one, a rejected run, a post-run command that changed "
-                             "the tree, or a checkout that no longer holds the graded candidate")
-    parser.add_argument("--user-approved", metavar="QUOTE",
-                        help="the user's words: they lift a DRIFT BLOCK (exit 10) or the PR review-round cap (exit 8) "
-                             "and, with --review-pr --exclude, waive an excluded file they name; they never open "
-                             "the plan-verifier gate (exit 11) and never raise a reviewer's rank; recorded in the run")
+
+
+def registry_options(parser, modes):
+    """The models, the executors and the installed tools."""
     modes.add_argument("--resolve", metavar="MODEL", help="print how a model name resolves, then exit")
     modes.add_argument("--models", action="store_true", help="print the model registry")
     parser.add_argument("--verify", action="store_true", help="with --models: check IDs against the Zen catalog")
     modes.add_argument("--list", action="store_true")
     modes.add_argument("--check", action="store_true")
-    modes.add_argument("--show", metavar="RUN_ID")
-    modes.add_argument("--restore", metavar="RUN_ID")
-    modes.add_argument("--mutate", metavar="RUN_ID",
-                        help="opt-in mutation testing of a reported run's own changed lines (Python, C/C++) in a "
-                             "grading copy of its candidate; each mutant stops at the first acceptance command whose "
-                             "exit code is not its expected result (126 or 127, or a red check that neither fails as "
-                             "a test does nor passes: invalid; a crash by a signal: killed)")
-    parser.add_argument("--max", type=int, default=10, help="with --mutate: sample at most N mutants (default 10)")
-    parser.add_argument("--mutants", metavar="FILE", help="with --mutate: a JSON list of planner-written mutants "
-                        "{id, file, old, new, occ?, check?, what?} to grade in a grading copy of the run's candidate")
-    parser.add_argument("--build", metavar="CMD", help="with --mutate (isolated): build command; it must configure and "
-                        "build from a clean copy (it runs before the acceptance); a mutant whose build fails is stillborn")
+
+
+# The commands, by the option that names each one. --lint and --begin stand in main: their phase may be 0.
+MODES = {
+    "plan_verdict": cmd_plan_verdict,
+    "estimate": cmd_estimate,
+    "phases": cmd_phases,
+    "drift": cmd_drift,
+    "report": cmd_report,
+    "end": cmd_end,
+    "abort": cmd_abort,
+    "verdict": cmd_verdict,
+    "grade": cmd_grade,
+    "fork_graded": cmd_fork_graded,
+    "govern_check": cmd_govern_check,
+    "show": cmd_show,
+    "restore": lambda args: import_module("concordlib.restore").cmd_restore(args),       # these two load on demand
+    "mutate": lambda args: import_module("concordlib.mutation").cmd_mutate(args),
+    "review": lambda args: (cmd_review_packet if args.packet else cmd_review)(args),
+    "review_record": cmd_review_record,
+    "review_pr": cmd_review_pr,
+    "pr_status": cmd_pr_status,
+    "resolve": lambda args: cmd_resolve(args.resolve),
+    "models": lambda args: cmd_models(args.verify),
+    "list": lambda args: cmd_list(),
+    "check": lambda args: cmd_check(),
+}
+
+
+def main():
+    keep_git_layout()
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("words", nargs="*", help="[MODEL WORDS ...] PHASE   (with --lint: [MODEL WORDS ...])")
+    modes = parser.add_mutually_exclusive_group()          # one command per call: argparse refuses two (exit 2)
+    run_options(parser)
+    plan_options(modes)
+    for options in (record_options, review_options, registry_options):
+        options(parser, modes)
     args = parser.parse_intermixed_args()   # allows: kimi --via dsh 2
     for name in ("reviewer", "label"):     # plugin agents are named concord:<agent>; record the bare name
         value = getattr(args, name, None)
@@ -391,64 +444,16 @@ def main():
         args.plan = "PLAN.md"
     if args.repo and not os.path.isdir(args.repo):
         die(f"--repo takes a directory (the checkout path), not a name: {args.repo}")
-    if args.drift:
-        return cmd_drift(args)
-    if args.plan_verdict:
-        return cmd_plan_verdict(args)
-    if args.estimate:
-        return cmd_estimate(args)
-    if args.phases:
-        return cmd_phases(args)
-    if args.report:
-        return cmd_report(args)
-    conf = load_conf()
-    if args.resolve:
-        return cmd_resolve(args.resolve)
-    if args.models:
-        return cmd_models(args.verify)
-    if args.list:
-        return cmd_list(conf)
-    if args.check:
-        return cmd_check(conf)
-    if args.show:
-        return cmd_show(args)
-    if args.restore:
-        from concordlib.restore import cmd_restore
-        return cmd_restore(args)
-    if args.mutate:
-        from concordlib.mutation import cmd_mutate
-        return cmd_mutate(args)
-    if args.review_record:
-        return cmd_review_record(args)
-    if args.pr_status:
-        return cmd_pr_status(args)
-    if args.review_pr:
-        return cmd_review_pr(args, " ".join(args.words).strip(), conf)
-    if args.review and args.packet:
-        return cmd_review_packet(args)
-    if args.review:
-        return cmd_review(args, " ".join(args.words).strip(), conf)
     if args.lint is not None:
-        return cmd_lint(args, args.lint)
+        return cmd_lint(args)
     if args.begin is not None:
-        return cmd_begin(args, args.begin, conf)
-    if args.end:
-        return cmd_end(args)
-    if args.abort:
-        return cmd_abort(args)
-    if args.verdict:
-        return cmd_verdict(args)
-    if args.grade:
-        return cmd_grade(args)
-    if args.fork_graded:
-        return cmd_fork_graded(args)
-    if args.govern_check:
-        return cmd_govern_check(args)
+        return cmd_begin(args)
+    command = next((run for mode, run in MODES.items() if getattr(args, mode)), None)
+    if command:
+        return command(args)
     if not args.words or phase_key(args.words[-1]) is None:
         parser.error("usage: concord.py [MODEL WORDS ...] PHASE   (PHASE is a number such as 2, or 2.1 for a sub-phase)")
-    phase = phase_key(args.words[-1])
-    target = " ".join(args.words[:-1]).strip()
-    return cmd_run(args, target, phase, conf)
+    return cmd_run(args, " ".join(args.words[:-1]).strip(), phase_key(args.words[-1]))
 
 
 if __name__ == "__main__":

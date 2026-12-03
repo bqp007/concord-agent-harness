@@ -89,6 +89,73 @@ def candidate_problems(repo, meta, run_dir):
     return out
 
 
+def pass_problems(repo, run_dir, meta, note):
+    """What a PASS lacks, as (problems, whether it needs --note): for every acceptance command a result from after the
+    run and the expected one (exit 0, or a failing test for a command marked `(fails until`: failing_test), and a graded
+    candidate that the checkout still holds (candidate_problems). An expected-red command also needs --note naming the
+    failing tests and why. A run recorded before 3.1.0 has no candidate: run the phase again."""
+    expect = meta.get("acceptance_expect") or []
+    problems = acceptance_problems(meta, meta.get("acceptance_after_rc") or [])
+    problems += (candidate_problems(repo, meta, run_dir) if meta.get("start_tree") else
+                 ["the run was recorded before 3.1.0 candidate grading: run the phase again (concord.py PHASE "
+                  "--plan PLAN, or --begin and --end for a session run)"])
+    return problems, "red" in expect[:len(meta.get("acceptance") or [])] and not (note or "").strip()
+
+
+def replace_verdict(meta, verdict, cause, note, failed):
+    """Write the verdict into `meta`. It replaces every field of the one before it: what a forced PASS failed
+    (`failed`), the candidate a PASS names and what a PASS stood without. It keeps the acceptance results of the grade
+    it judged (a later --grade replaces acceptance_after_rc, not these), and the replaced verdict itself in
+    verdict_history, so the report can list it under Overrides."""
+    if meta.get("verdict"):
+        meta.setdefault("verdict_history", []).append({
+            "verdict": meta.get("verdict"), "cause": meta.get("cause"),
+            "forced": bool(meta.get("verdict_forced")), "note": meta.get("verdict_note") or "",
+            "at": meta.get("verdict_at"), "candidate": meta.get("verdict_candidate")})
+    meta["verdict"] = verdict
+    meta["cause"] = cause
+    for key in ("verdict_forced", "verdict_candidate", "verdict_unchecked"):
+        meta.pop(key, None)
+    if failed:
+        # What failed and the owner's reason are kept apart: the note stays the owner's words (empty when none).
+        meta["verdict_forced"] = failed
+    meta["verdict_note"] = note
+    meta["verdict_at"] = time.time()
+    meta["verdict_after_rc"] = list(meta.get("acceptance_after_rc") or [])
+    meta["verdict_after_nothing_ran"] = list(meta.get("acceptance_after_nothing_ran") or [])
+    if verdict == "PASS" and meta.get("start_tree"):
+        meta["verdict_candidate"] = meta.get("candidate")
+    # A PASS no acceptance command checked, or a session PASS whose candidate is its start tree (nothing changed),
+    # is recorded and listed under the report's Overrides.
+    unchecked = []
+    if verdict == "PASS" and not meta.get("acceptance"):
+        unchecked.append("no acceptance command")
+    if verdict == "PASS" and meta.get("mode") == "session" and meta.get("start_tree") \
+            and meta.get("candidate") == meta["start_tree"]:
+        unchecked.append("no change (the graded candidate is the start tree)")
+    if unchecked:
+        meta["verdict_unchecked"] = unchecked
+
+
+def record_tokens(repo, meta, tokens):
+    """--tokens: the planner's own tokens, a number or `auto` (the session transcript since the previous verdict)."""
+    if tokens.strip().lower() == "auto":
+        since = last_verdict_time(runs_root(repo), meta) or meta.get("started") or 0
+        sums = frontier_tokens_since(repo, since)
+        if sums is None:
+            print("note: --tokens auto found no session transcript for this repository; frontier tokens not recorded")
+            return
+        meta["frontier_tokens"] = sums["fresh"]    # Claude-session fresh tokens since the previous verdict
+        meta["frontier_cache_read"] = sums["cache_read"]
+        meta["frontier_subagent_tokens"] = sums["subagent_fresh"]   # fresh tokens of this session's subagents
+        meta["frontier_tokens_mode"] = "auto"
+    elif tokens.strip().isdigit():
+        meta["frontier_tokens"] = int(tokens)
+        meta["frontier_tokens_mode"] = "manual"
+    else:
+        die("--tokens takes a number or 'auto'")
+
+
 def record_verdict(repo, run_dir, meta_path, meta, verdict, cause=None, note=None, tokens=None, force=False):
     """Store a run's verdict: validate, apply, append to the cross-repo index and print. Returns 0, or 7 when a PASS is
     refused."""
@@ -100,13 +167,10 @@ def record_verdict(repo, run_dir, meta_path, meta, verdict, cause=None, note=Non
     blocked = second_blocked(repo, meta) if verdict == "FAIL" and cause == "BLOCKED" else None
     if blocked:
         die(blocked)
-    # PASS needs, for every acceptance command, a result from after the run and the expected one (exit 0, or a failing
-    # test for a command marked `(fails until`: failing_test), and a graded candidate that the checkout still
-    # holds (candidate_problems). An expected-red command also needs --note naming the failing tests and why. A run
-    # recorded before 3.1.0 has no candidate: run the phase again. --force records PASS anyway: the verdict reads
-    # PASS (forced) and the report lists what failed beside the reason. The check and the write happen under the run's
-    # meta lock on meta.json as it is then (a review entry recorded since the read is kept): a --grade that lands
-    # meanwhile is the grade that is judged, never one older than the candidate the verdict names.
+    # --force records a refused PASS anyway: the verdict reads PASS (forced) and the report lists what failed beside the
+    # reason. The check and the write happen under the run's meta lock on meta.json as it is then (a review entry
+    # recorded since the read is kept): a --grade that lands meanwhile is the grade that is judged, never one older than
+    # the candidate the verdict names.
     # On a governed ticket a PASS is checked against the decisions first, then again under the decision lock held until
     # meta.json is written (with --force too): a superseded run or a held assignment earns no credit (exit 12).
     governed_pass = verdict == "PASS" and bool(run_assignment(run_dir))
@@ -119,15 +183,8 @@ def record_verdict(repo, run_dir, meta_path, meta, verdict, cause=None, note=Non
         if governed_pass and (why := run_stale_reason(run_dir.parent, run_dir)):
             print(credit_refusal(why))
             return GOVERN_REFUSED
-        problems, needs_note = [], False
-        if verdict == "PASS":
-            problems = acceptance_problems(meta, meta.get("acceptance_after_rc") or [])
-            expect = meta.get("acceptance_expect") or []
-            needs_note = "red" in expect[:len(meta.get("acceptance") or [])] and not (note or "").strip()
-            problems += (candidate_problems(repo, meta, run_dir) if meta.get("start_tree") else
-                         ["the run was recorded before 3.1.0 candidate grading: run the phase again (concord.py PHASE "
-                          "--plan PLAN, or --begin and --end for a session run)"])
-        forced = bool(problems or needs_note) and verdict == "PASS"
+        problems, needs_note = pass_problems(repo, run_dir, meta, note) if verdict == "PASS" else ([], False)
+        forced = bool(problems or needs_note)
         if forced and not force:
             why = problems + (["an expected-red command needs --note naming the tests that failed and why"] if needs_note else [])
             print("REFUSED: PASS needs every acceptance result to be the expected one: " + "; ".join(why)
@@ -135,55 +192,10 @@ def record_verdict(repo, run_dir, meta_path, meta, verdict, cause=None, note=Non
                      if meta.get("start_tree") and trees_stored(repo, meta["start_tree"]) else "")
                   + ". --force records the verdict anyway as PASS (forced).")
             return 7
-        if meta.get("verdict"):
-            # The verdict this one replaces is kept in verdict_history, so the report can list it under Overrides.
-            meta.setdefault("verdict_history", []).append({
-                "verdict": meta.get("verdict"), "cause": meta.get("cause"),
-                "forced": bool(meta.get("verdict_forced")), "note": meta.get("verdict_note") or "",
-                "at": meta.get("verdict_at"), "candidate": meta.get("verdict_candidate")})
-        meta["verdict"] = verdict
-        meta["cause"] = cause
-        note = note or ""
-        # A verdict replaces every field of the one before it: what a forced PASS failed, the candidate a PASS names and
-        # what a PASS stood without. It keeps the acceptance results of the grade it judged (a later --grade replaces
-        # acceptance_after_rc, not these), and the replaced verdict itself in verdict_history.
-        for key in ("verdict_forced", "verdict_candidate", "verdict_unchecked"):
-            meta.pop(key, None)
-        if forced:
-            # What failed and the owner's reason are kept apart: the note stays the owner's words (empty when none).
-            meta["verdict_forced"] = problems + (["expected-red command without a --note"] if needs_note else [])
-        meta["verdict_note"] = note
-        meta["verdict_at"] = time.time()
-        meta["verdict_after_rc"] = list(meta.get("acceptance_after_rc") or [])
-        meta["verdict_after_nothing_ran"] = list(meta.get("acceptance_after_nothing_ran") or [])
-        if verdict == "PASS" and meta.get("start_tree"):
-            meta["verdict_candidate"] = meta.get("candidate")
-        # A PASS no acceptance command checked, or a session PASS whose candidate is its start tree (nothing changed),
-        # is recorded and listed under the report's Overrides.
-        unchecked = []
-        if verdict == "PASS" and not meta.get("acceptance"):
-            unchecked.append("no acceptance command")
-        if verdict == "PASS" and meta.get("mode") == "session" and meta.get("start_tree") \
-                and meta.get("candidate") == meta["start_tree"]:
-            unchecked.append("no change (the graded candidate is the start tree)")
-        if unchecked:
-            meta["verdict_unchecked"] = unchecked
+        replace_verdict(meta, verdict, cause, note or "",
+                        problems + (["expected-red command without a --note"] if needs_note else []))
         if tokens is not None:
-            if tokens.strip().lower() == "auto":
-                since = last_verdict_time(runs_root(repo), meta) or meta.get("started") or 0
-                sums = frontier_tokens_since(repo, since)
-                if sums is None:
-                    print("note: --tokens auto found no session transcript for this repository; frontier tokens not recorded")
-                else:
-                    meta["frontier_tokens"] = sums["fresh"]    # Claude-session fresh tokens since the previous verdict
-                    meta["frontier_cache_read"] = sums["cache_read"]
-                    meta["frontier_subagent_tokens"] = sums["subagent_fresh"]   # fresh tokens of this session's subagents
-                    meta["frontier_tokens_mode"] = "auto"
-            elif tokens.strip().isdigit():
-                meta["frontier_tokens"] = int(tokens)
-                meta["frontier_tokens_mode"] = "manual"
-            else:
-                die("--tokens takes a number or 'auto'")
+            record_tokens(repo, meta, tokens)
         if meta.get("kind") != "pr-review":
             meta["review_gaps"] = review_gaps_record(repo, meta)
         write_meta(meta_path, meta)
@@ -195,12 +207,12 @@ def record_verdict(repo, run_dir, meta_path, meta, verdict, cause=None, note=Non
                     "deleted_n": len(meta.get("deleted", [])), "staged_n": len(meta.get("staged", [])),
                     "git_internals_n": len(meta.get("git_internals_changed", [])),
                     "verdict_note": meta["verdict_note"], "forced": forced})
-    print(f"{run_dir.name}: verdict {verdict}{' (forced)' if forced else ''}" + (f" [{cause}]" if meta["cause"] else "")
+    print(f"{run_dir.name}: verdict {verdict}{' (forced)' if forced else ''}" + (f" [{cause}]" if cause else "")
           + (f" ({note})" if note else "")
           + (f"  frontier tokens: {meta['frontier_tokens']} ({meta['frontier_tokens_mode']})"
              if meta.get("frontier_tokens") is not None else ""))
-    if unchecked:
-        print(f"note: PASS with {'; '.join(unchecked)}: the test report lists it under Overrides")
+    if meta.get("verdict_unchecked"):
+        print(f"note: PASS with {'; '.join(meta['verdict_unchecked'])}: the test report lists it under Overrides")
     if verdict == "FAIL" and not cause:
         print("note: add --cause EXECUTOR|PLAN_GAP|TEST_DEFECT|FLAKY|PROVIDER|BLOCKED: only EXECUTOR counts as an "
               "attempt")
@@ -402,6 +414,23 @@ def cmd_grade(args):
         return grade_checkout(args)
 
 
+def print_grade(run_dir, meta, results, changed, check_lines):
+    """The grade: the candidate, each acceptance result, the lines of the other checks and the next step."""
+    print(f"GRADED {run_dir.name}: candidate {meta['candidate'][:12]}; acceptance after run: "
+          f"{acceptance_tally(meta, [r for _, r, _ in results], nothing_flags(results))[1]}")
+    for c, r, _out in results:
+        print(f"  exit {r}: {c}")
+    for line in filter(None, check_lines):
+        print(line)
+    if changed:
+        print("POST-RUN COMMAND CHANGED THE TREE: " + "; ".join(f"{t['path']} by `{t['command']}`" for t in changed)
+              + " (PASS is refused until a grade leaves the tree and the grading files as it found them)")
+    if meta.get("verdict"):
+        print(f"note: the recorded verdict {meta['verdict']} stays, for candidate "
+              f"{str(meta.get('verdict_candidate') or '?')[:12]}")
+    print(f"next: concord.py --verdict {run_dir.name} PASS|FAIL")
+
+
 def grade_checkout(args):
     """Grade the current checkout for a reported run that has a start tree: refuse when the run wrote through a linked
     folder, the tree differs from the start tree outside the run's write scope, the checkout differs from the run's
@@ -486,21 +515,7 @@ def grade_checkout(args):
         if after.exists():
             after.rename(run_dir / f"acceptance.after-{len(list(run_dir.glob('acceptance.after-*.txt'))) + 1}.txt")
         write_atomic(after, acceptance_text(results))
-    print(f"GRADED {run_dir.name}: candidate {current[:12]}; acceptance after run: "
-          f"{acceptance_tally(meta, [r for _, r, _ in results], nothing_flags(results))[1]}")
-    for c, r, _out in results:
-        print(f"  exit {r}: {c}")
-    if static_line:
-        print(static_line)
-    if char_line:
-        print(char_line)
-    if changed:
-        print("POST-RUN COMMAND CHANGED THE TREE: " + "; ".join(f"{t['path']} by `{t['command']}`" for t in changed)
-              + " (PASS is refused until a grade leaves the tree and the grading files as it found them)")
-    if meta.get("verdict"):
-        print(f"note: the recorded verdict {meta['verdict']} stays, for candidate "
-              f"{str(meta.get('verdict_candidate') or '?')[:12]}")
-    print(f"next: concord.py --verdict {run_dir.name} PASS|FAIL")
+    print_grade(run_dir, meta, results, changed, (static_line, char_line))
     return 0
 
 
