@@ -824,7 +824,7 @@ account(){ local n=$1 run=$2 gap=$3 name=$4 rep line got w miss=""; shift 4
 ticket 231 f231.py "echo 'f = 231' > f231.py"; R23=$RUNID; reviewed 231
 regrade 231 "$R23" "echo 'f = 2' > f231.py"
 account 231 "$R23" "$NR23" "the REVIEWED PR landed an earlier grade than the one the verdict judged: unresolved" \
-  "f231.py unresolved (PR 231 holds another version than the judged one (--grade $R23 ties the run to it))"
+  "f231.py unresolved (PR 231 holds another version than the judged one)"
 regrade 231 "$R23" "echo 'f = 231' > f231.py"
 account 231 "$R23" "" "--grade and a PASS of the version that the PR holds tie the run to it: reviewed" "f231.py reviewed (PR 231"
 alone; onpr 231 "chmod +x f231.py"; reviewed 231
