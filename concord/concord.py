@@ -502,6 +502,12 @@ GIT_READS = frozenset({"rev-parse", "cat-file", "ls-files", "ls-tree", "diff", "
 GIT_LAYOUT = None
 
 
+def keep_git_layout():
+    """Keep the layout answers for this command only (see GIT_LAYOUT_QUERIES)."""
+    global GIT_LAYOUT
+    GIT_LAYOUT = {}
+
+
 def forget_git_layout():
     """Empty GIT_LAYOUT (see GIT_LAYOUT_QUERIES)."""
     if GIT_LAYOUT:
@@ -562,9 +568,6 @@ def repo_root(start):
     return Path(res.stdout.strip())
 
 
-CURRENT_REPO = None   # the checkout (main or worktree) this invocation works on; set by runs_root
-
-
 def repo_name(repo):
     """Folder name of the MAIN checkout (a worktree is named after its ticket)."""
     common = Path(git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").strip())
@@ -572,8 +575,6 @@ def repo_name(repo):
 
 
 def runs_root(repo):
-    global CURRENT_REPO
-    CURRENT_REPO = Path(repo)
     common = Path(git(repo, "rev-parse", "--git-common-dir", timeout=PR_TIMEOUT).strip())
     if not common.is_absolute():
         common = (repo / common).resolve()
@@ -2067,12 +2068,10 @@ def write_holders(lock, holders):
         lock.unlink(missing_ok=True)
 
 
-def lock_file(root):
+def lock_file(repo):
     """Per-checkout lock: <git-dir>/concord.lock, so each worktree (one per ticket session) has its own lock
     while run folders stay shared in <git-common-dir>/concord/."""
-    if CURRENT_REPO is None:
-        return root / ".lock"
-    return Path(git(CURRENT_REPO, "rev-parse", "--path-format=absolute", "--git-dir").strip()) / "concord.lock"
+    return git_dir(repo) / "concord.lock"
 
 
 def is_main_checkout(repo):
@@ -2135,13 +2134,13 @@ def check_free(holders, files):
             die(f"{collide} (both list {both})")
 
 
-def acquire_lock(root, run_id, manual=False, files=()):
+def acquire_lock(repo, run_id, manual=False, files=()):
     """Lock this run's write scope (Files: and Follow-through:): runs with disjoint scopes share a checkout, and a manual (--begin) lock stays held
     until --end or --abort. Dead non-manual holders are dropped, and each side records the other's Files as
     `shared`, so a concurrent run's edits are not out of scope. A lock in the pre-3.0 format (the one shared
     <git-common-dir>/concord/.lock) is refused, never read as free."""
-    legacy = root / ".lock"
-    lock = lock_file(root)
+    legacy = runs_root(repo) / ".lock"
+    lock = lock_file(repo)
     files = list(dict.fromkeys(f.rstrip("/") for f in files if f.rstrip("/")))
     if legacy != lock and legacy.exists():
         die(f"{legacy} is a lock in a pre-3.0 format: finish or abort the run that holds it with the version that "
@@ -2155,7 +2154,7 @@ def acquire_lock(root, run_id, manual=False, files=()):
             "the version that started it, or delete that file when no run is active; this version will not read it "
             "as free")
     me = {"pid": None if manual else os.getpid(), "child": None, "run": run_id, "manual": manual,
-          "repo": str(CURRENT_REPO or ""), "files": files, "shared": []}
+          "repo": str(repo), "files": files, "shared": []}
     with lock_guard(lock) as holders:
         holders = [h for h in holders if lock_alive(h)]        # dead non-manual holders are dropped
         for h in holders:
@@ -2168,9 +2167,9 @@ def acquire_lock(root, run_id, manual=False, files=()):
     return lock
 
 
-def record_child(root, run_id, pid):
+def record_child(repo, run_id, pid):
     """Record the harness's process group under the mutex, so a concurrent acquire cannot lose it."""
-    lock = lock_file(root)
+    lock = lock_file(repo)
     if not lock.exists():
         return
     with lock_guard(lock) as holders:
@@ -2180,10 +2179,10 @@ def record_child(root, run_id, pid):
         write_holders(lock, holders)
 
 
-def lock_shared(root, run_id):
+def lock_shared(repo, run_id):
     """The Files of the runs that hold the lock beside `run_id`, as recorded on its holder ([] when it lists
     none). `finish_run` keeps their paths out of OUT OF SCOPE."""
-    lock = lock_file(root)
+    lock = lock_file(repo)
     if not lock.exists():
         return []
     with lock_guard(lock) as holders:
@@ -2196,12 +2195,12 @@ def lock_shared(root, run_id):
 ABORT_WAIT_S = 45              # --abort: how long the dispatcher of a live run gets to stop its executor and exit
 
 
-def stop_executor(root, run_id):
+def stop_executor(repo, run_id):
     """Before --abort releases a live executor run's holder: SIGTERM to its dispatcher (the holder's pid), which stops
     and reaps its executor and releases its holder (run_process), then the executor's process group (the holder's
     child) is killed if it still runs, as it does when its dispatcher is gone. Exits 2, keeping the lock, when the
     executor outlives both. A session (--begin) holder or a dead holder needs nothing stopped."""
-    lock = lock_file(root)
+    lock = lock_file(repo)
     if not lock.exists():
         return
     with lock_guard(lock) as holders:
@@ -2234,25 +2233,25 @@ def stop_executor(root, run_id):
 
 
 @contextlib.contextmanager
-def checkout_reserved(root, what):
+def checkout_reserved(repo, what):
     """This checkout's whole lock, held for `what` (`--grade RUN`, `--restore RUN`) while it captures the checkout and
     writes: a holder with no Files, so no run starts beside it; it starts only when no live run holds the lock."""
-    with lock_guard(lock_file(root)) as holders:
+    with lock_guard(lock_file(repo)) as holders:
         busy = [h.get("run") for h in holders if lock_alive(h)]
     if busy:
         die(f"{what} needs this checkout to itself while it reads and writes it, and run {busy[0]} holds its lock: "
             f"let it finish (--end or --abort a session run), then run {what} again")
-    acquire_lock(root, what)
+    acquire_lock(repo, what)
     try:
         yield
     finally:
-        release_lock(root, what)
+        release_lock(repo, what)
 
 
-def release_lock(root, run_id=None):
+def release_lock(repo, run_id=None):
     """Release this run's holder (run_id), or every holder whose pid is this process (None). The other holders
     keep their `shared` list."""
-    lock = lock_file(root)
+    lock = lock_file(repo)
     if lock.exists():
         with lock_guard(lock) as holders:
             match = (lambda h: h.get("run") == run_id) if run_id else \
@@ -2716,7 +2715,7 @@ def finish_run(run_dir, rc, secs=None, st=None):
     changed = sorted(set(changed) | (set(mode_changes(repo, st.get("modes_before"))) - set(created) - set(deleted)))
     # The Files of a run that held the lock beside this one: its changes are that run's work, not this run's, so
     # they leave DELETED, the diff size, diff_lines and OUT OF SCOPE alike.
-    concurrent = lock_shared(run_dir.parent, st["run_id"])
+    concurrent = lock_shared(repo, st["run_id"])
     changed, created, deleted = ([p for p in group if in_scope(p, files) or not in_scope(p, concurrent)]
                                  for group in (changed, created, deleted))
     # The write scope is the phase's Files: and Follow-through: (a planner session run also writes the plan and the
@@ -3550,14 +3549,14 @@ def process_identity(pid):
     return ident
 
 
-def launched(root, run_dir, gov, pid):
+def launched(repo, run_dir, gov, pid):
     """The post-launch callback: the executor's process identity (read first, so that it most likely still lives;
     an executor that has already exited reads with its fields None on macOS), its harness group on the run's lock
     holder (record_child), then launch.json: the pid, the identity and the harness group (the process group
     run_process starts it in), bound to the run, its assignment, the instruction revision and the decision ids (null
     on an ungoverned ticket)."""
     ident = process_identity(pid)
-    record_child(root, run_dir.name, pid)
+    record_child(repo, run_dir.name, pid)
     try:
         group = os.getpgid(pid)
     except OSError:
@@ -4375,7 +4374,7 @@ def cmd_run(args, target, phase, conf):
     files = parse_files(phase_text)
 
     root = runs_root(repo)
-    if refusal := plan_change_check(root, plan, plan_rel):
+    if refusal := plan_change_check(repo, plan, plan_rel):
         die(refusal)
     approval = " ".join((args.user_approved or "").split())     # the owner's words: they lift a DRIFT BLOCK only
     # the gate below holds the approved text to the plan's; once on, a ticket stays governed (ticket_governed)
@@ -4446,7 +4445,7 @@ def cmd_run(args, target, phase, conf):
         print(f"prompt: {run_dir / 'prompt.txt'}")
         return 0
 
-    acquire_lock(root, run_dir.name, files=files)
+    acquire_lock(repo, run_dir.name, files=files)
     try:
         code, refusal = register_run(root, run_dir, repo, plan_rel, phase, gov)
         if code:                         # the finally below releases the lock
@@ -4475,7 +4474,7 @@ def cmd_run(args, target, phase, conf):
         print(f"delegate: started {run_dir.name}: {who}, wall {wall_text}{bl_note}; "
               f"log: {run_dir / 'output.log'}", flush=True)
         rc, secs = run_process(cmd, env, repo, run_dir / "output.log", wall_s + 60,
-                               on_start=lambda pid: launched(root, run_dir, gov, pid))
+                               on_start=lambda pid: launched(repo, run_dir, gov, pid))
         report = finish_run(run_dir, rc, secs, json.loads(json.dumps(st)))
     except KeyboardInterrupt:                # an interrupt, or --abort's SIGTERM (run_process): the executor is stopped
         unregister_run(run_dir)
@@ -4485,7 +4484,7 @@ def cmd_run(args, target, phase, conf):
         unregister_run(run_dir)
         raise
     finally:
-        release_lock(root, run_dir.name)
+        release_lock(repo, run_dir.name)
     print(report)
     return rc
 
@@ -5643,7 +5642,7 @@ def review_context(args, repo, root, with_diff=True, packet=False):
     run's graded change (review_input, deletions included); a run without a graded candidate is refused. `unread` names
     the files the diff shows by name only (binary) or cuts off at the packet cap (truncated). `with_diff=False` ends the
     task before the `Diff:` block so the caller can add its own (and `unread` is empty)."""
-    run_dir = find_run(root, args.review or args.review_record, want="reported")
+    run_dir = find_run(repo, args.review or args.review_record, want="reported")
     meta_path = run_dir / "meta.json"
     if not meta_path.exists():
         die(f"{run_dir.name} has no meta.json (not run, or a lint/dry run)")
@@ -5849,7 +5848,7 @@ def cmd_review_record(args):
         die("--tokens with --review-record takes a number", code=2)
     repo = repo_root(args.repo or os.getcwd())
     root = runs_root(repo)
-    run_dir = find_run(root, args.review_record, want="reported")
+    run_dir = find_run(repo, args.review_record, want="reported")
     meta_path = run_dir / "meta.json"
     meta = json.loads(meta_path.read_text())
     text = Path(args.file).read_text()
@@ -7516,7 +7515,7 @@ def cmd_begin(args, phase, conf):
     track_ignored = not args.no_ignored and conf_flag(conf, "track_ignored", True)
     who = f"{label} -> {executor} [{billing(executor, '')}] (session run)"
     root = runs_root(repo)
-    if refusal := plan_change_check(root, plan, plan_rel):
+    if refusal := plan_change_check(repo, plan, plan_rel):
         die(refusal)
     approval = " ".join((args.user_approved or "").split())
     # the gate below holds the approved text to the plan's; once on, a ticket stays governed (ticket_governed)
@@ -7539,11 +7538,11 @@ def cmd_begin(args, phase, conf):
         print(gov["refusal"])
         return GOVERN_REFUSED
     run_dir = new_run_dir(root, label, phase)
-    acquire_lock(root, run_dir.name, manual=True, files=files)
+    acquire_lock(repo, run_dir.name, manual=True, files=files)
     try:
         code, refusal = register_run(root, run_dir, repo, plan_rel, phase, gov)
         if code:
-            release_lock(root, run_dir.name)
+            release_lock(repo, run_dir.name)
             print(refusal)
             return code
         notes = []
@@ -7556,7 +7555,7 @@ def cmd_begin(args, phase, conf):
                          do_baseline=not args.no_baseline, revision=revision, extra=run_extra(gov))
     except BaseException:
         unregister_run(run_dir)
-        release_lock(root, run_dir.name)
+        release_lock(repo, run_dir.name)
         raise
     bl = st["baseline"]
     if not bl:
@@ -7583,8 +7582,7 @@ def cmd_end(args, conf):
     """Finish a session run: it must be open (find_run, endable), a session run (--begin), begun in this checkout and
     hold this checkout's lock as a session holder; each is checked before any file changes."""
     repo = repo_root(args.repo or os.getcwd())
-    root = runs_root(repo)
-    run_dir = find_run(root, args.end, want="endable")
+    run_dir = find_run(repo, args.end, want="endable")
     st = json.loads((run_dir / "state.json").read_text())
     if "start_tree" not in st:
         die(f"{run_dir.name} was begun before 3.1.0 candidate grading: concord.py --abort {run_dir.name}, then run the "
@@ -7594,13 +7592,13 @@ def cmd_end(args, conf):
             f"that stopped without a report is closed with --abort {run_dir.name}")
     if str(st.get("repo") or "") != str(repo):
         die(f"{run_dir.name} was begun in {st.get('repo') or 'an unknown checkout'}, not in {repo}; run --end there")
-    with lock_guard(lock_file(root)) as holders:
+    with lock_guard(lock_file(repo)) as holders:
         held = any(h.get("run") == run_dir.name and h.get("manual") for h in holders)
     if not held:
         die(f"{run_dir.name} holds no session lock in this checkout, so --end cannot release it: "
             f"concord.py --abort {run_dir.name}, then run the phase again")
     report = finish_run(run_dir, None)
-    release_lock(root, run_dir.name)
+    release_lock(repo, run_dir.name)
     print(report)
     return 0
 
@@ -7611,14 +7609,13 @@ def cmd_abort(args):
     (stop_executor), so its writer never outlives its lock. A run begun in another checkout that still exists is
     aborted there."""
     repo = repo_root(args.repo or os.getcwd())
-    root = runs_root(repo)
-    run_dir = find_run(root, args.abort, want="open")
+    run_dir = find_run(repo, args.abort, want="open")
     with contextlib.suppress(OSError, ValueError):         # an unreadable start state is what --abort clears
         made_in = Path(str(json.loads((run_dir / "state.json").read_text()).get("repo") or ""))
         if str(made_in) not in ("", ".") and made_in.is_dir() and made_in.resolve() != repo.resolve():
             die(f"{run_dir.name} was begun in {made_in}, not in {repo}; run --abort there")
-    stop_executor(root, run_dir.name)
-    lock = lock_file(root)
+    stop_executor(repo, run_dir.name)
+    lock = lock_file(repo)
     if lock.exists():
         with lock_guard(lock) as holders:                   # the dispatcher of a stopped run released its own holder
             if any(h.get("run") == run_dir.name for h in holders):
@@ -7795,7 +7792,7 @@ def record_verdict(repo, run_dir, meta_path, meta, verdict, cause=None, note=Non
 def cmd_verdict(args):
     run_id, verdict = args.verdict
     repo = repo_root(args.repo or os.getcwd())
-    run_dir = find_run(runs_root(repo), run_id, want="reported")
+    run_dir = find_run(repo, run_id, want="reported")
     meta_path = run_dir / "meta.json"
     meta = json.loads(meta_path.read_text())
     if verdict.upper() == "PASS":
@@ -7990,7 +7987,7 @@ def cmd_fork_graded(args):
 def cmd_grade(args):
     """--grade under this checkout's whole lock (checkout_reserved): no run writes while grade_checkout captures the
     checkout and records the grade, and two grades never interleave."""
-    with checkout_reserved(runs_root(repo_root(args.repo or os.getcwd())), f"--grade {args.grade}"):
+    with checkout_reserved(repo_root(args.repo or os.getcwd()), f"--grade {args.grade}"):
         return grade_checkout(args)
 
 
@@ -8004,7 +8001,7 @@ def grade_checkout(args):
     recorded acceptance commands on it, watching the tree after each one. The earlier acceptance.after.txt is kept as
     acceptance.after-<k>.txt. A recorded verdict stays, with the candidate it was given for."""
     repo = repo_root(args.repo or os.getcwd())
-    run_dir = find_run(runs_root(repo), args.grade, want="reported")
+    run_dir = find_run(repo, args.grade, want="reported")
     meta_path = run_dir / "meta.json"
     meta = json.loads(meta_path.read_text())
     if str(meta.get("repo") or "") != str(repo):
@@ -8595,41 +8592,39 @@ def run_unfit(p, want):
     return ""
 
 
-def latest_run(root, want="any"):
-    """Newest run dir (by creation time) that fits `want` (run_unfit), or None."""
+def latest_run(repo, want="any"):
+    """Newest run dir of the checkout `repo` (by creation time) that fits `want` (run_unfit), or None."""
     fits = lambda p: not run_unfit(p, want)
     skip = ("dry-", "lint-", "review-")
 
     def this_checkout(p):
         """Run folders are shared by every worktree of the repository; "last" means last in THIS checkout."""
-        if CURRENT_REPO is None:
-            return True
         try:
-            return json.loads((p / "state.json").read_text()).get("repo") == str(CURRENT_REPO)
+            return json.loads((p / "state.json").read_text()).get("repo") == str(repo)
         except (OSError, ValueError):
             return False
 
-    runs = sorted((p for p in root.iterdir() if p.is_dir() and p.name != "ledger"
+    runs = sorted((p for p in runs_root(repo).iterdir() if p.is_dir() and p.name != "ledger"
                    and not p.name.split("-", 2)[-1].startswith(skip) and fits(p) and this_checkout(p)),
                   key=created_at)
     return runs[-1] if runs else None
 
 
-def find_run(root, run_id, want="any"):
-    """Resolve a run id; "last" = latest_run(root, want). Exits when nothing fits. The ledger directory is
+def find_run(repo, run_id, want="any"):
+    """Resolve a run id; "last" = latest_run(repo, want). Exits when nothing fits. The ledger directory is
     not a run (C22)."""
     if run_id.casefold() == "ledger":     # LEDGER names the same folder on a case-insensitive filesystem
         die("ledger is not a run (it is the review ledger directory)")
     if run_id != "last":
         if not run_id or run_id in (".", "..") or "/" in run_id or os.sep in run_id:
             die(f"no such run: {run_id}")
-        run_dir = root / run_id
+        run_dir = runs_root(repo) / run_id
         if not os.path.isdir(run_dir):
             die(f"no such run: {run_id}")
         if why := run_unfit(run_dir, want):
             die(why)
         return run_dir
-    run_dir = latest_run(root, want)
+    run_dir = latest_run(repo, want)
     if run_dir is None:
         die(f"no {want if want != 'any' else ''} delegated run found in this checkout".replace("  ", " ").replace("endable", "open")
             .replace("shown", "reported")
@@ -8637,11 +8632,11 @@ def find_run(root, run_id, want="any"):
     return run_dir
 
 
-def plan_change_check(root, plan, plan_rel):
+def plan_change_check(repo, plan, plan_rel):
     """The refusal when the plan on disk is still the version an executor wrote during the newest reported run of the
     same plan (its acceptance commands would run as the user, even once that text is approved), else "". Only a run
     whose state records executor "planner" may edit its plan."""
-    last = latest_run(root, "reported")
+    last = latest_run(repo, "reported")
     if last is None or not (last / "state.json").exists():
         return ""
     try:
@@ -8658,7 +8653,7 @@ def plan_change_check(root, plan, plan_rel):
 
 def cmd_show(args):
     repo = repo_root(args.repo or os.getcwd())
-    run_dir = find_run(runs_root(repo), args.show, want="shown")
+    run_dir = find_run(repo, args.show, want="shown")
     report = run_dir / "report.md"
     if not report.exists():
         die(f"{run_dir.name} has no report yet (open session run? finish it with --end {run_dir.name})")
@@ -8677,7 +8672,7 @@ def tracked_link(repo, head, f):
 def cmd_restore(args):
     """--restore under this checkout's whole lock (checkout_reserved), so no run writes between a file's check and its
     restore. Exit 1 when the restore is partial (restore_run)."""
-    with checkout_reserved(runs_root(repo_root(args.repo or os.getcwd())), f"--restore {args.restore}"):
+    with checkout_reserved(repo_root(args.repo or os.getcwd()), f"--restore {args.restore}"):
         return restore_run(args)
 
 
@@ -8691,7 +8686,7 @@ def restore_run(args):
     every path the run touched holds its start state afterwards; exit 1 (partial) when a backed-up file is not
     restored, a change has no backup, a created path is left in place or a deleted file is still missing."""
     repo = repo_root(args.repo or os.getcwd())
-    run_dir = find_run(runs_root(repo), args.restore, want="started")
+    run_dir = find_run(repo, args.restore, want="started")
     meta_path = run_dir / "meta.json"
     meta = json.loads(meta_path.read_text()) if meta_path.exists() else \
         json.loads((run_dir / "state.json").read_text())
@@ -9148,8 +9143,7 @@ def cmd_mutate(args, conf):
     if args.max < 1:
         die("--max must be >= 1", code=2)
     repo = repo_root(args.repo or os.getcwd())
-    root = runs_root(repo)
-    run_dir = find_run(root, args.mutate, want="reported")
+    run_dir = find_run(repo, args.mutate, want="reported")
     run_id = run_dir.name
     if "-lint-" in run_id or "-dry-" in run_id:
         die(f"{run_id}: lint and dry runs have no acceptance commands to grade mutants", code=2)
@@ -9297,8 +9291,7 @@ def cmd_check(conf):
 
 
 def main():
-    global GIT_LAYOUT
-    GIT_LAYOUT = {}                     # layout answers are kept for this command only (see GIT_LAYOUT_QUERIES)
+    keep_git_layout()
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("words", nargs="*", help="[MODEL WORDS ...] PHASE   (with --lint: [MODEL WORDS ...])")
     parser.add_argument("--plan", default=None, help="plan path, relative to the repo root")
