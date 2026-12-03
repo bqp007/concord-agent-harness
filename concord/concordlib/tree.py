@@ -10,7 +10,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from .base import HERE, NOTES_DIR, _rel_files, branch_of, die, file_hash, git, is_main_checkout, repo_name, run_git
+from .base import HERE, NOTES_DIR, branch_of, die, file_hash, git, is_main_checkout, repo_name, run_git
 
 
 # Linked-folder scan noise: interpreter and tool caches a concurrent process may touch; never reported.
@@ -624,41 +624,42 @@ def state_problems(repo, st, meta, graded=False):
     return out
 
 
-def package_files():
-    """The files below concordlib/, also those behind a symlinked folder of it."""
-    root = HERE / "concordlib"
-    links = [os.path.join(d, n) for d, dirs, _files in os.walk(root) for n in dirs if os.path.islink(os.path.join(d, n))]
-    return [p for top in (root, *links) for p in _rel_files(top).values()]
+def package_entries():
+    """{path: content hash, or "no file"} of every entry below concordlib/. A folder, or a link to one, counts by its own
+    name: Python can load what is behind it even where this process cannot list it, so nothing behind it is read."""
+    entries = (os.path.join(d, n) for d, dirs, files in os.walk(HERE / "concordlib") for n in dirs + files)
+    return {p: file_hash(p) if os.path.isfile(p) else "no file" for p in entries}
 
 
 def outside_files(repo):
-    """{display path: hash} for Concord's own files, this repository's notes, the Claude/OpenCode config and (from a
-    worktree) the main checkout's rule files: what an executor could change to loosen its rules. Files other
-    sessions edit as a matter of course (other repositories' notes, Concord's tests, settings.local.json) are not
-    watched. Files inside `repo` are skipped: the working-tree snapshot already covers them."""
+    """{display path: hash} for Concord's own files (package_entries for its package), this repository's notes, the
+    Claude/OpenCode config and (from a worktree) the main checkout's rule files: what an executor could change to
+    loosen its rules. Files other sessions edit as a matter of course (other repositories' notes, Concord's tests,
+    settings.local.json) are not watched. Files inside `repo` are skipped: the working-tree snapshot covers them."""
     repo_r = Path(repo).resolve()
     home_r = Path.home().resolve()
     out = {}
 
-    def add(p):
+    def add(p, state=None):                                 # state: what package_entries read
         try:
             p = Path(p)
-            if not p.is_file() or p.name == "runs.jsonl":
+            if state is None and (not p.is_file() or p.name == "runs.jsonl"):
                 return
-            rp = p.resolve()
+            rp = p if state else p.resolve()
             if rp == repo_r or repo_r in rp.parents:
                 return
             try:
                 disp = "~/" + rp.relative_to(home_r).as_posix()
             except ValueError:
                 disp = str(rp)
-            out[disp] = file_hash(rp)
+            out[disp] = state or file_hash(rp)
         except OSError:
             return
 
+    for path, state in package_entries().items():
+        add(path, state)
     home = Path.home()
     for pat in (HERE.glob("*.py"), HERE.glob("*.md"), HERE.glob("*.conf"), HERE.glob("__pycache__/*"),
-                package_files(),
                 [NOTES_DIR / f"{repo_name(repo)}.md", home / ".claude" / "CLAUDE.md", home / ".claude" / "settings.json"],
                 (home / ".claude").glob("agents/*"), (home / ".claude").glob("commands/*"),
                 (home / ".claude").glob("hooks/*"), (home / ".config" / "opencode").glob("*.json"),
