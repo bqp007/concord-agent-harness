@@ -46,7 +46,7 @@ Each module of `concord/concordlib/` and the suites that hold its promises. Near
 | `review`, `schema`, `tiers` | protocol, reviewfocus, review_coverage, simplify |
 | `prgate`, `prreview`, `diffs` | prgate, pr_review, delta |
 | `report` | handoff, review_coverage; delegate for `--estimate` |
-| `decisions` | govern_steer |
+| `decisions`, and the refusals for a held or superseded assignment in `runs`, `verdicts`, `report` and `wt.py join` | govern_steer |
 | `view/` and `govern.py` | govern_view, govern_flow, govern_live, govern_steer |
 | `wt.py` | worktree |
 
