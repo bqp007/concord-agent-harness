@@ -40,7 +40,7 @@ class GovernServer(ThreadingHTTPServer):
         self.app = app
         self.code = secrets.token_urlsafe(24)
         self.code_used = False
-        self.sessions: List[str] = []
+        self.sessions = []              # the tokens issued
         self.guard = threading.Lock()
         super().__init__(("127.0.0.1", port), Handler)
         self.port = self.server_address[1]
@@ -74,14 +74,10 @@ class GovernServer(ThreadingHTTPServer):
 
 
 class Handler(BaseHTTPRequestHandler):
-    """Every response carries SECURITY_HEADERS. Order for GET: the Host header must be one of the server's own
-    (DNS rebinding), then /pair/<code> (the one route without a session; it serves no task data), then the paired
-    session, then app.get(path). Any other method is a write: it needs the Host check, the paired session, the
-    X-Concord-Govern: 1 header and the server's own Origin (403 otherwise). Adding routes: a read route goes in the
-    app's get(path) -> Response; a write route (step B's POST /tasks/T/decisions) is the app's optional
-    write(method, path, body) -> Response, which the handler calls only once every check above has passed, with the
-    path without its query and the body (at most WRITE_LIMIT bytes, by Content-Length; 413 beyond, 400 for a
-    Content-Length that is not a number). An app without write (A2's) answers 405 to every write."""
+    """Every response carries SECURITY_HEADERS, and every request needs the server's own Host (DNS rebinding).
+    /pair/<code> is the one route without a session, and it serves no task data. Any method but GET is a write: it also
+    needs the paired session, the X-Concord-Govern: 1 header and the server's own Origin, and reaches the app's
+    write(method, path, body) only after all these checks."""
     server_version = "govern"
     sys_version = ""
 
@@ -118,8 +114,8 @@ class Handler(BaseHTTPRequestHandler):
             token = self.server.redeem(pairing.group(1))
             if token is None:
                 return self._send(text_response(403, "refused: this pairing code is wrong or was used"))
-            return self._send(text_response(303, "paired", {
-                "Location": "/", "Set-Cookie": "%s=%s; Path=/; HttpOnly; SameSite=Strict" % (self.server.cookie, token)}))
+            cookie = "%s=%s; Path=/; HttpOnly; SameSite=Strict" % (self.server.cookie, token)
+            return self._send(text_response(303, "paired", {"Location": "/", "Set-Cookie": cookie}))
         if not self.server.paired(self.headers.get("Cookie", "")):
             return self._send(text_response(403, "refused: this browser is not paired; open the pairing URL the "
                                                  "server printed in the owner's terminal"))

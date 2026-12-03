@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Concord task governance, steps A1 and A2: a read-only view of Concord's records, as static pages or served live.
+"""Concord task governance: a read-only view of Concord's records, as static pages or served live.
 
     python3 concord/govern.py view [--repo DIR] [--records DIR] [--at TIME] --out DIR
     python3 concord/govern.py serve [--repo DIR] [--port N] [--poll S] [--probe S]
@@ -11,9 +11,9 @@ fact shows only when it can be placed at or before the cutoff, by its own timest
 of a records snapshot (--records); otherwise it shows as unknown. It writes nothing but the export folder, makes no
 model call and needs nothing beyond the standard library (Python 3.9+).
 
-serve (step A2) shows the same pages live on 127.0.0.1 with the cutoff at now, with process checks, the silent failures
-and step B's decision control. It writes nothing to the records itself; its only file is the observation log, and a
-decision is committed by the dispatcher.
+serve shows the same pages live on 127.0.0.1 with the cutoff at now, with process checks, the silent failures and the
+decision control. It writes nothing to the records itself; its only file is the observation log, and the dispatcher
+commits the decisions.
 
 The modules are in concordlib/view/, in this order: load (the records and the cutoff), process (the process checks and
 live run states), model (the projection), html (the page frame, the style sheets and scripts), flow (a task's Flow tab),
@@ -29,7 +29,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 if sys.path[:1] != [str(HERE)]:
     sys.path.insert(0, str(HERE))
-sys.dont_write_bytecode = True   # as concord.py: no bytecode cache of the package, which the tamper watch hashes
+sys.dont_write_bytecode = True   # no bytecode cache in the package, which the dispatcher's tamper watch hashes
 from concordlib.view.load import find_records, load_records
 from concordlib.view.model import project
 from concordlib.view.pages import render
@@ -61,21 +61,16 @@ def parse_at(text: str) -> float:
 
 
 def main(argv=None) -> int:
-    """`view [--repo DIR] [--records DIR] [--at TIME] --out DIR` (argparse; no subcommand, an unknown option or a
-    missing --out exits 2 with the usage). --repo (default ".") and --records cannot both be given. Order, writing
-    nothing until every check passed: now = time.time() (once); asked = parse_at(--at) or now (unreadable: exit 2,
-    "govern.py: unreadable --at ..."); live records: find_records(--repo) (ValueError: exit 2 with its message, which
-    names --repo); a snapshot: --records must be a directory (else exit 2 naming --records). --out guard (exit 2,
-    naming --out): realpath(--out) must not be inside realpath of the records root, the git common dir (live), or
-    the snapshot root; an existing --out must be a directory that is empty or holds MANIFEST. Then load_records,
-    project(records, asked, now), render, write_export, print "govern.py: wrote N files to OUT" and exit 0."""
+    """Exit 2 for arguments that cannot be used, 1 when the export cannot be written. Nothing is written until every
+    check passed: --out must lie outside the records and the Git metadata, and be new, empty or an earlier export."""
     top = argparse.ArgumentParser(prog="govern.py", description="Read-only views of Concord's records.")
     sub = top.add_subparsers(dest="command", metavar="{view,serve}")
     sub.required = True
     parser = sub.add_parser("view", help="render the records into static HTML pages")
     parser.add_argument("--repo", default=None, metavar="DIR", help="the checkout whose records to read (default .)")
     parser.add_argument("--records", default=None, metavar="DIR", help="a records snapshot folder instead of --repo")
-    parser.add_argument("--at", default=None, metavar="TIME", help="the cutoff: epoch seconds or ISO-8601 (default now)")
+    parser.add_argument("--at", default=None, metavar="TIME",
+                        help="the cutoff: epoch seconds or ISO-8601 (default now)")
     parser.add_argument("--out", required=True, metavar="DIR", help="the export folder")
     live = sub.add_parser("serve", help="serve the pages live on 127.0.0.1, kept current, with process checks")
     live.add_argument("--repo", default=None, metavar="DIR", help="the checkout whose records to read (default .)")

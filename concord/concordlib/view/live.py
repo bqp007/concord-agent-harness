@@ -175,7 +175,7 @@ class RecordCache:
 
 
 SETTLED = ("not-launched", "close-incomplete", "abort-recorded-gone", "abort-recorded-end-unverified")
-PROBED = ("open", "abort-recorded", "close-incomplete")   # A1 slugs whose live state needs the lock and the probes
+PROBED = ("open", "abort-recorded", "close-incomplete")   # the slugs whose live state needs the lock and the probes
 
 
 def settled(slug: str) -> bool:

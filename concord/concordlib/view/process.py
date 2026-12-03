@@ -31,7 +31,7 @@ def _pid(value) -> Optional[int]:
 
 @dataclass
 class IdentityRead:
-    """One read of a process's identity, with the keys and values concord.py's process_identity records."""
+    """One read of a process's identity, with the keys and values that the dispatcher's process_identity records."""
     fields: Optional[dict]        # {"pid", then this platform's fields}; None when nothing could be read
     error: str = ""               # "" when read; else "ESRCH", "EPERM", "ENOENT" or another errno name
     zombie: bool = False          # the process has exited and waits to be reaped (Linux: state Z or X)
@@ -41,9 +41,8 @@ _LIBPROC: list = []
 
 
 def _libproc():
-    """(proc_pidinfo, its two structures) from libproc through ctypes, loaded once; None when it cannot load. The
-    structures are PROC_PIDUNIQIDENTIFIERINFO (flavor 17, 56 bytes) and PROC_PIDTBSDINFO (flavor 3, 136 bytes), as
-    concord.py's process_identity declares them."""
+    """(ctypes, proc_pidinfo, its two structures) from libproc, loaded once; None when it cannot load. The structures
+    are PROC_PIDUNIQIDENTIFIERINFO (flavor 17, 56 bytes) and PROC_PIDTBSDINFO (flavor 3, 136 bytes)."""
     if not _LIBPROC:
         try:
             import ctypes
@@ -124,7 +123,7 @@ def _read_identity_linux(pid: int) -> IdentityRead:
 
 
 def read_identity(pid: int) -> IdentityRead:
-    """The identity of process `pid` as it is now, read the way concord.py's process_identity records it (macOS:
+    """The identity of process `pid` as it is now, read the way the dispatcher's process_identity records it (macOS:
     proc_pidinfo, never sysctl; Linux: /proc), with the error that stopped the read. Never raises."""
     if _pid(pid) is None:
         return IdentityRead(None, "EINVAL")
@@ -174,12 +173,9 @@ SANDBOX_HINT = "a sandbox may hide other processes; started outside it, the view
 
 
 def classify(recorded: Optional[dict], ident: IdentityRead, signal: str, monitor_ns: Optional[str]) -> Verdict:
-    """Whether the recorded process lives (§4.2). Gone is confirmed only by a probe that answers no such process in
-    the monitor's own PID namespace, or by the process with that pid showing a different identity; alive only by a
-    successful identity read whose every field of this platform matches the record (it decides even when the signal
-    probe gets a permission error), and never for a zombie. Everything else is unverified, with its cause: a
-    permission error, a missing /proc entry, a pid recorded in another namespace, no identity recorded (3.3.0), a
-    field that cannot be compared."""
+    """Whether the recorded process lives. Gone is confirmed only by ESRCH in the monitor's own PID namespace or by
+    another identity under the same pid; alive only by a read whose every field matches the record (it decides even when
+    the signal probe gets a permission error), and never for a zombie. Everything else is unverified, with its cause."""
     rec = recorded if isinstance(recorded, dict) else None
     keys = PLATFORM_FIELDS.get(_platform(), ())
     ns = rec.get("pid_ns") if rec is not None else None
@@ -239,7 +235,7 @@ ROLE_NAMES = {"dispatcher": "dispatcher", "executor": "executor", "group": "harn
 
 
 def read_launch(run: RunFolder) -> Optional[dict]:
-    """The run's launch record (launch.json, step B) when it reads as an object naming this run, else None."""
+    """The run's launch record when it reads as an object naming this run, else None."""
     path = run.files.get("launch.json")
     data = _json_object(path)[0] if path else None
     return data if isinstance(data, dict) and data.get("run_id") in (None, run.run_id) else None
@@ -278,9 +274,9 @@ def run_roles(run: RunFolder, holder: Optional[dict], launch: Optional[dict]) ->
 class Prober:
     """Runs one round of probes over the targets it is given. A process or group confirmed gone stays gone for its
     target key and pid, since a recorded identity never comes back. Test hook: the file named by
-    CONCORD_GOVERN_TEST_PROBES, read again at each round, replaces the result of each probe it names:
-    {"pids": {"<pid>": {"signal": "ok"|"ESRCH"|"EPERM", "identity": {fields}|"ESRCH"|"EPERM"|"ENOENT",
-    "zombie": false}}, "groups": {"<pgid>": "ok"|"ESRCH"|"EPERM"}}; a pid or group it does not name is probed for real."""
+    CONCORD_GOVERN_TEST_PROBES, read again at each round, replaces the result of each probe it names: {"pids": {"<pid>":
+    {"signal": "ok"|"ESRCH"|"EPERM", "identity": {fields}|"ESRCH"|"EPERM"|"ENOENT", "zombie": false}}, "groups":
+    {"<pgid>": "ok"|"ESRCH"|"EPERM"}}; any other pid or group is probed for real."""
 
     def __init__(self, inject: Optional[str] = None):
         self.inject = inject
@@ -352,11 +348,9 @@ def _read_lock(path: str, checkout: str) -> LockFile:
 
 
 def read_locks(common: str) -> List[LockFile]:
-    """The lock of every checkout of the repository whose git common dir is `common`: <common>/concord.lock for the
-    main checkout, and <common>/worktrees/<name>/concord.lock for each linked worktree (its folder from the gitdir
-    file beside it). Read without Concord's mutex, so the view never takes a lock: a file that does not parse
-    (3.3.0 rewrites it in place) is read again up to three times, 50 ms apart, then reported with ok False. A missing
-    file is a lock with no holder."""
+    """The lock of every checkout of the repository whose git common dir is `common`: the main checkout's and, under
+    worktrees/, each linked worktree's (its folder from the gitdir file beside the lock). Read without Concord's mutex,
+    so the view never takes a lock."""
     main_checkout = os.path.dirname(common.rstrip(os.sep)) if os.path.basename(common.rstrip(os.sep)) == ".git" else ""
     entries = [(os.path.join(common, "concord.lock"), main_checkout)]
     folder = os.path.join(common, "worktrees")
@@ -396,8 +390,8 @@ class LiveState:
     slug: str
     label: str
     detail: str
-    provisional: bool = False     # rule 5 within its grace period: shown, but no one is notified
-    silent: str = ""              # the silent failure it is (§4.3), else "": holder-gone, ended-not-recorded,
+    provisional: bool = False     # ended, not recorded, within its grace period: shown, but no one is notified
+    silent: str = ""              # the silent failure it is, else "": holder-gone, ended-not-recorded,
                                   # close-incomplete, abort-executor-running
 
 
@@ -413,7 +407,7 @@ def _causes(roles: Dict[str, Target], verdicts: Dict[str, Verdict], skip=("gone"
 
 
 def holder_state(holder: dict, roles: Dict[str, Target], verdicts: Dict[str, Verdict]) -> LiveState:
-    """Rule 4: the run's entry in its checkout's lock, read through the probes of its processes."""
+    """The state of a run that holds its checkout's lock, read through the probes of its processes."""
     if holder.get("manual"):
         return LiveState("opened-unverified", "opened, worker unverified",
                          "a manual run (--begin) holds the lock; no worker process is recorded")
@@ -444,14 +438,10 @@ def holder_state(holder: dict, roles: Dict[str, Target], verdicts: Dict[str, Ver
 
 def live_state(f: RunAtCutoff, run: RunFolder, holder: Optional[dict], lock_ok: bool, launch: Optional[dict],
                verdicts: Dict[str, Verdict], first_seen: Optional[float], now: float, grace: float) -> LiveState:
-    """The run's state now (§4.1): A1's rules 1 to 3 at the horizon, then what the lock and the probes add.
-    1. Refusal: not launched. 2. Abort: abort recorded, with executor still running (the executor's identity matches
-    a live process), dispatcher and harness group gone (both confirmed gone), or end unverified. 3. Close: a complete
-    pair is closed whatever the lock holds; an incomplete pair is closing while a holder is present and not
-    confirmed gone (or its lock cannot be read), close incomplete once it has gone. 4. Holder: holder_state. 5.
-    Nothing: ended, outcome not recorded, provisional until it has been seen for `grace` seconds (at least one probe
-    interval; --abort removes the holder before it writes the marker). A lock that cannot be read leaves a run with
-    no close and no marker unknown."""
+    """The run's state now: run_state at the horizon, then what the lock and the probes add. A complete close stands
+    whatever the lock holds; an incomplete one is closing while a holder may still write it. A run with no record and no
+    holder has ended, provisionally until it was seen so for `grace` seconds (--abort removes the holder before it
+    writes the marker). A lock that cannot be read leaves a run with no close and no marker unknown."""
     slug, label, detail = run_state(f)
     if slug in ("not-launched", "absent", "unknown") or slug.startswith("closed"):
         return LiveState(slug, label, detail)
@@ -475,7 +465,7 @@ def live_state(f: RunAtCutoff, run: RunFolder, holder: Optional[dict], lock_ok: 
         return LiveState("abort-recorded-end-unverified", "abort recorded, end unverified",
                          "; ".join(why + [detail]))
     if slug == "close-incomplete":
-        legacy = f.not_run and f.report is True and f.aborted is False      # A1 open question 1: no item
+        legacy = f.not_run and f.report is True and f.aborted is False      # a refusal before 3.3.0: no item
         if holder is None and not lock_ok:
             return LiveState("closing", "closing", "the lock of its checkout cannot be read; read again. " + detail)
         if holder is not None and holder_state(holder, roles, verdicts).slug != "holder-gone":
@@ -499,9 +489,9 @@ def live_state(f: RunAtCutoff, run: RunFolder, holder: Optional[dict], lock_ok: 
 
 @dataclass
 class SilentItem:
-    """One silent failure (§4.3) that the monitor tracks while its condition holds."""
+    """One silent failure that the monitor tracks while its condition holds."""
     item_id: str              # "silent-<kind>-<run id>"
-    kind: str                 # LiveState.silent: holder-gone, ended-not-recorded, close-incomplete, abort-executor-running
+    kind: str                 # LiveState.silent
     run_id: str
     task_id: str
     phase: Optional[str]      # the run's phase (its RunView's phase), None when not recorded
@@ -509,4 +499,4 @@ class SilentItem:
     since: float              # wall time the current stretch of observation started
     present_at_start: bool    # it was already there at the monitor's first cycle
     open: bool = True         # False once resolved
-    resolved_by: str = ""     # the later PASS run of the same task and phase that resolved it (open question Q2)
+    resolved_by: str = ""     # the later PASS run of the same task and phase that resolved it

@@ -99,10 +99,9 @@ def cutoff_banner(proj: Projection) -> Raw:
 
 
 def page(title: str, depth: int, banner: Raw, body: Raw, wide: bool = False) -> str:
-    """A whole page: language, viewport, the content security policy (scripts only from the page's own origin: the
-    static view includes none, a live page only its context's script: /assets/live.js, or /assets/decide.js on
-    the control page), the stylesheet at `depth` folders up, a skip link,
-    the cutoff banner and the main landmark (class wide: the full window width, for the flow map and the board)."""
+    """A whole page: its content security policy (a script only from the page's own origin; the static view includes
+    none), the stylesheet `depth` folders up, a skip link, the cutoff banner and the main landmark (`wide`: the full
+    window width, for the flow map and the board)."""
     rel = "../" * depth
     ctx = live_ctx()
     head = join(h("meta", {"charset": "utf-8"}),
@@ -154,8 +153,8 @@ def live_badge() -> Optional[Raw]:
 
 @dataclass
 class LiveContext:
-    """What a live page needs beyond the projection. LiveApp sets it (LIVE.set, then LIVE.reset) only while it
-    renders one page; with no context (the static view) every render function gives A1's output unchanged."""
+    """What a live page needs beyond the projection. LiveApp sets it (LIVE.set, then LIVE.reset) only while it renders
+    one page; without it every render function gives the static view's markup."""
     task_id: str                  # the task whose registered records the page may link ("_inbox" for the inbox)
     evidence: Dict[str, str]      # {absolute path: key} of the records registered for task_id
     version: int
@@ -165,9 +164,9 @@ class LiveContext:
     now: float                    # time.time() when the page is rendered (elapsed facts)
     root: str                     # the records root
     decisions: List[dict] = field(default_factory=list)   # the task's decisions, on its task page only
-    script: str = "/assets/live.js"   # the page's one script; the control page's is /assets/decide.js (step B)
-    ticket: Optional["TicketRef"] = None   # step B: the task takes decisions (resolve_ticket)
-    assignments: Optional[List["AssignmentView"]] = None   # step B: the task page's assignment tree
+    script: str = "/assets/live.js"   # the page's one script; the control page's is /assets/decide.js
+    ticket: Optional["TicketRef"] = None   # the task takes decisions (resolve_ticket)
+    assignments: Optional[List["AssignmentView"]] = None   # the task page's assignment tree
 
 
 LIVE = contextvars.ContextVar("govern_live", default=None)
@@ -184,19 +183,14 @@ LIVE_TONE = {"closing": "amber", "holder-unverified": "amber", "opened-unverifie
 
 
 def live_banner(ctx: LiveContext) -> Raw:
-    """<p class="live" data-version=V>Live view: records <span class="observed" data-observed=ISO>observed at
-    TIME</span>, processes probed at <span class="probed">TIME</span>. This page updates itself every N s.</p>,
-    TIME by fmt_time (the probed span holds "not yet" when ctx.probed is None), ISO by iso(ctx.observed), N =
-    format(ctx.poll_ms / 1000, "g"). Built with h() and join(). On a page whose script is not live.js (step B's
-    control page) the last sentence is instead: This page does not update itself, so nothing you type is lost;
-    reload it to see newer records."""
+    """How old the live page is, and whether it updates itself: the control page does not, so that nothing typed is
+    lost."""
     if ctx.script == "/assets/live.js":
         tail = ". This page updates itself every %s s." % format(ctx.poll_ms / 1000, "g")
     else:
         tail = ". This page does not update itself, so nothing you type is lost; reload it to see newer records."
-    return h("p", {"class": "live", "data-version": str(ctx.version)},
-             "Live view: records ",
-             h("span", {"class": "observed", "data-observed": iso(ctx.observed)}, "observed at " + fmt_time(ctx.observed)),
-             ", processes probed at ",
+    return h("p", {"class": "live", "data-version": str(ctx.version)}, "Live view: records ",
+             h("span", {"class": "observed", "data-observed": iso(ctx.observed)},
+               "observed at " + fmt_time(ctx.observed)), ", processes probed at ",
              h("span", {"class": "probed"}, fmt_time(ctx.probed) if ctx.probed is not None else "not yet"),
              tail)

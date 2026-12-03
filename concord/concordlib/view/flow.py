@@ -126,8 +126,8 @@ def _hold_text(hold: dict) -> str:
 def flow_stages(phases: List[PhaseView]) -> List[List[str]]:
     """Concord's schedule rule: a phase that waits for no phase of the plan is stage 0, else 1 + the largest stage of
     the phases it waits for (a wait on itself, on a phase the plan does not hold, or along a cycle is ignored). Each
-    stage lists its phase keys in plan order; a repeated key counts once, at its first heading (concord.py's readers
-    take the first)."""
+    stage lists its phase keys in plan order; a repeated key counts once, at its first heading, as the dispatcher reads
+    it."""
     keys = list(dict.fromkeys(p.key for p in phases))
     after: Dict[str, List[str]] = {}
     for p in phases:
@@ -151,9 +151,9 @@ def flow_stages(phases: List[PhaseView]) -> List[List[str]]:
 
 
 def blocked_question(report: str) -> Optional[str]:
-    """The executor's question from concord.py's report line "EXECUTOR BLOCKED: <q> (answer it in the phase's
-    Decisions, ...)": the text of the first such line without the advice; None when the excerpt has none (an excerpt
-    not placed at the cutoff is empty, so the cutoff gates the question)."""
+    """The executor's question from the first report line "EXECUTOR BLOCKED: <q> (answer it in the phase's Decisions,
+    ...)", without the advice; None when the excerpt has none (an excerpt not placed at the cutoff is empty, so the
+    cutoff gates the question)."""
     for line in (report or "").splitlines():
         if line.startswith(ASK_PREFIX):
             return line[len(ASK_PREFIX):].split(ASK_SUFFIX, 1)[0].strip()
@@ -161,12 +161,10 @@ def blocked_question(report: str) -> Optional[str]:
 
 
 def loop_of(rv: RunView) -> Tuple[str, str, str]:
-    """(ran, graded, verdict), each ok, fail, run, wait, none or unknown. ran: run for a running or open run, ok once
-    closed, fail when refused, aborted or ended unrecorded. graded: rules.acceptance_tally over the run's acceptance
-    results (the verdict's own once judged), ok when every command's result is the expected one; a run without
-    acceptance results keeps the report excerpt's "acceptance after run:" (ok) or "ACCEPTANCE AFTER RUN:" (fail) line,
-    unknown when the excerpt is cut at REPORT_HEAD without one. verdict: ok (PASS), fail (FAIL), wait (closed, awaiting
-    the verdict)."""
+    """(ran, graded, verdict) of an attempt, each ok, fail, run, wait, none or unknown. Graded is ok when every
+    acceptance command gave its expected result, by the results that the verdict judged when it recorded them. A run
+    without recorded results keeps the grading line of its report excerpt, unknown when the excerpt is cut without
+    one."""
     s = rv.slug
     ran = ("run" if s in RUNNING or s in ("closing", "open") else "ok" if s.startswith("closed-")
            else "fail" if s in FAIL_SLUGS or s.startswith("abort-recorded") else "none")
@@ -932,8 +930,8 @@ def flow_svg(flow: Flow, lens: Optional[str] = None, causes: Tuple[str, ...] = (
 
 
 def answer_form(t: TaskView, n: FlowNode) -> Raw:
-    """Live, an answerable ask's drawer: the owner's words, previewed and committed as an amend of the run's
-    assignment through step B's routes by live.js (Q2: the executor's question is never copied into the decision)."""
+    """Live, an answerable ask's drawer: the owner's words, previewed and committed as an amend of the run's assignment.
+    The executor's question is never copied into the decision."""
     base, tid = "/tasks/%s/decisions" % t.task_id, "answer-" + n.nid
     return h("form", {"class": "answer", "data-preview": base + "/preview", "data-commit": base,
                       "data-assignment": n.assignment, "data-kind": "amend"},
@@ -953,9 +951,8 @@ DRAWER_KIND = {"plan": "PLAN", "verify": "PLAN VERIFIER", "attempt": "EXECUTOR R
 
 
 def drawer_html(t: TaskView, n: FlowNode) -> Raw:
-    """The node's drawer (shown by :target): what it is, its title and chip, the answer box or path of an open ask,
-    the status and why, the executor's question, the phase's scope, the loop step by step, its records (facts with
-    their sources) and links, and a close link back to the map."""
+    """The node's drawer, shown by :target: what it is, how to answer an open ask, its state and why, its phase's scope,
+    its loop, its records and its links."""
     ctx = live_ctx()
     live = ctx is not None
     ph = next((p for p in t.phases if p.key == n.phase), None)
@@ -1028,10 +1025,9 @@ LEGEND_EDGES = (("flow", "work moves on"), ("decision", "your decision"), ("ask"
 
 
 def flow_page(proj: Projection, t: TaskView, lens: Optional[str] = None, decisions: Optional[List[dict]] = None) -> str:
-    """tasks/T/flow.html (depth 2): the header (crumbs; title, LIVE badge on live pages and chips; the first open
-    question; the tabs and, live, the lens bar), the lens callout, the map with its zoom radios, the legend and one
-    drawer per node. The static export passes the decision records placed at its cutoff; a live page reads its
-    context's records and views."""
+    """tasks/T/flow.html (depth 2): the header, the lens callout, the map, the legend and one drawer per node. The
+    static export passes the decision records placed at its cutoff; a live page reads its context's records and
+    views."""
     ctx = live_ctx()
     views = None
     if ctx is not None:
@@ -1156,9 +1152,14 @@ class AssignmentView:
     children: List[str]            # the assignments whose parent it is, in record order
 
 
+def _assignment_name(v: AssignmentView) -> str:
+    """The assignment with its phases and its label."""
+    return "%s: phase %s%s" % (v.aid, ", ".join(v.phases) if v.phases else "none", " (%s)" % v.label if v.label else "")
+
+
 @dataclass
 class Impact:
-    """The impact preview of one proposed decision (§8.5)."""
+    """The impact preview of one proposed decision."""
     proposal: dict                 # the proposal as sent: the DECISION_FIELDS it holds
     latest_seq: int                # the task's latest sequence when the preview was built
     key: str                       # a fresh idempotency key for the commit: secrets.token_hex(16)

@@ -13,7 +13,7 @@ from .. import rules
 from .load import _git_out, fmt_time, num, read_checkout_id, sha16
 from .model import _at_rev, Fact, pass_estimates, Projection, Published, TaskView
 from .html import cutoff_banner, fact_html, h, join, live_ctx, page, Raw
-from .flow import AssignmentView, Impact, RunLine, TicketRef
+from .flow import _assignment_name, AssignmentView, Impact, RunLine, TicketRef
 from .server import json_response, Response
 
 
@@ -224,10 +224,6 @@ def channel_label(ch) -> str:
     return "%s (%s)" % (ch["mode"], ch["reason"]) if isinstance(ch.get("reason"), str) else ch["mode"]
 
 
-def _named(v: AssignmentView) -> str:
-    return "%s: phase %s%s" % (v.aid, ", ".join(v.phases) if v.phases else "none", " (%s)" % v.label if v.label else "")
-
-
 def _held_by(v: AssignmentView) -> str:
     return ", held by %s" % ", ".join(str(x.get("id")) for x in v.holds) if v.holds else ""
 
@@ -250,7 +246,7 @@ def decide_page(proj: Projection, t: TaskView, views: List[AssignmentView], sele
     chosen = selected if selected in ids else (ids[0] if ids else None)
 
     options = [h("option", {"value": v.aid, "selected": "selected" if v.aid == chosen else None},
-                 "%s, revision %s%s" % (_named(v), v.rev, _held_by(v))) for v in views]
+                 "%s, revision %s%s" % (_assignment_name(v), v.rev, _held_by(v))) for v in views]
     kinds = []
     for kind, text in (("amend", "change the instruction"), ("hold", "hold the work"), ("release", "release a hold")):
         kinds.append(h("label", None, h("input", {"type": "radio", "name": "kind", "value": kind,
@@ -369,7 +365,8 @@ def _affected(imp: Impact) -> Raw:
         after = imp.rev_after[v.aid]
         items.append(h("li", {"class": "affected", "data-assignment": v.aid, "data-revision-now": str(v.rev),
                               "data-revision-after": str(after)},
-                       "%s, instruction revision %s → %s%s" % (_named(v), v.rev, after, _held_by(v)), _runs(v)))
+                       "%s, instruction revision %s → %s%s" % (_assignment_name(v), v.rev, after, _held_by(v)),
+                       _runs(v)))
     return _part("affected", "Who is affected", _list(items, "No assignment."))
 
 
@@ -400,7 +397,7 @@ def _eta(imp: Impact) -> Raw:
 
 def preview_section(imp: Impact) -> Raw:
     """The impact preview of one proposed decision. Its data-key and data-expected-seq are what the commit sends."""
-    independent = [h("li", {"class": "independent", "data-assignment": v.aid}, _named(v), _runs(v))
+    independent = [h("li", {"class": "independent", "data-assignment": v.aid}, _assignment_name(v), _runs(v))
                    for v in imp.independent]
     recheck = [h("li", {"class": "recheck", "data-run": r.run_id},
                  "Phase %s, run %s: its PASS stops counting once this commits; the phase must pass again"
