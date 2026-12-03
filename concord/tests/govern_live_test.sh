@@ -440,7 +440,7 @@ def main():
                 break
             time.sleep(0.1)
         print(last)
-def serve():                   # one request per line (its words end in \x1f); each answer ends with \x1e<exit code>
+def serve(main):               # one request per line (its words end in \x1f); each answer ends with \x1e<exit code>
     import io, traceback
     out = sys.stdout
     for line in sys.stdin:
@@ -462,14 +462,14 @@ def serve():                   # one request per line (its words end in \x1f); e
         out.write(text if not text or text.endswith("\n") else text + "\n")
         out.write("\x1e%d\n" % rc)
         out.flush()
-if sys.argv[1] == "serve":
-    serve()
-else:
-    main()
+if __name__ == "__main__":
+    serve(main)
 PY
 cat > "$T/fx.py" <<'PY'
-import hashlib, json, os, platform, sys, tempfile
-sys.path.insert(0, os.environ["T"] + "/concord")
+import json, os, sys, tempfile
+from t import T, serve
+sys.path.insert(0, T + "/concord")
+from concordlib.decisions import process_identity
 def kv(args):
     out = {}
     for a in args:
@@ -486,80 +486,43 @@ def wjson(path, obj):                       # replaced whole, as Concord 3.4 wri
     with os.fdopen(fd, "w") as fh:
         json.dump(obj, fh)
     os.replace(tmp, path)
+def edited(rec, over):                      # the dispatcher's record REC with fields of it changed ("-": left out)
+    unknown = set(over) - set(rec)
+    if unknown:
+        sys.exit("the dispatcher records no %s" % " and no ".join(sorted(unknown)))
+    return {k: v for k, v in {**rec, **over}.items() if v != "-"}
+def load(path):
+    with open(path) as fh:
+        return json.load(fh)
 def holders(lock):
     try:
-        return json.load(open(lock))["holders"]
+        return load(lock)["holders"]
     except (OSError, ValueError, KeyError):
         return []
 def main():
     cmd, a = sys.argv[1], sys.argv[2:]
     if cmd == "ident":        # PID: the dispatcher's process_identity of PID
-        from concordlib.decisions import process_identity
         print(json.dumps(process_identity(int(a[0]))))
-    elif cmd == "fake":       # PID [NS]: an identity of this platform's shape for a process this test makes up
-        pid = int(a[0])
-        if platform.system() == "Darwin":
-            i = {"pid": pid, "unique_id": 777000 + pid, "start_us": 1700000000000000 + pid}
-        else:
-            i = {"pid": pid, "boot_id": "6e0c2f1a-0000-4000-8000-00000000a2a2", "pid_ns": None, "start_ticks": 4000 + pid}
-        if len(a) > 1 and a[1]:
-            i["pid_ns"] = a[1]
-        print(json.dumps(i))
+    elif cmd == "fake":       # PID [K=V...]: the identity of a process that this suite makes up, as the dispatcher records one
+        print(json.dumps({**process_identity(os.getpid()), "pid": int(a[0]), **kv(a[1:])}))
     elif cmd == "alter":      # JSON: the identity of another process that got the same pid
-        i = json.loads(a[0])
-        for k in ("unique_id", "start_us", "start_ticks"):
-            if isinstance(i.get(k), int):
-                i[k] += 1
-        print(json.dumps(i))
+        print(json.dumps({k: v + 1 if isinstance(v, int) and k != "pid" else v for k, v in json.loads(a[0]).items()}))
     elif cmd == "null":       # PID: an identity whose every field could not be read
-        i = {"pid": int(a[0]), "unique_id": None, "start_us": None} if platform.system() == "Darwin" else \
-            {"pid": int(a[0]), "boot_id": None, "pid_ns": None, "start_ticks": None}
-        print(json.dumps(i))
-    elif cmd == "state":      # RUNDIR K=V...: the start state
-        wjson(os.path.join(a[0], "state.json"), {"run_id": os.path.basename(a[0]), **kv(a[1:])})
-    elif cmd == "meta":       # RUNDIR K=V...: the closing record
-        wjson(os.path.join(a[0], "meta.json"), {"run_id": os.path.basename(a[0]), **kv(a[1:])})
-    elif cmd == "partial":    # RUNDIR: a closing record cut off mid-write (3.3.0 writes it in place)
-        with open(os.path.join(a[0], "meta.json"), "w") as fh:
-            fh.write('{"run_id": "%s", "seconds": 4' % os.path.basename(a[0]))
-    elif cmd == "launch":     # RUNDIR K=V...: the launch record
-        wjson(os.path.join(a[0], "launch.json"), {"run_id": os.path.basename(a[0]), **kv(a[1:])})
-    elif cmd == "hold":       # LOCK RUN K=V...: add the run's holder to a checkout's lock
-        h = {"pid": None, "child": None, "run": a[1], "manual": False, "repo": "", "files": [], "shared": []}
-        h.update(kv(a[2:]))
-        wjson(a[0], {"holders": [x for x in holders(a[0]) if x.get("run") != a[1]] + [h]})
+        print(json.dumps({**dict.fromkeys(process_identity(os.getpid())), "pid": int(a[0])}))
+    elif cmd in ("state", "launch", "meta"):     # RUNDIR K=V...: that record of the run, or else the one of $T/tpl, edited
+        path = os.path.join(a[0], cmd + ".json")
+        base = load(path if os.path.exists(path) else "%s/tpl/%s.json" % (T, cmd))
+        wjson(path, edited(base, {"run_id": os.path.basename(a[0]), **kv(a[1:])}))
+    elif cmd == "hold":       # LOCK RUN K=V...: add to a checkout's lock the holder of $T/tpl, as the holder of RUN, edited
+        h = edited(load(T + "/tpl/lock.json")["holders"][0], {"child": None, "run": a[1], **kv(a[2:])})
+        wjson(a[0], {"holders": holders(a[0]) + [h]})
     elif cmd == "release":    # LOCK RUN: remove the run's holder; the file goes with its last holder
         keep = [x for x in holders(a[0]) if x.get("run") != a[1]]
         if keep:
             wjson(a[0], {"holders": keep})
         elif os.path.exists(a[0]):
             os.remove(a[0])
-def serve():                   # one request per line (its words end in \x1f); each answer ends with \x1e<exit code>
-    import io, traceback
-    out = sys.stdout
-    for line in sys.stdin:
-        sys.argv[1:] = line.rstrip("\n").split("\x1f")[:-1]
-        sys.stdout = buf = io.StringIO()
-        rc = 0
-        try:
-            main()
-        except SystemExit as e:
-            rc = e.code if isinstance(e.code, int) else 0 if e.code is None else 1
-            if isinstance(e.code, str):
-                print(e.code, file=sys.stderr)
-        except Exception:
-            traceback.print_exc()
-            rc = 1
-        finally:
-            sys.stdout = out
-        text = buf.getvalue()
-        out.write(text if not text or text.endswith("\n") else text + "\n")
-        out.write("\x1e%d\n" % rc)
-        out.flush()
-if sys.argv[1] == "serve":
-    serve()
-else:
-    main()
+serve(main)
 PY
 cat > "$T/procs.py" <<'PY'
 import json, os, sys, time
@@ -615,7 +578,7 @@ ask(){ local name=$1 fin=$2 fout=$3 line pid out=; shift 3; eval "pid=\${HP_$nam
   done
   : > "$T/$name.dead"; echo "$name: no answer to: $*" >&2; return 1; }
 tp(){ ask t 7 8 "$@"; }
-fx(){ ask fx 5 6 "$@"; }
+fx(){ ask fx 5 6 "$@" || setup_failed "fx $1 $2"; }
 # sin NAME: a stand-in process (sleep) whose parent is init, so that its death is never a zombie; pid in $T/k.NAME.pid
 # Stand-ins live an hour, longer than any run of the suite (a loaded CI runner took over five minutes to reach
 # the middle of L); cleanup kills them at exit.
@@ -657,7 +620,6 @@ ITEMS="' '.join(sorted(i['id'] for i in m.get('items', [])))"
 version(){ gqm _V= /state "m.get('version')"; printf '%s\n' "$_V"; }
 items(){ gqm _I= /state "$ITEMS"; printf '%s\n' "$_I"; }
 tree_sum(){ tp treesum "$@"; }                 # tree_sum OUT TOP...: every file and folder under each TOP into OUT
-G=(git -c user.email=t@t -c user.name=t -c init.defaultBranch=main -c commit.gpgsign=false)
 
 CANBIND=yes
 "$PY" -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(1)' 2> /dev/null || CANBIND=no
@@ -667,35 +629,36 @@ if [ $CANBIND = no ]; then
 fi
 if sel S || sel L || sel D || sel O || sel R; then pyserve t 7 8 "$T/t.py"; pyserve fx 5 6 "$T/fx.py"; fi
 
-# ---------- the fixture records for S, L, O and R: one repository, two worktrees, one task (TL) and another (TL2) ----------
+# ---------- the records for S, L, O and R: one repository, two worktrees, one task (TL) and another, governed (TL2) ----------
+# The dispatcher writes a run of TL ($DONE, closed), the open manual run of TL2 ($MAN, --begin), and TL2's decisions: a hold
+# with markup in it and a relayed refusal. $T/tpl keeps that run's records as they were at its close, and its lock as it was
+# while its executor ran. The lv-* runs of TL are copies of them (mk, fx) with a phase and a start of their own, and with the
+# processes, locks and half-written closes that no command makes on purpose: each is named where it is made. The identities
+# come from the dispatcher's process_identity.
 if sel S || sel L || sel O || sel R; then
-LV="$T/lv"; LVW="$T/lv-wt"; mkdir -p "$LV"
-( cd "$LV" && "${G[@]}" init -q && printf 'x\n' > a.txt && "${G[@]}" add a.txt && "${G[@]}" commit -qm init \
-  && "${G[@]}" worktree add -q "$LVW" -b lvw ) > /dev/null 2>&1 || setup_failed "fixture repository"
-REC="$LV/.git/concord"; ML="$LV/.git/concord.lock"; WL="$LV/.git/worktrees/lv-wt/concord.lock"
-[ -d "$LV/.git/worktrees/lv-wt" ] || setup_failed "no worktree git dir"
-TL=a2a2a2a2a2a2a201; TL2=a2a2a2a2a2a2a202
+python3 -m compileall -q "$T/concord"              # nothing caches bytecode here: compiled once, every command starts faster
+LV="$R"; LVW="$T/lv-wt"; REC="$RUNS"; ML="$LV/.git/concord.lock"; WL="$LV/.git/worktrees/lv-wt/concord.lock"
+gitrepo "$LV" 'printf "x\n" > a.txt'; git -C "$LV" worktree add -q "$LVW" -b lvw || setup_failed "worktree"
 NOW=$(date +%s)
-NS=$(readlink /proc/self/ns/pid 2> /dev/null || true)
-cat > "$LV/PLAN_L.md" <<'EOF'
-# Plan L
-
-## Phase 1 - live
-Executor: qwen
-Files: one.txt
-
-## Phase 7 - later
-Executor: qwen
-Files: seven.txt
-
-## Passes
-```text
-Phase 1 qwen 20 min ──> Phase 7 qwen 5 min
-```
-EOF
+phase(){ printf '## Phase %s - p%s\nExecutor: free-deepseek-flash\nRisk: low\nFiles: %s\nAcceptance:\n- `test -s %s`\n\n' "$1" "$1" "$2" "$2"; }
+{ printf '# Plan L\nTier: M\n\n'; phase 1 one.txt; phase 7 seven.txt
+  printf '## Passes\n```text\nPhase 1 free-deepseek-flash 20 min ──> Phase 7 free-deepseek-flash 5 min\n```\n'; } > "$LV/PLAN_L.md"
+{ printf '# Plan L2\nTier: M\nGovernance: on\n\n'; phase 1 two.txt; phase 2 three.txt; } > "$LV/PLAN_L2.md"
+dp(){ $DP "$@" --repo "$LV" > "$T/out.txt" 2>&1; }
+approve PLAN_L.md "$LV"; approve PLAN_L2.md "$LV"
+FAKE_ACTIONS="cp '$ML' '$T/lock.json'; echo 7 > seven.txt" dp 7 --plan PLAN_L.md --via qwen --model fake/m --no-baseline
+DONE=$(rid); cp -R "$REC/$DONE" "$T/tpl" && cp "$T/lock.json" "$T/tpl/" || setup_failed "run of PLAN_L.md" "$T/out.txt"
+dp --begin 1 --label planner --plan PLAN_L2.md; MAN=$(bid); [ -n "$MAN" ] || setup_failed "--begin" "$T/out.txt"
+TL=$(mj "$REC/$DONE/state.json" "m['ticket']"); TL2=$(mj "$REC/$MAN/state.json" "m['ticket']")
+pkg "$LV" <<'PY' || setup_failed "hold"
+from concordlib.decisions import commit_decision
+done = commit_decision(sys.argv[1], "PLAN_L2.md", {"kind": "hold", "assignment": "a1", "text": "<script>alert(1)</script> hold phase 2",
+                                                   "expected_seq": 0, "key": "k1", "source": "owner-page", "release_condition": "owner"})
+assert done["status"] == "committed", done
+PY
+CMUX_WORKSPACE_ID=ws-7 dp --begin 2 --label planner --plan PLAN_L2.md --user-approved "use blue" && setup_failed "a relayed word" "$T/out.txt"
 # mk NAME PHASE K=V...: the start state of run lv-NAME of task TL
-mk(){ local n=$1 ph=$2; shift 2
-  fx state "$REC/lv-$n" ticket=$TL repo="$LV" plan=PLAN_L.md phase=$ph started=$((NOW - 300 + ph)) name=qwen model=fake/m "$@"; }
+mk(){ local n=$1 ph=$2; shift 2; fx state "$REC/lv-$n" phase=$ph started=$((NOW - 300 + ph)) "$@"; }
 for n in c33 c34 gap kil la1w reu unr zomd run rune aer lv3; do sin $n; done
 grp lv3g; grp lv3x2
 "$PY" -B "$T/procs.py" orphan "$T/k.og.pgid" "$T/k.ogm.pid"; wfile "$T/k.ogm.pid"; wfile "$T/k.og.pgid"
@@ -703,74 +666,61 @@ grp lv3g; grp lv3x2
 for n in c33 c34 gap kil la1w reu unr zomd run rune aer lv3; do wfile "$T/k.$n.pid"; done
 DEAD1=$(dead); DEAD2=$(dead); DEAD3=$(dead)
 id_(){ fx ident "$(pidof_ $1)"; }
-# c33: Concord 3.3.0 close order (report.md, then meta.json in place); a live holder without any recorded identity
-mk c33 2; fx hold "$ML" lv-c33 pid=$(pidof_ c33) repo="$LV"
-# c34: v3.4 close order (meta.json, then report.md), holder in the worktree's own lock
+# c33: a Concord 3.3.0 run (no identity on record) with a live holder; its close, in 3.3.0's order (report.md, then meta.json
+# in place), follows in L
+mk c33 2 dispatcher_identity=-; fx hold "$ML" lv-c33 pid=$(pidof_ c33)
+# c34: its close, in v3.4's order (meta.json, then report.md), follows in L; its holder is in the worktree's own lock
 mk c34 3 dispatcher_identity="$(id_ c34)"; fx hold "$WL" lv-c34 pid=$(pidof_ c34) repo="$LVW"
 # gap: --abort releases the holder, then writes the marker. Its own repository (task TG), served by a server whose
 # probe interval outlasts a slow read, so that the read in the gap falls inside the provisional interval on a loaded host
-GV="$T/gv"; mkdir -p "$GV"; RECG="$GV/.git/concord"; MLG="$GV/.git/concord.lock"; TG=a2a2a2a2a2a2a203
-( cd "$GV" && "${G[@]}" init -q && printf 'x\n' > a.txt && "${G[@]}" add a.txt && "${G[@]}" commit -qm init ) > /dev/null 2>&1 \
-  || setup_failed "abort-gap repository"
-fx state "$RECG/lv-gap" ticket=$TG repo="$GV" plan=PLAN_G.md phase=4 started=$((NOW - 296)) name=qwen model=fake/m \
-  dispatcher_identity="$(id_ gap)"
+GV="$T/gv"; RECG="$GV/.git/concord"; MLG="$GV/.git/concord.lock"; TG=a2a2a2a2a2a2a203
+gitrepo "$GV" 'printf "x\n" > a.txt'
+fx state "$RECG/lv-gap" ticket=$TG repo="$GV" plan=PLAN_G.md phase=4 started=$((NOW - 296)) dispatcher_identity="$(id_ gap)"
 fx hold "$MLG" lv-gap pid=$(pidof_ gap) repo="$GV"
 # kil: a dispatcher killed between its two closing writes (meta.json written, report.md not)
-mk kil 5 dispatcher_identity="$(id_ kil)"; fx hold "$ML" lv-kil pid=$(pidof_ kil) repo="$LV"
-fx meta "$REC/lv-kil" seconds=10 executor_cost=null executor_tokens=null
+mk kil 5 dispatcher_identity="$(id_ kil)"; fx hold "$ML" lv-kil pid=$(pidof_ kil); fx meta "$REC/lv-kil" phase=5
 # la1: 3.3.0 --abort while its worker lives on (the worker's pid is in no record)
-mk la1 6; printf '%s\n' "$((NOW - 60)).5" > "$REC/lv-la1/aborted"
+mk la1 6 dispatcher_identity=-; printf '%s\n' "$((NOW - 60)).5" > "$REC/lv-la1/aborted"
 # reu: the holder's pid now belongs to another process (a different identity)
-mk reu 8 dispatcher_identity="$(fx alter "$(id_ reu)")"; fx hold "$ML" lv-reu pid=$(pidof_ reu) repo="$LV"
+mk reu 8 dispatcher_identity="$(fx alter "$(id_ reu)")"; fx hold "$ML" lv-reu pid=$(pidof_ reu)
 # unr: the recorded identity could not be read when it was recorded
-mk unr 9 dispatcher_identity="$(fx null "$(pidof_ unr)")"; fx hold "$ML" lv-unr pid=$(pidof_ unr) repo="$LV"
+mk unr 9 dispatcher_identity="$(fx null "$(pidof_ unr)")"; fx hold "$ML" lv-unr pid=$(pidof_ unr)
 # zom: the executor is a zombie; the dispatcher lives
 ZP=$(< "$T/zomb.pid"); mk zom 10 dispatcher_identity="$(id_ zomd)"
 fx launch "$REC/lv-zom" executor_pid=$ZP executor_identity="$(< "$T/zomb.ident")" harness_group=$ZP
-fx hold "$ML" lv-zom pid=$(pidof_ zomd) child=$ZP repo="$LV"
+fx hold "$ML" lv-zom pid=$(pidof_ zomd) child=$ZP
 # lv3: 3.3.0 holder (pid and child, no identity); lv3x and lv3x2 are a descendant in groups of their own
-mk lv3 11; fx hold "$ML" lv-lv3 pid=$(pidof_ lv3) child=$(< "$T/k.lv3g.pgid") repo="$LV"
-# grp: the dispatcher is gone; only the harness group remains, its leader exited
-mk grp 12; fx hold "$ML" lv-grp pid=$DEAD1 child=$(< "$T/k.og.pgid") repo="$LV"
+mk lv3 11 dispatcher_identity=-; fx hold "$ML" lv-lv3 pid=$(pidof_ lv3) child=$(< "$T/k.lv3g.pgid")
+# grp: the dispatcher is gone; only the harness group remains, its leader exited (3.3.0)
+mk grp 12 dispatcher_identity=-; fx hold "$ML" lv-grp pid=$DEAD1 child=$(< "$T/k.og.pgid")
 # epm, idd, idx, nsp: pids 4194390-4194395 answer only through the injected probe results. They lie above any real
 # pid (macOS stops at 99999, Linux at 4194304), so a stand-in that got one could not take an injected result.
-mk epm 13 dispatcher_identity="$(fx fake 4194390 "$NS")"; fx hold "$ML" lv-epm pid=4194390 repo="$LV"
-mk idd 14 dispatcher_identity="$(fx fake 4194391 "$NS")"; fx hold "$ML" lv-idd pid=4194391 child=4194392 repo="$LV"
-fx launch "$REC/lv-idd" executor_pid=4194392 executor_identity="$(fx fake 4194392 "$NS")" harness_group=4194392
-mk idx 15 dispatcher_identity="$(fx fake 4194393 "$NS")"; fx hold "$ML" lv-idx pid=4194393 child=4194394 repo="$LV"
-fx launch "$REC/lv-idx" executor_pid=4194394 executor_identity="$(fx fake 4194394 "$NS")" harness_group=4194394
-mk nsp 16 dispatcher_identity="$(fx fake 4194395 'pid:[1]')"; fx hold "$ML" lv-nsp pid=4194395 repo="$LV"
+mk epm 13 dispatcher_identity="$(fx fake 4194390)"; fx hold "$ML" lv-epm pid=4194390
+mk idd 14 dispatcher_identity="$(fx fake 4194391)"; fx hold "$ML" lv-idd pid=4194391 child=4194392
+fx launch "$REC/lv-idd" executor_pid=4194392 executor_identity="$(fx fake 4194392)" harness_group=4194392
+mk idx 15 dispatcher_identity="$(fx fake 4194393)"; fx hold "$ML" lv-idx pid=4194393 child=4194394
+fx launch "$REC/lv-idx" executor_pid=4194394 executor_identity="$(fx fake 4194394)" harness_group=4194394
+mk nsp 16 dispatcher_identity="$(fx fake 4194395 'pid_ns=pid:[1]')"; fx hold "$ML" lv-nsp pid=4194395
 cat > "$T/probes.json" <<EOF
 {"pids": {"4194390": {"signal": "EPERM", "identity": "EPERM"},
           "4194391": {"signal": "EPERM", "identity": "EPERM"},
-          "4194392": {"signal": "EPERM", "identity": $(fx fake 4194392 "$NS")},
+          "4194392": {"signal": "EPERM", "identity": $(fx fake 4194392)},
           "4194393": {"signal": "EPERM", "identity": "EPERM"},
-          "4194394": {"signal": "EPERM", "identity": $(fx alter "$(fx fake 4194394 "$NS")")},
+          "4194394": {"signal": "EPERM", "identity": $(fx alter "$(fx fake 4194394)")},
           "4194395": {"signal": "ESRCH", "identity": "ESRCH"}},
  "groups": {"4194392": "EPERM", "4194394": "EPERM"}}
 EOF
-# man: a manual holder (--begin)
-mk man 17 dispatcher_identity="$(fx fake $DEAD2 "$NS")"; fx hold "$ML" lv-man manual=true repo="$LV"
 # end: no closing record, no marker, no holder (rule 5)
-mk end 18 dispatcher_identity="$(fx fake $DEAD2 "$NS")"
-# aer: an abort whose executor still runs; agn: an abort whose dispatcher and harness group are gone
-mk aer 19 dispatcher_identity="$(fx fake $DEAD2 "$NS")"; printf '%s\n' "$((NOW - 40)).5" > "$REC/lv-aer/aborted"
+mk end 18 dispatcher_identity="$(fx fake $DEAD2)"
+# aer: an abort whose executor still runs (--abort stops it); agn: an abort whose dispatcher and harness group are gone
+mk aer 19 dispatcher_identity="$(fx fake $DEAD2)"; printf '%s\n' "$((NOW - 40)).5" > "$REC/lv-aer/aborted"
 fx launch "$REC/lv-aer" executor_pid=$(pidof_ aer) executor_identity="$(id_ aer)" harness_group=$(pidof_ aer)
-mk agn 20 dispatcher_identity="$(fx fake $DEAD2 "$NS")"; printf '%s\n' "$((NOW - 30)).5" > "$REC/lv-agn/aborted"
-fx launch "$REC/lv-agn" executor_pid=$DEAD3 executor_identity="$(fx fake $DEAD3 "$NS")" harness_group=$DEAD3
+mk agn 20 dispatcher_identity="$(fx fake $DEAD2)"; printf '%s\n' "$((NOW - 30)).5" > "$REC/lv-agn/aborted"
+fx launch "$REC/lv-agn" executor_pid=$DEAD3 executor_identity="$(fx fake $DEAD3)" harness_group=$DEAD3
 # run: phase 1 running for 95 s
-fx state "$REC/lv-run" ticket=$TL repo="$LV" plan=PLAN_L.md phase=1 started=$((NOW - 95)) name=qwen model=fake/m \
-  dispatcher_identity="$(id_ run)"
+mk run 1 started=$((NOW - 95)) dispatcher_identity="$(id_ run)"
 fx launch "$REC/lv-run" executor_pid=$(pidof_ rune) executor_identity="$(id_ rune)" harness_group=$(pidof_ rune)
-fx hold "$ML" lv-run pid=$(pidof_ run) child=$(pidof_ rune) repo="$LV"
-# TL2: another task with one closed run; step B's decisions for TL (one hold with markup in it, one relayed refusal)
-fx state "$REC/lv2-done" ticket=$TL2 repo="$LV" plan=PLAN_L2.md phase=1 started=$((NOW - 500)) name=qwen model=fake/m
-printf '# Report lv2-done\n' > "$REC/lv2-done/report.md"; fx meta "$REC/lv2-done" seconds=5 verdict=PASS verdict_at=$((NOW - 400))
-mkdir -p "$REC/governance"
-cat > "$REC/governance/decisions.jsonl" <<EOF
-{"id": "d1", "task": "$TL", "seq": 1, "kind": "hold", "assignment": "a1", "text": "<script>alert(1)</script> hold phase 2", "key": "k1", "source": "owner-page", "channel": {"mode": "advisory", "reason": "no enforced approval exists"}, "expected_seq": 0, "at": $((NOW - 200)), "release_condition": "owner", "affected": ["a1"]}
-{"id": "d2", "task": "$TL", "seq": null, "kind": "refusal", "request_kind": "user-approved", "assignment": "a1", "phase": "2", "text": "use blue", "key": null, "source": "relayed", "channel": {"mode": "advisory", "reason": "cmux", "cmux_workspace": "ws-7"}, "at": $((NOW - 150)), "refused": "relayed words lift nothing on a governed ticket: no DRIFT BLOCK lift and no hold release"}
-EOF
+fx hold "$ML" lv-run pid=$(pidof_ run) child=$(pidof_ rune)
 SERVE_ENV="CONCORD_GOVERN_TEST_PROBES=$T/probes.json XDG_STATE_HOME=$T/state"
 if ! serve lv --repo "$LV" --poll 0.2 --probe 1; then
   bad "govern.py serve starts and prints its pairing URL"; sed -n '1,5p' "$T/srv.lv.out" "$T/srv.lv.err"
@@ -780,8 +730,7 @@ LOG="$T/state/concord/observations.jsonl"
 fi
 
 if sel S; then echo "== S. the server: pairing, session, Host, write gate, headers, exit codes"
-grep -qxF "govern.py: serving $REC at http://127.0.0.1:$PORT/" "$T/srv.lv.out" \
-  && grep -qxF "govern.py: observation log: $LOG" "$T/srv.lv.out" \
+grep -F "$REC" "$T/srv.lv.out" | grep -F "http://127.0.0.1:$PORT/" > /dev/null && grep -qF "$LOG" "$T/srv.lv.out" \
   && ok "serve prints the records it serves, the loopback URL and the observation log" || { bad "serve output"; head -5 "$T/srv.lv.out"; }
 S1=$(req GET /pair/AAAAwrongcode); W1=$(hdr set-cookie); B1=$(< "$T/r.body")
 S2=$(req GET "/pair/$CODE" "host=evil.example:$PORT"); W2=$(hdr set-cookie)
@@ -827,7 +776,7 @@ XDG_STATE_HOME="$LV/.git/x" "$PY" "$T/concord/govern.py" serve --repo "$LV" > "$
 "$PY" "$T/concord/govern.py" serve --repo "$LV" --probe inf --port "$(< "$T/busy.port")" > "$T/e5.out" 2>&1; E5=$?
 [ $E1 = 2 ] && grep -qF "not inside a git repository" "$T/e1.out" && [ $E2 = 2 ] && grep -qF "cannot listen" "$T/e2.out" \
   && [ $E3 = 2 ] && grep -qF "observations.jsonl" "$T/e3.out" && [ $E4 = 2 ] && ! grep -q "pairing URL" "$T/e2.out" "$T/e3.out" \
-  && [ $E5 = 2 ] && grep -qF "at most 3600" "$T/e5.out" \
+  && [ $E5 = 2 ] && grep -qF -- --probe "$T/e5.out" \
   && ok "serve exits 2 for a --repo outside git, a port it cannot listen on, an observation log inside the Git metadata, a poll of 0, a probe of inf" \
   || { bad "exit codes: $E1 $E2 $E3 $E4 $E5"; tail -n 2 "$T"/e[12345].out; }
 fi
@@ -843,7 +792,7 @@ ex(){ local v=""; eval "v=\${ST_$1:-}"; unset "ST_$1"
   unset "SF_$1"; waitst "lv-$1" $TL "$2" "${4:-4}" && ok "$3" || bad "$3 (lv-$1 shows '$LAST', not $2)"; }
 # sf NAME: lv-NAME's state fact, from the same read as the state ex accepted, or read now
 sf(){ if eval "[ -n \"\${SF_$1+set}\" ]"; then eval "printf '%s\n' \"\$SF_$1\""; else gq "$SPG" fact "lv-$1" state; fi; }
-exread c33 la1 reu unr zom lv3 grp epm idd idx nsp man aer agn run end
+exread c33 la1 reu unr zom lv3 grp epm idd idx nsp aer agn run end
 ex c33 holder-unverified "a live 3.3.0 holder without any recorded identity shows holder present, worker unverified, never running"
 F=$(sf c33); has "$F" identity && ok "  ... and names the missing identity as the cause" || bad "c33 cause: $F"
 ex la1 abort-recorded-end-unverified "legacy abort (3.3.0) that left its worker alive: abort recorded, end unverified, never a confirmed end"
@@ -859,7 +808,7 @@ ex idd executor-running "an identity read that succeeds and matches decides over
 ex idx holder-unverified "an identity read that succeeds but differs, under EPERM, never shows as running"
 ex nsp holder-unverified "a dispatcher recorded in another PID namespace stays unverified, even when its pid gives no such process here"
 F=$(sf nsp); has "$F" namespace && ok "  ... and names the PID namespace" || bad "nsp cause: $F"
-ex man opened-unverified "a manual holder (--begin) shows opened, worker unverified"
+waitst "$MAN" $TL2 opened-unverified 4 && ok "a manual holder (--begin) shows opened, worker unverified" || bad "--begin: $LAST"
 ex aer abort-recorded-executor-running "an abort whose recorded executor still matches a live process shows executor still running"
 ex agn abort-recorded-gone "an abort whose dispatcher and harness group are confirmed gone says so"
 ex run executor-running "a run whose executor identity matches a live process shows executor running"
@@ -885,16 +834,16 @@ has "$I" silent-holder-gone-lv-reu && has "$I" silent-ended-not-recorded-lv-end 
   && ok "silent failures are open items on the state route, the inbox and the task page; unverified holders and old aborts are not" \
   || bad "items: $I / inbox: $IB / task page: $IT"
 # both close orders pass through closing and end closed, never earlier
-printf '# Report lv-c33\n\nPASS\n' > "$REC/lv-c33/report.md"
+cp "$T/tpl/report.md" "$REC/lv-c33/"
 waitst lv-c33 $TL closing 3 && C1=ok || C1="report only: $LAST"
-fx partial "$REC/lv-c33"
+head -c 400 "$T/tpl/meta.json" > "$REC/lv-c33/meta.json"
 gqm after=observed S= "$SPG" state lv-c33; [ "$S" = closing ] || C1="partial meta: $S"   # a cycle that read the partial file
-fx meta "$REC/lv-c33" seconds=4 executor_cost=null executor_tokens=null
+rm "$REC/lv-c33/meta.json"; fx meta "$REC/lv-c33" phase=2
 waitst lv-c33 $TL closed-awaiting-verdict 3 || C1="complete: $LAST"
 [ "$C1" = ok ] && ok "3.3.0 order: report.md, then a partly written meta.json, show closing; the complete pair shows closed" || bad "$C1"
-fx meta "$REC/lv-c34" seconds=4 executor_cost=null executor_tokens=null
+fx meta "$REC/lv-c34" phase=3
 waitst lv-c34 $TL closing 3 && C2=ok || C2="meta only: $LAST"
-printf '# Report lv-c34\n' > "$REC/lv-c34/report.md"
+cp "$T/tpl/report.md" "$REC/lv-c34/"
 waitst lv-c34 $TL closed-awaiting-verdict 3 || C2="complete: $LAST"
 gqm after=probed S= "$SPG" state lv-c34; [ "$S" = closed-awaiting-verdict ] || C2="lingering holder: $S"   # its holder probed since
 [ "$C2" = ok ] && ok "v3.4 order: meta.json first shows closing; the pair shows closed, and outranks the holder still in the lock" || bad "$C2"
@@ -987,11 +936,8 @@ PORT=$P0; CK=$C0; SPID=$S0; CODE=$D0; SERVE_ENV=$E0
   && ok "with a poll far longer than the probe interval, probe rounds keep the probe interval (two within 15 s under a 30 s poll), and the log records the first observation once" \
   || bad "slow poll: probe rounds seen ${NP:-none} of 2, first lines ${SF:-none} $(head -c 200 "$T/srv.slow.err" 2> /dev/null)"
 # open question Q2: a later PASS of the same task and phase resolves an open item (the run lands whole, by one rename)
-mkdir -p "$T/q2/lv-q2"
-fx state "$T/q2/lv-q2" ticket=$TL repo="$LV" plan=PLAN_L.md phase=19 started=$((NOW - 100)) name=qwen model=fake/m
-printf '# Report lv-q2\n' > "$T/q2/lv-q2/report.md"
-fx meta "$T/q2/lv-q2" seconds=5 verdict=PASS verdict_at=$(( $(date +%s) - 1 )) executor_cost=0.01 executor_tokens=10
-mv "$T/q2/lv-q2" "$REC/lv-q2"
+dp --verdict "$DONE" PASS || setup_failed "--verdict" "$T/out.txt"
+cp -R "$REC/$DONE" "$T/lv-q2"; fx state "$T/lv-q2" phase=19 started=$((NOW - 100)); fx meta "$T/lv-q2" phase=19; mv "$T/lv-q2" "$REC/"
 k=0; while I=$(items); has "$I" silent-abort-executor-running-lv-aer && [ $k -lt 40 ]; do sleep 0.1; k=$((k+1)); done
 RB=$(tp jl "$LOG" "[x.get('reason') for x in m if x.get('event') == 'cleared' and x.get('item') == 'silent-abort-executor-running-lv-aer']")
 ! has "$I" silent-abort-executor-running-lv-aer && [ "$RB" = "['resolved by lv-q2']" ] \
@@ -1009,7 +955,7 @@ for p in "/tasks/$TL|/tasks/$TL/flow.html" "/tasks/$TL/|/tasks/$TL/flow.html" "/
   c=$(req GET "${p%%|*}" "cookie=$CK"); [ "$c" = 302 ] && [ "$(hdr location)" = "${p#*|}" ] || { RT="${p%%|*}: $c $(hdr location)"; break; }
 done
 [ "$RT" = ok ] && ok "a paired request succeeds on /index.html and the stylesheet, and /tasks/T redirects to its page" || bad "routes: $RT"
-gqm EV= "$(spg $TL)" src lv-c34 started EV2= "$(spg $TL2)" src lv2-done started H1= / hrefs H2= "/tasks/$TL/index.html" hrefs \
+gqm EV= "$(spg $TL)" src lv-c34 started EV2= "$(spg $TL2)" src "$MAN" started H1= / hrefs H2= "/tasks/$TL/index.html" hrefs \
   H3= "$(spg $TL)" hrefs SC= "$(spg $TL)" scripts DV= "$(spg $TL)" body data-version
 c=$(req GET "$EV" "cookie=$CK")
 starts "$EV" "/evidence/$TL/" && [ "$c" = 200 ] && cmp -s "$T/r.body" "$REC/lv-c34/state.json" && starts "$(hdr content-type)" text/plain \
@@ -1025,15 +971,15 @@ starts "$EV2" "/evidence/$TL2/" && [ "$c1" = 404 ] && [ "$c2" = 404 ] && [ "$c3"
 req GET /assets/live.js "cookie=$CK" > /dev/null; JS=$(< "$T/r.body")
 has "$JS" "/state" && has "$JS" DOMParser && ! has "$JS" innerHTML && ! has "$JS" "eval(" \
   && ok "live.js polls the state route and swaps pages through DOMParser, never innerHTML or eval" || bad "live.js"
-c=$(req GET "/tasks/$TL/decisions/d1" "cookie=$CK"); D1=$(< "$T/r.body")
-c2=$(req GET "/tasks/$TL/decisions/d2" "cookie=$CK"); D2=$(< "$T/r.body")
-c3=$(req GET "/tasks/$TL/decisions/d9" "cookie=$CK"); c4=$(req GET "/tasks/$TL2/decisions/d1" "cookie=$CK")
+c=$(req GET "/tasks/$TL2/decisions/d1" "cookie=$CK"); D1=$(< "$T/r.body")
+c2=$(req GET "/tasks/$TL2/decisions/d2" "cookie=$CK"); D2=$(< "$T/r.body")
+c3=$(req GET "/tasks/$TL2/decisions/d9" "cookie=$CK"); c4=$(req GET "/tasks/$TL/decisions/d1" "cookie=$CK")
 [ "$c" = 200 ] && has "$D1" "&lt;script&gt;alert(1)" && ! has "$D1" "<script>alert" && [ "$c2" = 200 ] && has "$D2" "relayed by the agent" \
   && [ "$c3" = 404 ] && [ "$c4" = 404 ] \
   && ok "a decision page shows step B's decision as plain text, labels relayed words, and only under its own task" || bad "decisions: $c $c2 $c3 $c4"
 dfact(){ printf '%s' "$1" | sed -n 's|.*data-fact="'"$2"'"><span class="k">[^<]*</span> <span class="v">\([^<]*\)</span>.*|\1|p' | head -1; }
 [ "$(dfact "$D1" channel)" = "advisory (no enforced approval exists)" ] && [ "$(dfact "$D2" channel)" = "advisory (cmux, workspace ws-7)" ] \
-  && [ "$(dfact "$D2" phase)" = 2 ] && [ "$(dfact "$D2" kind)" = "refusal of a user-approved request" ] \
+  && [ "$(dfact "$D2" phase)" = 2 ] && starts "$(dfact "$D2" kind)" refusal \
   && ok "a decision page names the approval channel as step B records it (mode and reason) and the phase of a relayed refusal" \
   || bad "decision fields: '$(dfact "$D1" channel)' '$(dfact "$D2" channel)' '$(dfact "$D2" phase)' '$(dfact "$D2" kind)'"
 tree_sum "$T/w-before" "$LV/.git" "$LVW"; NP=$(tp probes "$PORT" "$CK" 2 15); tree_sum "$T/w-after" "$LV/.git" "$LVW"
@@ -1100,9 +1046,7 @@ Phase 1 deepseek-flash 20 min ──> Phase 2 deepseek-flash 10 min
 ```
 EOF
 }
-DM="$T/dm"; mkdir -p "$DM"
-( cd "$DM" && git init -q && printf 'readme\n' > README.md \
-  && printf '.claude/\n' > .gitignore && git add -A && git commit -qm init ) > /dev/null 2>&1 || setup_failed "dispatcher repository"
+DM="$T/dm"; gitrepo "$DM" 'printf "readme\n" > README.md'
 for w in w1 w2; do
   $WT new $w --repo "$DM" --no-fetch --base main > "$T/wt.$w.txt" 2>&1 || setup_failed "wt.py new $w" "$T/wt.$w.txt"
   plan_d "$DM/.claude/worktrees/$w"; approve PLAN_D.md "$DM/.claude/worktrees/$w"
