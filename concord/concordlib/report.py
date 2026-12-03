@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .plan import (approval_text, est_after, governed, parse_executor, parse_files, parse_word, phase_spans,
                    plan_number, plan_section, verified_hash)
-from .records import pr_evaluations, pr_key, read_jsonl, run_records
+from .records import pr_key, read_jsonl, run_records
 from .rules import (_flat, acceptance_expect, acceptance_tally, counted_run, phase_states, run_open, superseded,
                     verdict_word)
 from .base import (INDEX, PR_TIMEOUT, TEST_PATH, _trim, die, extract_phase, read_plan, repo_root, run_git, runs_root,
@@ -21,7 +21,7 @@ from .decisions import GOVERN_REFUSED, derive, report_governance, ticket_governe
 from .schema import GATE_SEVERITIES, REVIEW_SEVERITIES
 from .prgate import pr_entries, pr_finding_resolution, pr_with_origin
 from .review import phase_review_gaps
-from .prreview import head_sources, pr_current_head, settle_pr_head
+from .prreview import head_sources, judge_pr
 from .verdicts import unreadable_runs
 
 
@@ -395,18 +395,22 @@ def waiting_runs(root, records, der):
                    f"--abort {rid} once no executor runs it)") for rid in unreadable_runs(root)]
 
 
-def settled_prs(repo, root, base):
-    """(prs, tips, covered): the PRs that hold the plan's commits, each one's current head, settled as --pr-status
-    settles it (a finding is open there or not), and the runs whose reviews the newest judgment of a PR stands for,
-    while it says REVIEWED for that head."""
-    prs, tips, covered = report_prs(repo, root, base), {}, set()
-    for n, s in prs:
-        tips[n, s] = settle_pr_head(repo, n, s or None, "headRefOid", lambda _i: pr_current_head(repo, n, s, "report"),
-                                    fatal=False)
-        judged = [e for e in pr_evaluations(root, n, s) if e.get("word") in ("REVIEWED", "UNREVIEWED", "FINDINGS OPEN")]
-        if judged and judged[-1]["word"] == "REVIEWED" and judged[-1].get("head") == tips[n, s][0]:
-            covered |= set(judged[-1].get("runs") or [])
-    return prs, tips, covered
+def judged_prs(repo, root, base):
+    """{(number, slug): judge_pr's answer} for each PR that holds the plan's commits: what --pr-status says about it now.
+    The report saves no evaluation."""
+    return {(n, s): judge_pr(repo, root, n, s or None, s, pr_entries(root, n, s), fatal=False)
+            for n, s in report_prs(repo, root, base)}
+
+
+def coverage_section(judged):
+    """What the PR gate says about each PR of the ticket (`judged`, judged_prs), under the diff identity it speaks of."""
+    lines = ["", "## Review coverage", ""]
+    for (n, s), (evaluation, said, _tip, _covers) in judged.items():
+        e = evaluation or {}
+        lines.append(f"- PR {n}" + (f" ({_flat(s)})" if s else "") + f": head {(e.get('head') or 'not settled')[:12]}, base "
+                     f"{_flat(e.get('base') or 'unknown')}, merge base {(e.get('merge_base') or 'not computed')[:12]}")
+        lines += [f"  - {_flat(line.strip())}" for line in said]
+    return lines if judged else []
 
 
 def phase_row(number, records, changed, der):
@@ -564,18 +568,20 @@ def cmd_report(args):
     entry = (load_drift(root).get("tickets") or {}).get(tid) or {}
     changed = {n: detail for n, (word, detail) in phase_states(root, approved, rev and rev["n"], runs, gov=der).items()
                if word == "CHANGED"}
-    prs, tips, covered = settled_prs(repo, root, entry.get("base"))
+    judged = judged_prs(repo, root, entry.get("base"))
+    covered = {run for _e, _l, _t, covers in judged.values() if covers and covers["word"] == "REVIEWED"
+               for run in covers["runs"]}
     lines = [f"# Test report: {ticket}", ""]
     lines += ["## Overrides", ""] + report_overrides(repo, root, runs, changed, covered) + [""]
-    lines += phases_section(root, approved, runs, changed, der)
+    lines += phases_section(root, approved, runs, changed, der) + coverage_section(judged)
     lines += ["", "## Test plan", ""] + (plan_section(approved, "Test plan") or ["none in the plan"])
     lines += test_lines_section(repo, entry.get("base") or "HEAD", plan_rel, approved)
 
     legacy = [ledger_key({"plan": plan_rel})] if any(not st.get("ticket") for st, _ in runs) else []   # 3.0.x runs' ledger
     by_key = {key: [f for f in load_ledger(root, key)["findings"] if isinstance(f, dict)]
-              for key in [ledger_key({"plan": plan_rel, "ticket": tid})] + legacy + [pr_key(n, s) for n, s in prs]}
+              for key in [ledger_key({"plan": plan_rel, "ticket": tid})] + legacy + [pr_key(n, s) for n, s in judged]}
     lines += review_section(by_key)
-    outcomes, fixed_ids = finding_outcomes(repo, root, prs, tips, by_key)
+    outcomes, fixed_ids = finding_outcomes(repo, root, judged, {pr: tip for pr, (_e, _l, tip, _c) in judged.items()}, by_key)
     if outcomes:
         lines += ["", "## Finding outcomes", ""] + outcomes
     lines += open_items_section([f for findings in by_key.values() for f in findings

@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-from .records import pr_key
+from .records import pr_evaluations, pr_key
 from .base import PR_TIMEOUT, die, git, load_conf, repo_root, run_git, runs_root
 from .executors import norm
 from .store import ledger_text, load_ledger, write_meta
@@ -19,9 +19,9 @@ from .gates import repo_notes
 from .diffs import (OPAQUE_DIFF, REVIEW_DIFF_CAP, binary_diff_note, blob_text, diff_names, extract_head_tree,
                     filter_pr_files, is_binary_change, pr_cap_exit, reviewer_git_diff)
 from .schema import DELTA_SEVERITIES, GATE_SEVERITIES
-from .prgate import (delta_hunks, enter_outside_findings, is_ancestor, outside_findings, pr_attributable_runs,
-                     pr_delta_base, pr_entries, pr_evaluation, pr_files_at, pr_finding_listed, pr_needed_tiers,
-                     pr_open_findings, pr_plan_texts, pr_state, print_pr_state, save_pr_evaluation)
+from .prgate import (delta_hunks, enter_outside_findings, is_ancestor, judge_head, outside_findings,
+                     pr_attributable_runs, pr_delta_base, pr_entries, pr_evaluation, pr_files_at, pr_finding_listed,
+                     pr_needed_tiers, pr_open_findings, pr_plan_texts, pr_state, save_pr_evaluation)
 from .review import ledger_block, resolve_review_model, run_model_review, write_packet
 
 
@@ -579,10 +579,46 @@ def fix_block_text(repo, root, h0, head, changed):
     return pieces
 
 
+def judge_pr(repo, root, n, asked, slug, entries, fatal=True):
+    """The one judgment of PR n that --pr-status prints and --report shows, as (evaluation, lines, tip, covers). tip is
+    settle_pr_head's answer; the evaluation is None while gh and the pull ref do not agree on the head. An open PR whose
+    merge base with gh's base branch can be computed is judged now (judge_head), and covers, the judgment that may stand
+    for the reviews of the runs it names, is that evaluation. Any other PR is not judged again: a line shows the newest
+    saved judgment of a diff (a record with a merge base) as historical, and covers is that record only for a merged PR
+    whose head and base branch it judged. Without `fatal`, a gh that fails leaves the head unverified."""
+    base_ref = f"refs/review/statusbase{n}-{os.getpid()}"
+    try:
+        tip = settle_pr_head(repo, n, asked, "baseRefName,headRefOid,state",
+                             lambda _i: pr_current_head(repo, n, slug, "status"), fatal=fatal)
+        current, why, info, gh_head, fetched = tip
+        base, state, mb = (info.get("baseRefName") or "").strip(), pr_state(info), ""
+        if state == "OPEN" and not why:
+            if base and fetch_quiet(repo, f"refs/heads/{base}", base_ref, pr_remote(repo, slug) or "origin"):
+                res = run_git(["merge-base", base_ref, current], repo, timeout=PR_TIMEOUT)
+                mb = res.stdout.strip() if res.returncode == 0 else ""
+            if mb:
+                evaluation, lines = judge_head(repo, root, n, slug, current, base, mb, entries)
+                return evaluation, lines, tip, evaluation
+    finally:
+        delete_ref(repo, base_ref)
+    saved = next((e for e in reversed(pr_evaluations(root, n, slug)) if e.get("merge_base")), None)
+    historical = "last judgment on record, historical: " + (
+        f"{saved['line']} (judged {saved['at']} at head {saved['head'][:8]}, base {saved['base']}, merge base "
+        f"{saved['merge_base'][:8]})" + (f"; {saved['graded']}" if saved.get("graded") else "") if saved else "none")
+    if why:
+        return None, [f"HEAD {why.upper()}: {head_sources(n, gh_head, fetched)}; no head judged: run again in a moment",
+                      historical], tip, None
+    word, line = (("NOT OPEN", f"NOT OPEN (the PR is {state}; the gate judges an open PR)") if state != "OPEN" else
+                  ("UNREVIEWED", "UNREVIEWED (the diff identity cannot be computed: the PR head or the base branch "
+                                 f"{base or '?'} is not available here)"))
+    merged = saved and state == "MERGED" and (saved["head"], saved["base"]) == (current, base)
+    return (pr_evaluation(n, slug, current, base, "", "", 1, word, line),
+            [f"CURRENT HEAD {current[:8]}: {line}", historical], tip, saved if merged else None)
+
+
 def cmd_pr_status(args):
-    """List the recorded reviews of a PR and the gate state of its current head: exit 0 only when it is REVIEWED.
-    The head is judged only when settle_pr_head sees gh and the pull ref agree; otherwise HEAD UNSETTLED or HEAD
-    UNVERIFIED and exit 75."""
+    """List the recorded reviews of a PR and the gate state of its current head (judge_pr): exit 0 only when it is
+    REVIEWED, 75 while the head is HEAD UNSETTLED or HEAD UNVERIFIED. Each evaluation is saved."""
     repo = repo_root(args.repo or os.getcwd())
     root = runs_root(repo)
     n, asked = parse_pr(args.pr_status)
@@ -594,42 +630,9 @@ def cmd_pr_status(args):
         since = f" since {str(meta.get('since'))[:8]}" if meta.get("since") else ""
         print(f"  {e.get('reviewer')} [{meta.get('tier')}] head {str(meta.get('head'))[:8]} verdict {e.get('verdict')} "
               f"blockers {e.get('blockers')} ({e.get('report', '')}){since}")
-    base_ref = f"refs/review/statusbase{n}-{os.getpid()}"
-    remote = pr_remote(repo, slug) or "origin"
-    try:
-        current, why, info, gh_head, fetched = settle_pr_head(
-            repo, n, asked, "baseRefName,headRefOid,state", lambda _i: pr_current_head(repo, n, slug, "status"))
-        base_branch = (info.get("baseRefName") or "").strip()
-        if why:
-            print(f"HEAD {why.upper()}: {head_sources(n, gh_head, fetched)}; no head judged: run again in a moment")
-            return HEAD_UNSETTLED
-        if pr_state(info) != "OPEN":
-            line = f"NOT OPEN (the PR is {pr_state(info)}; the gate judges an open PR)"
-            print(f"CURRENT HEAD {current[:8]}: {line}")
-            save_pr_evaluation(root, n, slug, pr_evaluation(n, slug, current, base_branch, "", "", 1, "NOT OPEN", line))
-            return 1
-        mb = ""
-        if base_branch and fetch_quiet(repo, f"refs/heads/{base_branch}", base_ref, remote):
-            res = run_git(["merge-base", base_ref, current], repo, timeout=PR_TIMEOUT)
-            mb = res.stdout.strip() if res.returncode == 0 else ""
-        if not mb:
-            line = (f"UNREVIEWED (the diff identity cannot be computed: the PR head or the base branch "
-                    f"{base_branch or '?'} is not available here)")
-            print(f"CURRENT HEAD {current[:8]}: {line}")
-            save_pr_evaluation(root, n, slug, pr_evaluation(n, slug, current, base_branch, "", "", 1, "UNREVIEWED",
-                                                           line))
-            return 1
-        files = pr_files_at(repo, mb, current)
-        if not files:
-            line = f"NO CHANGES (no file differs from the merge base {mb[:8]}: nothing to review)"
-            print(f"CURRENT HEAD {current[:8]}: {line}")
-            save_pr_evaluation(root, n, slug, pr_evaluation(n, slug, current, base_branch, mb, "", 1, "NO CHANGES",
-                                                           line))
-            return 1
-        ranks, runs = pr_attributable_runs(repo, root, mb, current)
-        code, evaluation = print_pr_state(repo, root, n, slug, current, base_branch, mb, files,
-                                          pr_needed_tiers(repo, files, ranks), entries, runs)
-        save_pr_evaluation(root, n, slug, evaluation)
-        return code
-    finally:
-        delete_ref(repo, base_ref)
+    evaluation, lines, _tip, _covers = judge_pr(repo, root, n, asked, slug, entries)
+    print("\n".join(lines))
+    if evaluation is None:
+        return HEAD_UNSETTLED
+    save_pr_evaluation(root, n, slug, evaluation)
+    return evaluation["exit"]

@@ -21,10 +21,12 @@
 # raised it before the current diff. (15) A PR packet names a read-only copy of the committed tree of the reviewed head
 # (no export attributes) as the repository to read, and a direct review runs inside that copy. (21) --pr-status records
 # each evaluation of a head in the PR's status log, and the view shows the newest, current until a newer head is reviewed.
+# (22) --report says about a PR what --pr-status says now, and lets only a current or a merged judgment stand for a run's
+# reviews; where neither judges, both show the saved judgment as historical, with its own time.
 # No network: fake gh, fake qwen reviewer and executor, a local bare repository as the remote.
 # Run: bash ~/.claude/concord/tests/prgate_test.sh [SECTION...]   (exit 0 = every check passed; SECTION numbers run
 # those sections only, --sections prints them all; run_all.sh starts the suite in parts this way)
-. "$(dirname "$0")/lib.sh"; sections "1 2 3 4 5 7 8 9 11 12 13 14 15 16 17 18 19 20 21" "$@"; fixture govern.py
+. "$(dirname "$0")/lib.sh"; sections "1 2 3 4 5 7 8 9 11 12 13 14 15 16 17 18 19 20 21 22" "$@"; fixture govern.py
 ! sel 16 || sel 13 || { echo "section 16 needs section 13 (PR 113 and PLAN_R13)"; exit 2; }
 . "$SRC/tests/lib_pr.sh"; origin 'printf "readme\n" > README; printf "c = 1\n" > core.py; printf "o = 1\n" > old.py; printf "d = 1\n" > docs.txt; printf "x = 1\n" > m.py'
 NOTES="$T/concord/repo-notes/clone.md"
@@ -43,6 +45,19 @@ mfinding(){ answer "$4" "{\"severity\": \"$1\", \"path\": \"$2\", \"line\": 1, \
 resolves(){ printf 'REVIEW-JSON\n{"findings": [], "clauses": [], "tests": [], "verdict": "CLEAN", "resolutions": [{"finding": "%s", "fixed": "yes", "evidence": "%s"}]}\nEND-REVIEW-JSON\n' "$1" "$2" > "$3"; }
 # forkpr N SHA FILE TEXT: a new commit on top of SHA (a commit of the clone), pushed as PR N's head in place of the old head
 forkpr(){ git -C "$C" checkout -q --detach "$2"; push "$1" "fork $1" "$3" "$4"; }
+# ticket N FILES ACTIONS [MORE]: a ticket whose one phase (Risk: medium) the fake executor ran and passed on the branch tN off
+# main, and PR N of that branch into the new branch baseN; MORE, a shell command, changes the PR in a commit after the run's.
+# The checkout stays on tN, where --report finds the PR. RUNID is the run.
+ticket(){ local n=$1 files=$2 actions=$3 more=${4:-}
+  mkdir -p "$C/.claude"; printf '# Plan\nTier: S\n## Phase 1 - run %s\nExecutor: deepseek-flash\nRisk: medium\nPurpose: p\nFiles: %s\nAcceptance:\n- `true`\n' \
+    "$n" "$files" > "$C/.claude/PLAN_$n.md"
+  ( cd "$C" && git checkout -q main && git push -q origin "main:refs/heads/base$n" && git checkout -qb "t$n" ) || setup_failed "branch t$n"
+  approve ".claude/PLAN_$n.md" "$C"
+  FAKE_ACTIONS="$actions" $DP 1 --plan ".claude/PLAN_$n.md" --via qwen --model fake/m --no-baseline --repo "$C" > "$T/out.txt" 2>&1; RUNID=$(rid)
+  { [ -n "$RUNID" ] && $DP --verdict "$RUNID" PASS --repo "$C" > "$T/v.txt" 2>&1; } || setup_failed "the run of ticket $n" "$T/out.txt"
+  ( cd "$C" && git add -A && git commit -qm "run $n" && { [ -z "$more" ] || { sh -ec "$more" && git add -A && git commit -qm "after run $n"; }; } \
+    && git push -qf origin "HEAD:refs/pull/$n/head" ) || setup_failed "the commits of PR $n"
+  prjson "$n" "base$n"; }
 
 if sel 1; then
 echo "== 1 a provider refusal is no review"
@@ -735,6 +750,52 @@ printf '%s\n' "$V1" | grep -F "REVIEWED at medium for head ${H1:0:8}" | grep -q 
 pushpr 221 s.py 's = 2210'; opus 221 medium concord:reviewer-opus55 "$T/clean.txt"; V2=$(prview)
 printf '%s\n' "$V2" | grep -F "REVIEWED at medium for head ${H1:0:8}" | grep -q stale \
   && ok "21 after a review of a newer head, the view marks that evaluation stale" || bad "21 view after a newer head's review: '$V2'"
+fi
+
+if sel 22; then
+echo "== 22 the report says about a PR what --pr-status says now; where neither judges, both show the saved judgment as historical"
+ticket 222 f222.py "echo 'f = 222' > f222.py" "echo 'n = 222' > n222.txt"; GAP22="- phase 1 (run $RUNID) not reviewed"
+LOG22="$RUNS/ledger/pr222.status.jsonl"; AT22="no judgment yet"
+historical(){ grep -F "last judgment on record, historical: " | grep -F "REVIEWED at medium" | grep -cF -- "$AT22"; }
+# both EVENT HEADLINE "GAP SAVED SAVED": after EVENT the report, which judges by itself and saves no record, shows the headline
+# that --pr-status prints next (it holds HEADLINE), the run's gap line (gap or none), and the saved REVIEWED with its own time
+# (1 or 0, in the report and in the status)
+both(){ local rep head cov gap=none n0 got
+  n0=$(cat "$LOG22" 2> /dev/null | wc -l)
+  $DP --report --plan .claude/PLAN_222.md --repo "$C" > "$T/rep22.txt" 2>&1; rep=$(after report: "$T/rep22.txt"); [ -f "$rep" ] || rep=/dev/null
+  [ "$(cat "$LOG22" 2> /dev/null | wc -l)" = "$n0" ] || bad "22 $1: the report saved a status record"
+  cov=$(sed -n '/^## Review coverage/,/^## Test plan/p' "$rep"); ! grep -qF -- "$GAP22" "$rep" || gap=gap
+  st 222; head=$(grep -E '^(CURRENT )?HEAD ' "$T/out.txt"); [ -n "$head" ] || head=$2       # without gh the status ends before one
+  got="$(printf '%s\n' "$cov" | grep -cF -- "$head") $gap $(printf '%s\n' "$cov" | historical) $(historical < "$T/out.txt")"
+  case "$head" in *"$2"*) [ "$got" != "1 $3" ] || { ok "22 $1"; return; };; esac
+  bad "22 $1: status '$head'; its headline in the report, gap line, saved judgment in the report and in the status: '$got', want '1 $3'"; }
+opus 222 medium concord:reviewer-opus55 "$T/clean.txt"
+both "REVIEWED: the report shows the headline and drops the run's gap line" "REVIEWED at medium" "none 0 0"
+NG22=$(grep '^NOT GRADED: ' "$T/out.txt")
+[ -n "$NG22" ] && $DP --report --plan .claude/PLAN_222.md --repo "$C" > "$T/rep22.txt" 2>&1 \
+  && sed -n '/^## Review coverage/,/^## Test plan/p' "$(after report: "$T/rep22.txt")" | grep -F -- "$NG22" > /dev/null \
+  && ok "22 REVIEWED at a head that no run passed: the report shows the NOT GRADED line too, as the status prints it" || bad "22 NOT GRADED beside REVIEWED: status '$NG22'"
+git -C "$C" push -q origin "main:refs/heads/other222"; prjson 222 other222
+both "retargeted, the head and the merge base unchanged: UNREVIEWED, and the gap line is back" ": UNREVIEWED" "gap 0 0"
+git -C "$C" push -qf origin "t222^:refs/heads/base222"; prjson 222 base222
+both "the base branch took the PR's first commit (another merge base): UNREVIEWED, and the gap line stands" ": UNREVIEWED" "gap 0 0"
+git -C "$C" push -qf origin "main:refs/heads/base222"; st 222; has "REVIEWED at medium" || setup_failed "PR 222 is not REVIEWED again" "$T/out.txt"
+tail -1 "$LOG22" > "$T/j22.json"; AT22=$(mj "$T/j22.json" 'm["at"]')
+$DP --review-pr 222 --packet --tier medium --repo "$C" > "$T/out.txt" 2>&1; LATE22=$(pkt); [ -n "$LATE22" ] || setup_failed "a packet of the open PR 222" "$T/out.txt"
+prjson 222 base222 ', "state": "CLOSED"'
+both "CLOSED: an older REVIEWED is historical and covers nothing" "NOT OPEN (the PR is CLOSED" "gap 1 1"
+prjson 222 gone222
+both "a base branch that cannot be read: not judged, the saved judgment is historical and covers nothing" "the diff identity cannot be computed" "gap 1 1"
+mv "$T/pr222.json" "$T/pr222.away"
+both "gh unavailable: the report says HEAD UNVERIFIED and shows the saved judgment, which covers nothing" "HEAD UNVERIFIED" "gap 1 0"
+prjson 222 other222 ', "state": "MERGED"'
+both "MERGED into another base branch than the judged one: the saved judgment covers nothing" "NOT OPEN (the PR is MERGED" "gap 1 1"
+prjson 222 base222 ', "state": "MERGED"'
+both "MERGED at the judged head and base branch: the saved judgment stands for the run's reviews" "NOT OPEN (the PR is MERGED" "none 1 1"
+answer "$T/late22.txt" "$(finding BLOCKER f222.py)"; sign "$T/late22.txt" "$LATE22"
+$DP --review-record "$(basename "$(dirname "$LATE22")")" --reviewer concord:reviewer-opus55 --file "$T/late22.txt" --repo "$C" > "$T/out.txt" 2>&1 || setup_failed "the late BLOCKER" "$T/out.txt"
+both "a BLOCKER recorded for the merged head changes neither the saved judgment nor its time" "NOT OPEN (the PR is MERGED" "none 1 1"
+git -C "$C" checkout -q main
 fi
 
 [ $((pass + fail)) -gt 0 ] || { echo "no check ran (sections:$SEL)"; exit 1; }
