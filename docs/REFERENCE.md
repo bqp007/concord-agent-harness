@@ -132,7 +132,7 @@ Every FAIL verdict takes a cause with `--cause`. A FAIL recorded without one is 
 | `concord/REVIEW.md` | `~/.claude/concord/` | The review task: three closed questions, severities, the REVIEW-JSON format |
 | `concord/*.conf` | `~/.claude/concord/` (kept if present) | Model registry and billing routes, harness settings, worktree links, prose style |
 | `concord/tests/` | `~/.claude/concord/tests/` | The regression suites; `run_all.sh` runs them in parallel with a fake HOME |
-| `adapters/claude-code/` | Claude Code, as the `concord` plugin | `/concord:run` (execute or delegate mode), the skills `concord:design-review`, `concord:plan`, `concord:verify-plan`, `concord:lean-testing` and `concord:review-change`, the wrappers `/concord:plan-then-delegate` and `/concord:delegate`, `/concord:rules-review`, and the implementer, verifier and reviewer agents; also four hook rules (`install.sh --repo`), and the CLAUDE.md rules block and settings keys the installer writes |
+| `adapters/claude-code/` | Claude Code, as the `concord` plugin | `/concord:run` (execute or delegate mode), the skills `concord:design-review`, `concord:plan`, `concord:verify-plan`, `concord:lean-testing` and `concord:review-change`, the wrappers `/concord:plan-then-delegate` and `/concord:delegate`, `/concord:rules-review`, and the implementer, verifier and reviewer agents; also four hook rules (`install.sh --repo`), and the settings keys the installer writes |
 | `scripts/demo.sh`, `examples/` | Nowhere | The credential-free demo and its plan |
 | `scripts/figures.py` | Nowhere | Writes the dark twin of each figure, the wordmark and the demo card from its light SVG by swapping every color for its dark token. `--check` fails when a twin is missing, stale or has no light file, or a light SVG uses a color outside the token table. After editing a figure, run `python3 scripts/figures.py --write` |
 | `site/` | Nowhere; GitHub Pages serves it | The website: `index.html`, the explainer that plays one ticket's loop step by step, and `map/index.html`, the interactive map of every command, skill, agent and record, which reads its data from `map/data.js` |
@@ -143,7 +143,7 @@ Every FAIL verdict takes a cause with `--cause`. A FAIL recorded without one is 
 
 ## The four outcomes
 
-The rules block that the installer writes into `~/.claude/CLAUDE.md` holds four outcomes firm and leaves the decomposition, the executors and the order to the planner within the approved scope:
+`/concord:run` holds four outcomes firm and leaves the decomposition, the executors and the order to the planner within the approved scope:
 
 - **Governance.** The owner settles consequential behavior and architecture decisions, however small the change; review judges the design that was approved.
 - **Testing.** Every changed behavior and path is accounted for; a test stays when it catches a failure the rest of the suite would miss where it matters.

@@ -2,9 +2,10 @@
 # Install the Concord dispatcher into $CLAUDE_HOME (default ~/.claude). Re-runnable: code refreshed, dropped
 # suites removed, user configs and hand-edited files kept, replaced files backed up first (never pruned).
 # --link (default): dispatcher in concord/, commands, agents and skills symlinked in (skill <n> as skills/concord:<n>;
-#   Claude Code names a linked skill after its folder, so it is /concord:<n> in both modes), the rules merged into CLAUDE.md
-#   between <!-- concord:begin --> and <!-- concord:end -->, the settings keys merged into settings.json.
-# --plugin: remove those links, print the marketplace commands; the CLAUDE.md block names the agents concord:<name>.
+#   Claude Code names a linked skill after its folder, so it is /concord:<n> in both modes), the settings keys merged into
+#   settings.json.
+# --plugin: remove those links, print the marketplace commands.
+# CLAUDE.md is the user's: no mode reads, backs up or writes it.
 # --allow-git-network: add sandbox.excludedCommands entries so gh, git push, git fetch, git pull and git clone run outside
 #   Claude Code's sandbox in every project.
 # A run that stops after it wrote something names what it wrote (the backup folder keeps what it replaced).
@@ -42,9 +43,6 @@ command -v opencode >/dev/null 2>&1 \
   || echo "warning: opencode not on PATH; OpenCode executors will not run until it is installed" >&2
 AGENTS="implementer implementer-opus48 reviewer-opus55 reviewer-delta plan-verifier"
 SKILLS=""; for d in "$A"/skills/*/; do [ -f "${d}SKILL.md" ] && SKILLS="$SKILLS $(basename "$d")"; done   # every shipped skill directory
-# The headings the Concord block has had: the one it ships now and the one before 3.2.0. A CLAUDE.md line equal to one
-# of them, outside the markers, is a Concord block without markers; a heading that only starts the same way is not.
-HEADS="$(grep -m1 '^# ' "$A/CLAUDE.md")$NL# Default workflow: plan, then delegate"
 
 # Every write is logged in WROTE as the line it prints (say) or, for the link manifest, silently (wrote). A run that exits
 # non-zero after a write names those writes on stderr, the files copied into $DEST/concord counted rather than listed.
@@ -72,15 +70,14 @@ put() { if [ "${3:-}" = keep ] && [ -e "$2" ]; then
   if [ "$DRY" = 1 ]; then echo "would copy $2"; return 0; fi
   mkdir -p "$(dirname "$2")"; cp -p "$1" "$2"; say "copy $2"; }
 
-# Nothing is written before settings.json merges and the CLAUDE.md markers pair: a refusal leaves the installation as it
-# was. A settings file the merge cannot read (not a JSON object, or `hooks` or another merged key of another shape than the
-# merge reads) stops the install here. This run only validates; install_settings merges again from the file as it is at
-# write time, so an edit made in between is kept, and stops with the same message if the edit broke the file. The CLAUDE.md
-# markers are checked here only: install_claude_md checks them again when it writes that file.
+# Nothing is written before settings.json merges: a refusal leaves the installation as it was. A settings file the merge
+# cannot read (not a JSON object, or `hooks` or another merged key of another shape than the merge reads) stops the install
+# here. This run only validates; install_settings merges again from the file as it is at write time, so an edit made in
+# between is kept, and stops with the same message if the edit broke the file.
 settings_py() {   # $1 = check (validate and report kept hooks) or write (merge and replace settings.json)
-python3 -B -I - "$1" "$DEST/settings.json" "$DEST/CLAUDE.md" "$A/settings.snippet.json" "$DEST" "$HEADS" "$GITNET" <<'PY'
+python3 -B -I - "$1" "$DEST/settings.json" "$A/settings.snippet.json" "$DEST" "$GITNET" <<'PY'
 import json, os, re, shutil, sys
-mode, settings, md, snippet, dest, heads, gitnet = sys.argv[1:8]
+mode, settings, snippet, dest, gitnet = sys.argv[1:6]
 def refuse(msg):
     if mode == "write":
         sys.exit(f"error: {settings} {msg}; settings.json was left as it was; fix or move it, then run install.sh again")
@@ -176,17 +173,6 @@ if os.path.exists(snippet):
         except OSError as exc:
             if os.path.exists(tmp): os.unlink(tmp)
             refuse(f"could not be written ({exc.strerror or exc})")
-if mode == "check" and os.path.exists(md):
-    B, E = "<!-- concord:begin -->", "<!-- concord:end -->"
-    old = open(md).read().split("\n")
-    nb, ne = old.count(B), old.count(E)
-    heading = any(l.rstrip() in heads.split("\n") for l in old)
-    if (nb, ne) == (0, 0) and heading:
-        sys.exit(f"error: {md} holds a Concord block with no markers; install.sh cannot tell where it ends. Wrap it between "
-                 f"{B} and {E} by hand (or delete it), then run install.sh again (nothing written)")
-    if (nb, ne) != (0, 0) and not ((nb, ne) == (1, 1) and old.index(B) < old.index(E)):
-        sys.exit(f"error: {md} has {nb} begin and {ne} end Concord markers; fix them by hand, then run install.sh again "
-                 "(nothing written)")
 PY
 }
 settings_py check || exit 2
@@ -257,51 +243,6 @@ else
 fi
 retire
 write_manifest
-
-# CLAUDE.md: keep the Concord rules between the markers and replace that block where it stands; a file with
-# unpaired markers, or a Concord block without markers, is refused untouched; a symlinked CLAUDE.md is written through; the file is backed up first.
-# The new text goes to a temporary file beside the real one, which then replaces it: a failed write leaves CLAUDE.md as it was.
-# --link names the agents <name>; --plugin names them concord:<name>. The block names the home it is installed to: ~/.claude,
-# or the CLAUDE_HOME path.
-install_claude_md() { local md="$DEST/CLAUDE.md"
-  if [ "$DRY" = 1 ]; then echo "would update $md"; return 0; fi
-  mkdir -p "$DEST"; [ -e "$md" ] && backup_into "$md" CLAUDE.md
-  python3 -B -I - "$A/CLAUDE.md" "$md" "$MODE" "$HEADS" "$DEST" "${HOME:-}" <<'PY' || exit 2
-import os, re, shutil, sys
-src, md, mode, heads, dest, home = sys.argv[1:7]
-B, E = "<!-- concord:begin -->", "<!-- concord:end -->"
-block = open(src).read().rstrip("\n").split("\n")
-if not home or os.path.normpath(dest) != os.path.normpath(os.path.join(home, ".claude")):
-    block = [l.replace("~/.claude", os.path.normpath(dest)) for l in block]
-if mode == "plugin":
-    block = [re.sub(r"`(reviewer-opus55|reviewer-delta|plan-verifier|implementer-opus48|implementer)`", r"`concord:\1`", l) for l in block]
-    block = ["- Agent names: the concord plugin provides Concord's agents as `concord:reviewer-opus55`, "
-             "`concord:reviewer-delta`, `concord:plan-verifier`, `concord:implementer-opus48` and `concord:implementer`." if l.startswith("- Agent names:") else l for l in block]
-old = open(md).read().split("\n") if os.path.exists(md) else []
-if old and old[-1] == "":
-    old.pop()
-nb, ne = old.count(B), old.count(E)
-if (nb, ne) == (0, 0) and any(l.rstrip() in heads.split("\n") for l in old):   # the preflight refuses this first
-    sys.exit(f"error: {md} holds a Concord block with no markers; wrap it in the markers by hand (left untouched)")
-elif (nb, ne) == (0, 0):
-    new = old + block
-elif (nb, ne) == (1, 1) and old.index(B) < old.index(E):
-    new = old[:old.index(B)] + block + old[old.index(E) + 1:]
-else:
-    sys.exit(f"error: {md} has {nb} begin and {ne} end Concord markers; fix them by hand (left untouched)")
-real = os.path.realpath(md)             # a symlinked CLAUDE.md is written through and keeps its mode
-tmp = f"{real}.concord-{os.getpid()}"
-try:
-    with open(tmp, "w") as f:
-        f.write("\n".join(new) + "\n"); f.flush(); os.fsync(f.fileno())
-    if os.path.exists(real): shutil.copymode(real, tmp)
-    os.replace(tmp, real)
-except OSError as exc:
-    if os.path.exists(tmp): os.unlink(tmp)
-    sys.exit(f"error: {md} could not be written ({exc.strerror or exc}); it was left as it was")
-PY
-  say "update $md"; }
-install_claude_md
 
 # settings.json: merge the snippet into the file as it is now (its missing keys added, every existing value kept, the
 # hooks this installer shipped replaced); back the file up first.

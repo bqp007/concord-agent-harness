@@ -140,23 +140,13 @@ window.CONCORD_MAP = {
    "sub": "Grades the candidate",
    "title": "check"
   },
-  "claude-md": {
-   "detail": "The block the installer merges into ~/.claude/CLAUDE.md: four outcomes that hold firm (governance, testing, code quality, truthful outcomes), when to plan and when to edit directly, the agent names, the planner model, and that the session never commits.",
-   "facts": [],
-   "id": "claude-md",
-   "kind": "file",
-   "name": "CLAUDE.md rules",
-   "source": "adapters/claude-code/CLAUDE.md",
-   "sub": "The Concord block",
-   "title": "CLAUDE.md rules"
-  },
   "commit": {
    "detail": "The session never commits: you read the test report and the diff, then commit and merge. For a pull request, concord.py --pr-status exits 0 only when the PR's current diff is REVIEWED. Between your two decisions a run still comes back to you when a phase changes, a drift limit is reached, a phase fails three times or a choice is yours to make.",
    "facts": [],
    "id": "commit",
    "kind": "you",
    "name": "You commit",
-   "source": "adapters/claude-code/CLAUDE.md",
+   "source": "adapters/claude-code/commands/run.md",
    "sub": "decision 2 of 2",
    "title": "You commit"
   },
@@ -604,6 +594,16 @@ window.CONCORD_MAP = {
    "sub": "reviewer-opus55",
    "title": "medium tier"
   },
+  "owner-md": {
+   "detail": "~/.claude/concord/OWNER.md, when you keep one: your own rules for Concord, such as the order of executors. /concord:run reads it first, and it wins over Concord's text. The installer never writes it.",
+   "facts": [],
+   "id": "owner-md",
+   "kind": "file",
+   "name": "OWNER.md",
+   "source": "adapters/claude-code/commands/run.md",
+   "sub": "Your own rules",
+   "title": "OWNER.md"
+  },
   "plan": {
    "detail": "Draft an editable PLAN_<ticket>.md for a code change - scope, design, Test plan, phases with their dependencies, file scope, and acceptance checks that tell the intended change from broken code - and return the draft. Use it when someone asks for a plan or wants a task scoped before code is written, and as the planning step of /concord:run; the draft can be edited, verified with /concord:verify-plan, or passed to /concord:run execute or /concord:run delegate.",
    "facts": [
@@ -754,7 +754,7 @@ window.CONCORD_MAP = {
    "id": "planning-session",
    "kind": "planner",
    "name": "planning session",
-   "source": "adapters/claude-code/CLAUDE.md",
+   "source": "adapters/claude-code/commands/run.md",
    "sub": "The strongest model",
    "title": "planning session"
   },
@@ -912,7 +912,7 @@ window.CONCORD_MAP = {
    "view": "review-tiers"
   },
   "review-agent": {
-   "detail": "One fresh read-only agent on the Claude subscription reads CLAUDE.md, the run workflow, REVIEW.md, the Concord skills and the feedback memory, and lists duplicates, contradictions, superseded rules, rules a hook or concord.py already enforces, and rules for one repository only.",
+   "detail": "One fresh read-only agent on the Claude subscription reads the run workflow, REVIEW.md, the Concord skills and the feedback memory, and lists duplicates, contradictions, superseded rules, rules a hook or concord.py already enforces, and rules for one repository only.",
    "facts": [],
    "id": "review-agent",
    "kind": "judge",
@@ -922,7 +922,7 @@ window.CONCORD_MAP = {
    "title": "read-only agent"
   },
   "review-change": {
-   "detail": "Review a change - a diff, a branch, a pull request or a Concord run - against its intent and the callers it affects, and return concrete findings with locations, reproductions and consequences. Use it whenever someone asks to review a diff, branch, PR or work in progress, with or without a Concord ticket; inside /concord:run it reviews through the dispatcher's packets and tiers, which record the evidence.",
+   "detail": "Review a change - a diff, a branch, a pull request or a Concord run - against its intent and the callers it affects, and return concrete findings with locations, reproductions and consequences. Use it whenever someone asks to review a diff, branch, PR or work in progress, with or without a Concord ticket, and whenever someone asks whether a pull request is ready or mergeable, or in which order to merge pull requests. No pull request, the owner's or another's, is called ready or mergeable, or put in a merge order, before `concord.py --pr-status` prints REVIEWED; GitHub's `mergeable` is no review. Inside /concord:run it reviews through the dispatcher's packets and tiers, which record the evidence.",
    "facts": [
     [
      "You type",
@@ -1033,7 +1033,7 @@ window.CONCORD_MAP = {
    "title": "one proposed diff"
   },
   "rules-review": {
-   "detail": "Weekly rules review (about 10 minutes) \u2014 keep CLAUDE.md, the run workflow, the skills, REVIEW.md and memory within budget; retire closed tickets and dead rules",
+   "detail": "Weekly rules review (about 10 minutes) \u2014 keep the run workflow, the skills, REVIEW.md and memory within budget; retire closed tickets and dead rules",
    "facts": [
     [
      "You type",
@@ -1042,7 +1042,7 @@ window.CONCORD_MAP = {
     ],
     [
      "Reads",
-     "Your CLAUDE.md, the run workflow, REVIEW.md, the Concord skills, project memory, runs.jsonl, each repository's findings ledgers and test reports, and the rule candidates in NOTES.md."
+     "The run workflow, REVIEW.md, the Concord skills, project memory, runs.jsonl, each repository's findings ledgers and test reports, and the rule candidates in NOTES.md."
     ],
     [
      "Writes",
@@ -1071,7 +1071,7 @@ window.CONCORD_MAP = {
     ],
     [
      "Reads",
-     "PLAN_<ticket>.md when it continues one, the Concord rules in CLAUDE.md, and the state the dispatcher recorded for the plan (concord.py --phases)."
+     "PLAN_<ticket>.md when it continues one, your OWNER.md when there is one, and the state the dispatcher recorded for the plan (concord.py --phases)."
     ],
     [
      "Writes",
@@ -1448,7 +1448,7 @@ window.CONCORD_MAP = {
      "to": "run"
     },
     {
-     "from": "claude-md",
+     "from": "owner-md",
      "kind": "feeds",
      "route": "h",
      "to": "run"
@@ -1566,7 +1566,7 @@ window.CONCORD_MAP = {
     {
      "ids": [
       "plan-file",
-      "claude-md"
+      "owner-md"
      ],
      "label": "It reads"
     },
@@ -1617,7 +1617,7 @@ window.CONCORD_MAP = {
      "y": 0
     },
     {
-     "id": "claude-md",
+     "id": "owner-md",
      "x": 0,
      "y": 72
     },
@@ -1818,12 +1818,6 @@ window.CONCORD_MAP = {
    "about": "Weekly, 10 minutes. What it reads, what it runs, the agents it names and what it writes. Click it for its contract.",
    "edges": [
     {
-     "from": "claude-md",
-     "kind": "feeds",
-     "route": "h",
-     "to": "rules-review"
-    },
-    {
      "from": "review-md",
      "kind": "feeds",
      "route": "h",
@@ -1869,7 +1863,6 @@ window.CONCORD_MAP = {
    "groups": [
     {
      "ids": [
-      "claude-md",
       "review-md",
       "runs-jsonl",
       "ledger",
@@ -1901,47 +1894,42 @@ window.CONCORD_MAP = {
     {
      "id": "rules-review",
      "x": 224,
-     "y": 144
-    },
-    {
-     "id": "claude-md",
-     "x": 0,
-     "y": 0
+     "y": 108
     },
     {
      "id": "review-md",
      "x": 0,
-     "y": 72
+     "y": 0
     },
     {
      "id": "runs-jsonl",
      "x": 0,
-     "y": 144
+     "y": 72
     },
     {
      "id": "ledger",
      "x": 0,
-     "y": 216
+     "y": 144
     },
     {
      "id": "report-file",
      "x": 0,
-     "y": 288
+     "y": 216
     },
     {
      "id": "review-agent",
      "x": 448,
-     "y": 84
+     "y": 48
     },
     {
      "id": "rules-diff",
      "x": 448,
-     "y": 204
+     "y": 168
     },
     {
      "id": "you-rules",
      "x": 672,
-     "y": 204
+     "y": 168
     }
    ],
    "title": "Command: /concord:rules-review"

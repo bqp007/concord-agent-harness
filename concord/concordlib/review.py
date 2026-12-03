@@ -461,8 +461,8 @@ def cmd_review_packet(args):
                                                      if unread[what])
               + (": review those with --files" if unread["truncated"] else ""))
     print(f"PACKET {packet}\nrun {run_dir.name}, files {', '.join(files)}, "
-          f"{len(packet.read_text()):,} chars\nnext: spawn the reviewer-opus55 agent, by the name the Concord rules in "
-          f"CLAUDE.md give it, with prompt "
+          f"{len(packet.read_text()):,} chars\nnext: spawn the reviewer-opus55 agent, by the name the session's agent "
+          f"list gives it, with prompt "
           f"\"Review packet: {packet}\" (Claude subscription), then: concord.py --review-record "
           f"{run_dir.name} --reviewer <name> --file <its output saved to a file>")
     if required_tier_rank(repo, meta) == TIER_RANK["high"]:
