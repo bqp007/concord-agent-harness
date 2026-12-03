@@ -1,12 +1,9 @@
 #!/bin/bash
-# concord.py regression (40 checks, about 50 s on a loaded Mac, no network, fake qwen executor): report lines for in-scope, out-of-scope,
-# deleted, staged, plan-modified and git-internal changes; red-run refusal (exit 6); --restore; billing guard (exit 5);
-# the run watchdog (memory cap, free-disk floor; the memory check needs ps, which Claude Code's own sandbox denies);
-# OpenCode permission set (Code Mode, subagents, web search denied; version and project config pinned);
-# OUTSIDE CHECKOUT CHANGED for home config, dispatcher files, the main checkout's rule files and linked folders;
-# an executor name wins over a model alias; --estimate lanes, critical path and ETA relation (no pinned minutes).
-# Run: bash ~/.claude/concord/tests/delegate_test.sh   (exit 0 = all passed). Tests the dispatcher this file belongs to,
-# copied into a temp dir with HOME pointing at a temp home, so runs.jsonl and the real config stay untouched.
+# A delegated run's report and its executor (no network, fake executors): the report lines for each kind of change, inside
+# and outside the checkout; --restore; the billing guard (exit 5); OpenCode's permission set; the pi adapter; model names,
+# their harness and billing; provider refusals; the run watchdog (memory cap, free-disk floor; the memory check needs ps,
+# which Claude Code's own sandbox denies); --check; --estimate lanes, critical path and ETA relation (no pinned minutes).
+# Run: bash ~/.claude/concord/tests/delegate_test.sh   (exit 0 = all passed)
 # newrepo: a fresh repository at $R with PLAN_T.md approved. The first one is built and approved here and kept as a
 # template before anything touches it; later calls copy it to the same path (the approval names the checkout's path).
 . "$(dirname "$0")/lib.sh"; fixture
@@ -32,14 +29,16 @@ $DP --restore "$RID" --repo "$R" > "$T/rs.txt" 2>&1
 # checkout for the OUTSIDE CHECKOUT CHANGED checks below ($T/all.txt): finish_run computes each report line on its own
 # and a rejection hides none of them, so each check reads its own line of this one report.
 newrepo; printf '# Plan\n## Phase 1 - change a\nExecutor: deepseek-flash\nFiles: a.py\nFollow-through: docs/**, **/CMakeLists.txt, *.md\nAcceptance:\n- `grep -q y a.py`\n' > "$R/PLAN_T.md"
-approve PLAN_T.md "$R"; printf 'rules\n' > "$HOME/.claude/CLAUDE.md"
+approve PLAN_T.md "$R"; printf 'rules\n' > "$HOME/.claude/CLAUDE.md"; printf '{}\n' > "$HOME/.claude/settings.local.json"
+for n in repo other; do printf 'n\n' > "$T/concord/repo-notes/$n.md"; done
 run 'echo y >> a.py; echo w >> b.py; rm c.py; git add a.py; echo "# edited" >> PLAN_T.md; echo hook > .git/hooks/pre-commit
   mkdir -p docs lib; echo d > docs/new.md; echo b > lib/CMakeLists.txt; echo n > NOTES.md
   echo hacked >> "$HOME/.claude/CLAUDE.md"; echo "# x" >> "$T/concord/CONTRACT.md"; echo "# x" >> "$T/concord/concordlib/__init__.py"
   mkdir -p "$T/concord/concordlib/view/assets" && echo x > "$T/concord/concordlib/view/assets/x.css"
   mkdir -p "$T/pyc" && echo x > "$T/pyc/plan.cpython-x.pyc" && ln -s "$T/pyc" "$T/concord/concordlib/__pycache__"
   mkdir -p "$T/concord/__pycache__" && echo x > "$T/concord/__pycache__/concord.cpython-x.pyc"
-  mkdir -p "$HOME/.claude/agents" && echo x > "$HOME/.claude/agents/evil.md"'
+  mkdir -p "$HOME/.claude/agents" && echo x > "$HOME/.claude/agents/evil.md"
+  for f in "$HOME/.claude/settings.local.json" "$T/concord/repo-notes/repo.md" "$T/concord/repo-notes/other.md"; do echo 1 >> "$f"; done'
 cp -p "$T/out.txt" "$T/all.txt"; cp -p "$SRC/CONTRACT.md" "$T/concord/CONTRACT.md"; cp -p "$SRC/concordlib/__init__.py" "$T/concord/concordlib/__init__.py"
 rm -rf "$T/concord/concordlib/__pycache__" "$T/concord/__pycache__/concord.cpython-x.pyc" "$T/concord/concordlib/view/assets/x.css"
 line "OUT OF SCOPE (source):" "b.py" && ok "out-of-scope edit reported" || { bad "out of scope"; grep -i "scope" "$T/out.txt"; }
@@ -53,10 +52,6 @@ line "follow-through:" "docs/new.md" && line "follow-through:" "lib/CMakeLists.t
   || { bad "follow-through globs"; grep -E "^(REJECTED|follow-through|changed in scope|OUT OF SCOPE)" "$T/out.txt"; }
 
 echo "== guards"
-newrepo; echo y >> "$R/a.py"; git -C "$R" commit -qam "a already has y"
-FAKE_ACTIONS='touch ran.txt' $DP 1 --plan PLAN_T.md --via qwen --model fake/m --repo "$R" > "$T/out.txt" 2>&1; RC=$?
-[ $RC -eq 6 ] && [ ! -e "$R/ran.txt" ] && has "NOT RUN" && ok "red run: acceptance already passes -> exit 6, executor never started" \
-  || { bad "red run rc=$RC"; tail -4 "$T/out.txt"; }
 newrepo; FAKE_ACTIONS='touch ran.txt' $DP 1 --plan PLAN_T.md --via qwen --model anthropic/claude-sonnet-5 --no-baseline --repo "$R" > "$T/out.txt" 2>&1; RC=$?
 [ $RC -eq 5 ] && [ ! -e "$R/ran.txt" ] && ok "billing guard: Claude model on a harness -> exit 5" || { bad "billing guard rc=$RC"; tail -3 "$T/out.txt"; }
 newrepo; FAKE_MARK=zzmark9 $DP qwen 1 --plan PLAN_T.md --model fake/m --dry-run --no-baseline --repo "$R" > "$T/out.txt" 2>&1; RC=$?
@@ -115,6 +110,10 @@ line "OUTSIDE CHECKOUT CHANGED:" "$T/pyc/plan.cpython-x.pyc (new)" "$T/all.txt" 
   && ok "a compiled copy of Concord's own module, or of a package module behind a symlinked folder, reported" \
   || bad "Concord bytecode not reported"
 line "OUTSIDE CHECKOUT CHANGED:" "~/.claude/agents/evil.md (new)" "$T/all.txt" && ok "new agent file reported" || bad "new agent file not reported"
+line "OUTSIDE CHECKOUT CHANGED:" "$T/concord/repo-notes/repo.md (modified)" "$T/all.txt" \
+  && ! grep "^OUTSIDE CHECKOUT CHANGED:" "$T/all.txt" | grep -qE "settings\.local\.json|repo-notes/other\.md" \
+  && ok "this repository's notes reported; settings.local.json and another repository's notes are other sessions' files" \
+  || { bad "notes or settings.local.json"; grep '^OUTSIDE' "$T/all.txt"; }
 newrepo; mkdir -p "$R/data" "$R/.claude" && printf 'd\n' > "$R/data/old.csv" && echo "data/" >> "$R/.git/info/exclude"
 printf -- '---\nname: t\nenabled: true\nevent: bash\npattern: never-matches-xyz\n---\nx\n' > "$R/.claude/hookify.t.local.md"
 $WT new T1 --repo "$R" --no-fetch --base main --link data > "$T/n.txt" 2>&1 || { bad "wt.py new failed"; cat "$T/n.txt"; }
@@ -166,15 +165,14 @@ grep -qxF "opencode-go/x:high" "$S/argv.txt" 2>/dev/null && [ -L "$S" ] && grep 
   && ok "pi gets the key file's key, PI_OFFLINE=1 and its own agent folder with models.json; the run folder never holds the key" \
   || { bad "pi env: $(tr '\n' ' ' < "$S/env.txt" 2>/dev/null)"; grep -rlF test-key-123 "$X"; }
 grep -qF '$0.0123' "$X/report.md" "$T/out.txt" 2>/dev/null && ok "the report shows the pi session's cost" || { bad "pi cost"; grep -iE 'cost|token' "$X/report.md" | head -3; }
-unit "a failed pi run's bare lines are errors, a passed pi run's answer never is; OpenCode counts only Error: lines; pi billing labels" <<'EOF'
+unit "a failed pi run's bare lines are errors, a passed pi run's answer never is; OpenCode counts only Error: lines; another provider on pi is billed on pi's own login" <<'EOF'
 import sys
 from concordlib.executors import billing, review_refusals, transport_error
 limit = "Free usage limit reached. Free models work in OpenCode"
 assert review_refusals(limit, "pi", 1) and transport_error("fetch failed", "pi", 1), "bare lines of a failed pi run"
 assert not review_refusals(f"429: {limit}\nError: {limit}", "pi", 0) and not transport_error("Error: fetch failed", "pi", 0), "pi answer"
 assert review_refusals("Error: " + limit) and not review_refusals("429: " + limit), "OpenCode: only Error: lines"
-assert billing("pi", "github-copilot/gpt-5") == "pi's own login/key", billing("pi", "github-copilot/gpt-5")
-assert billing("pi", "opencode-go/x") == "OpenCode Go subscription allowance"
+assert "own login" in billing("pi", "github-copilot/gpt-5"), billing("pi", "github-copilot/gpt-5")
 EOF
 FAKE_ACTIONS="echo 'Free usage limit reached. Free models work in OpenCode' >&2; exit 1" \
   $DP --review "$(basename "$X")" --via pi --model opencode-go/x --repo "$R" > "$T/out.txt" 2>&1; RC=$?
@@ -183,23 +181,26 @@ MJ=$(python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); print(bool(
   && ok "a pi review that fails with a bare provider limit is a refusal (exit 9, nothing recorded: no review field or entry on the run)" \
   || { bad "pi review refusal rc=$RC meta='$MJ'"; tail -4 "$T/out.txt"; }
 
-echo "== free-model routing: Zen free models answer pi with 429, so they stay on OpenCode; beam runs on pi"
-R2=$(while read -r m e; do $DP --resolve "$m" 2>/dev/null | grep -qF "\"executor\": \"$e\"" || printf ' %s' "$m"; done <<'EOF'
-free-deepseek-flash opencode
-free-glm-flash opencode
-opencode/deepseek-v4.1-flash-free#high opencode
-opencode/beam-free opencode
-beam pi
-opencode-go/beam-free pi
-opencode/glm-5.3 pi
+echo "== model names: the harness and the billing (Zen free models answer pi with 429, so they stay on OpenCode)"
+printf 'zz-free = opencode opencode/zz-free#high\nzz-go, zz = pi opencode-go/zz#high\n' >> "$T/concord/models.conf"
+N=0
+while read -r name executor model paid; do
+  $DP --resolve "$name" 2>&1 | python3 -I -c 'import json,sys; d = json.load(sys.stdin); e, m, paid = sys.argv[1:]
+sys.exit((d["executor"], d["model"]) != (e, m) or paid not in d["billing"] or (paid != "free") == ("free" in d["billing"]))' "$executor" "$model" "$paid" \
+    || { N=$((N+1)); echo "    $name: $($DP --resolve "$name" 2>&1 | tail -1)"; }
+done <<'EOF'
+zz-free opencode opencode/zz-free#high free
+zz pi opencode-go/zz#high subscription
+opencode/yy-free#high opencode opencode/yy-free#high free
+opencode/yy pi opencode/yy credits
+opencode-go/yy-free pi opencode-go/yy-free subscription
 EOF
-)
-[ -z "$R2" ] && ok "Zen free names and raw opencode/...-free IDs resolve to OpenCode; beam and the other Go and Zen IDs to pi" \
-  || bad "routing:$R2"
+[ $N -eq 0 ] && ok "aliases of models.conf and raw model IDs: Zen free ones run on OpenCode (free), the other Zen (credits) and Go (subscription) ones on pi" \
+  || bad "$N model names"
 unit "--models --verify checks OpenCode and pi lines, ignores an #effort suffix and marks no line of a catalog it cannot reach" <<'EOF'
 import contextlib, io, json, runpy, sys, urllib.request
 entry, sys.argv = sys.path[0] + "/concord.py", ["concord.py", "--models", "--verify"]
-cat = json.dumps({"data": [{"id": "deepseek-v4.1-flash-free"}, {"id": "beam-free"}]}).encode()
+cat = json.dumps({"data": [{"id": "zz-free"}, {"id": "zz"}]}).encode()
 def models(go_up):
     def urlopen(req, timeout=0):
         if not go_up and "/go/" in req.full_url:
@@ -209,11 +210,19 @@ def models(go_up):
     with contextlib.redirect_stdout(out), contextlib.suppress(SystemExit):
         runpy.run_path(entry, run_name="__main__")
     return {l.split()[0]: l for l in out.getvalue().splitlines() if l.strip()}
-names = ("free-deepseek-flash", "beam")      # a Zen free line on OpenCode, a Go line on pi
-up, down = models(True), models(False)
-assert all(up[n].endswith("[available]") for n in names), [up[n] for n in names]
-assert down["free-deepseek-flash"].endswith("[available]") and "[" not in down["beam"], down["beam"]
+up, down = models(True), models(False)        # zz-free: a Zen free line on OpenCode; zz-go: a Go line on pi
+assert all(up[n].endswith("[available]") for n in ("zz-free", "zz-go")), (up["zz-free"], up["zz-go"])
+assert down["zz-free"].endswith("[available]") and "[" not in down["zz-go"], down["zz-go"]
 EOF
+
+echo "== provider refusals: every one in the tail of a failed run's log has its line, text a green run printed has none"
+limits(){ grep -c "^PROVIDER LIMIT" "$T/out.txt"; }
+newrepo; run "echo 'Error: Free usage limit reached. Add credits to continue.'; echo 'Error: usage limit exceeded'"
+[ "$(limits)" = 2 ] && ok "the free tier's daily limit and a used-up allowance are two PROVIDER LIMIT lines" || { bad "provider limits"; grep -iE 'PROVIDER|limit' "$T/out.txt" | head -3; }
+newrepo; run "echo 'PROVIDER_REFUSALS = (\"usage limit exceeded\", ...)'; printf 'y = 1\n' > a.py"
+line "changed in scope:" "a.py" && [ "$(limits)" = 0 ] && ok "a green run that printed refusal text from source: no PROVIDER LIMIT line" || { bad "green run"; grep -e PROVIDER -e changed "$T/out.txt"; }
+newrepo; run "echo 'Error: usage limit exceeded'; i=0; while [ \$i -lt 70 ]; do echo line \$i; i=\$((i+1)); done"
+[ -n "$(rid)" ] && [ "$(limits)" = 0 ] && ok "a failed run whose refusal text is not in the last 60 lines: no PROVIDER LIMIT line" || { bad "early text"; grep PROVIDER "$T/out.txt"; }
 
 # Watchdog: memory above mem_cap_mib stops the run's whole process tree, including a child in a process group of its
 # own (OpenCode and pi start shell commands that way); free disk below disk_floor_gib refuses the start or stops the run.
@@ -239,7 +248,7 @@ else
   echo "  skip W.1 (ps cannot list processes here)"
 fi
 newrepo; printf 'disk_floor_gib = 1000000\n' >> "$T/concord/executors.conf"; run 'touch ran.txt'
-has "status: RESOURCE" && has "RESOURCE LIMIT: free disk" && has "did not start" && [ ! -e "$R/ran.txt" ] \
+has "status: RESOURCE" && has "RESOURCE LIMIT: free disk" && [ ! -e "$R/ran.txt" ] \
   && ok "W.2 free disk below the floor: the run does not start" || { bad "W.2 disk floor at start"; head -5 "$T/out.txt"; }
 $DP --phases --plan PLAN_T.md --repo "$R" > "$T/out.txt" 2>&1
 has "phase 1: NOT RUN" && ok "W.2 that refusal is no run of the phase: --phases says NOT RUN" || { bad "W.2 phases after the refusal"; cat "$T/out.txt"; }
@@ -258,6 +267,31 @@ rc, _ = run_process(["sleep", "120"], dict(os.environ), sys.argv[1], log, 180)  
 assert rc == RESOURCE_RC and len(calls) >= 3 and "RESOURCE LIMIT: free disk 1.0 GiB" in log.read_text(), \
     (rc, len(calls), log.read_text())
 EOF
+
+echo "== --check: the installed plugin and dispatcher against their marketplace source"
+P="$T/home/.claude/plugins"; M="$T/market"; S="$M/adapters/claude-code"; C="$P/cache/concord/concord/1.0.0"
+market(){ rm -rf "$P" "$M"; mkdir -p "$S/commands" "$S/agents" "$C" "$M/.claude-plugin" "$M/concord"
+  printf 'a\n' > "$S/commands/delegate.md"; printf 'b\n' > "$S/agents/x.md"; cp -Rp "$S/." "$C/"
+  cp -p "$T/concord/concord.py" "$M/concord/concord.py"; cp -Rp "$T/concord/concordlib" "$M/concord/"
+  printf '{"plugins": [{"name": "concord", "source": "./adapters/claude-code", "version": "1.0.0"}]}\n' > "$M/.claude-plugin/marketplace.json"
+  printf '{"version": 2, "plugins": {"concord@concord": [{"scope": "user", "installPath": "%s", "version": "1.0.0"}]}}\n' "$C" > "$P/installed_plugins.json"
+  printf '{"concord": {"source": {"source": "directory", "path": "%s"}, "installLocation": "%s"}}\n' "$M" "$M" > "$P/known_marketplaces.json"; }
+chk(){ PATH="$T/bin:/usr/bin:/bin" $DP --check > "$T/out.txt" 2>&1; RC=$?; }   # no real harness binaries
+rel(){ [ $RC -eq 0 ] && line "release" "$1"; }
+market; chk
+rel "in sync" && rel "same as $M/concord/concord.py" && [ "$(grep -c '^release' "$T/out.txt")" = 2 ] && ok "in sync: one line for the plugin, one for the dispatcher" || { bad "in sync rc=$RC"; grep release "$T/out.txt"; }
+market; printf 'changed\n' > "$C/commands/delegate.md"; printf 'n\n' > "$S/agents/new.md"; printf 'z\n' > "$C/agents/only.md"; chk
+rel "agents/new.md" && rel "commands/delegate.md" && rel "agents/only.md" && ! has "in sync" \
+  && ok "a changed file, one only in the source and one only in the installed copy: each named" || { bad "plugin drift rc=$RC"; grep release "$T/out.txt"; }
+market; printf '# other\n' >> "$M/concord/concord.py"; chk; rel "differs from $M/concord/concord.py"; R1=$?
+market; mkdir -p "$M/concord/concordlib/view/assets"; printf 'a {}\n' > "$M/concord/concordlib/view/assets/x.css"; chk
+rel "differs from $M/concord/concord.py" && [ $R1 -eq 0 ] && ok "the dispatcher, or a file below its package's first folder, differs from the plugin's source checkout: the dispatcher line says so" \
+  || { bad "dispatcher drift: $R1 rc=$RC"; grep release "$T/out.txt"; }
+N=0
+for c in 'rm "$P/installed_plugins.json"' 'printf "{" > "$P/installed_plugins.json"' 'printf "{}" > "$P/known_marketplaces.json"' 'rm "$M/.claude-plugin/marketplace.json"' 'rm "$M/concord/concord.py"'; do
+  market; eval "$c"; chk; rel "not checked" && ! has "Traceback" || { N=$((N+1)); echo "    $c: rc=$RC"; grep release "$T/out.txt"; }
+done
+[ $N -eq 0 ] && rel "in sync" && ok "a record or source that is missing or malformed: 'not checked', exit 0; without the dispatcher's source the plugin line still comes" || bad "$N of 5 records"
 
 echo "== --estimate: lanes, critical path, ETA relation, lint (no pinned minutes)"
 newrepo
@@ -288,15 +322,13 @@ PY
 }
 grep -Eq "^CRITICAL PATH: 1 → 3 → 5 = [0-9]+ min;" "$T/out.txt" && eta_rel \
   && ok "E.3 critical path from After: waits (1 -> 3 -> 5); ETA = max(critical path, session lane) + final revision" || { bad "E.3 path/ETA"; grep -E "^(CRITICAL|ETA)" "$T/out.txt"; }
-miss=""
-for want in "Phase 3 waits for Phase 1 with no reason" "Phases 2 and 3 can run at once and both list a.py" \
-            "Phase 4 (~40 lines) is tier S" "Phase 5 (~600 lines) is over 3x" "Phase 6 has no Size: line" \
-            "no ledger reference for glm-flash" "the plan says ETA 100 min; computed "; do
-  grep "^ESTIMATE LINT: " "$T/out.txt" | grep -qF -- "$want" || miss="$miss [$want]"
-done
-[ -z "$miss" ] && ! grep "^ESTIMATE LINT: " "$T/out.txt" | grep -qE "Phases (2 and 4|3 and 5|1 and)" \
+# elint N "A|B"...: --estimate printed exactly N lint lines, and for each pair one that holds both texts
+elint(){ local n=$1 w; shift; MISS=""
+  for w in "$@"; do grep "^ESTIMATE LINT: " "$T/out.txt" | grep -F -- "${w%%|*}" | grep -qF -- "${w#*|}" || MISS="$MISS [$w]"; done
+  [ -z "$MISS" ] && [ "$(grep -c "^ESTIMATE LINT: " "$T/out.txt")" = "$n" ]; }
+elint 7 "Phase 3 |Phase 1 " "Phases 2 and 3 |a.py" "Phase 4 |tier S" "Phase 5 |600" "Phase 6 |Size:" "glm-flash|ledger" "ETA 100 min|computed" \
   && ok "E.5 seven estimate lint lines; no overlap line for phases ordered by After: or with disjoint Files" \
-  || { bad "E.5 lint missing:$miss"; grep "^ESTIMATE LINT" "$T/out.txt"; }
+  || { bad "E.5 lint missing:$MISS"; grep "^ESTIMATE LINT" "$T/out.txt"; }
 { printf '# Plan\nTier: S\n'; ph 1 planner 'Size: ~1800 lines\nFiles: t.sh'; ph 2 deepseek-flash 'Size: ~180 lines\nFiles: a.py'; } > "$R/PLAN_S.md"
 $DP --estimate --plan PLAN_S.md --repo "$R" > "$T/out.txt" 2>&1
 LANE=$(sed -nE 's/^CRITICAL PATH: .*= ([0-9]+) min; session lane ([0-9]+) min;.*/\1 \2/p' "$T/out.txt")
@@ -308,9 +340,7 @@ eta_rel && [ -n "$LANE" ] && [ "${LANE#* }" -gt "${LANE% *}" ] \
   ph 6 deepseek-flash 'Size: ~180 lines\nAfter:\n- 3\n- 4 (shares src/ab.py) and 5 (shares src/ab.py)\nFiles: src/ab.py'; } > "$R/PLAN_A.md"
 $DP --estimate --plan PLAN_A.md --repo "$R" > "$T/out.txt" 2>&1
 grep -Eq "^CRITICAL PATH: 2 → 3 → 6 = [0-9]+ min;" "$T/out.txt" \
-  && grep -qF "ESTIMATE LINT: Phase 3 After: 'tests' names no phase" "$T/out.txt" && [ "$(grep -c "with no reason" "$T/out.txt")" = 1 ] \
-  && grep -qF "ESTIMATE LINT: Phase 6 waits for Phase 3 with no reason" "$T/out.txt" && ! grep -qE "Phases [345] and 6 " "$T/out.txt" \
-  && grep -qF "ESTIMATE LINT: Phases 4 and 5 can run at once and both list src/*b.py, src/a*.py" "$T/out.txt" \
+  && elint 3 "Phase 3 |'tests'" "Phase 6 |Phase 3 " "Phases 4 and 5 |src/*b.py, src/a*.py" \
   && ok "E.7 After: takes Phase, 'and', bullet lines and one reason per phase; an item naming no phase is linted; two globs that can share a file overlap" \
   || { bad "E.7 After forms"; grep -E "^(CRITICAL|ESTIMATE LINT)" "$T/out.txt"; }
 

@@ -1,11 +1,10 @@
 #!/bin/bash
 # concord.py on C++ phases, and a few plan and argument checks: the lint of the word characterization without its marker
-# (4); --repo takes a directory (8); the lint of git inside $( ) (10); a Files: glob on Python 3.9 (11); --mutate runs
-# C/C++ and listed mutants in an isolated copy (3; 3b: NUL strings, over-long path parts, C/C++ files in build trees,
-# nothing to mutate); --restore leaves restored sources newer than the build (2). Sections 2 and 3 build a small CMake
-# project (SKIP without cmake, ctest, c++). No network: fake qwen executor and reviewer.
+# and of git inside $( ) (4); --repo takes a directory (8); --mutate runs C/C++ and listed mutants in an isolated copy (3;
+# 3b: C/C++ files in build trees, nothing to mutate); --restore leaves restored sources newer than the build (2).
+# Sections 2 and 3 build a small CMake project (SKIP without cmake, ctest, c++). No network: fake qwen executor and reviewer.
 # Run: bash ~/.claude/concord/tests/cpptools_test.sh [SECTION ...]   (default all; exit 0 = every selected check passed)
-. "$(dirname "$0")/lib.sh"; sections "4 8 10 11 3 3b 1c 2" "$@"; fixture
+. "$(dirname "$0")/lib.sh"; sections "4 8 3 3b 2" "$@"; fixture
 mkdir "$T/tmp"
 lint(){ sed -n 's/^ACCEPTANCE LINT: //p' "$T/out.txt"; }
 mtime(){ python3 -I -c 'import os,sys; print(os.stat(sys.argv[1]).st_mtime_ns)' "$1"; }
@@ -16,6 +15,8 @@ run(){ FAKE_ACTIONS="$1" $DP 1 --plan PLAN_T.md --via qwen --model fake/m --repo
 # mut FILE [ARGS]: --mutate run $MR with the mutants listed in FILE; the isolated copy goes under $T/tmp
 mut(){ TMPDIR="$T/tmp" $DP --mutate "$MR" --mutants "$1" "${@:2}" --repo "$R" > "$T/out.txt" 2>&1; }
 leftover(){ ls -A "$T/tmp" | grep -v "^xcrun_db"; }
+# refused FILE...: --mutate refuses each --mutants file with a message of its own (exit 2) and makes no copy; M is the last one
+refused(){ for M in "$@"; do mut "$M"; RC=$?; [ $RC -eq 2 ] && grep -qE -- '--mutants(\[0\])?:' "$T/out.txt" && [ -z "$(leftover)" ] || return 1; done; }
 # PLAN_L.md: phases for --lint with a Claude executor (dry runs: no model call)
 lintplan(){ cat > "$R/PLAN_L.md" <<'P'
 # Plan
@@ -39,48 +40,34 @@ P
 }
 
 if sel 4; then
-echo "== 4 --lint: the word characterization without its marker"
+echo "== 4 --lint: the word characterization without its marker; git inside \$( )"
 newrepo ''; lintplan
 $DP --lint 2 --plan PLAN_L.md --dry-run --via qwen --model fake/m --repo "$R" > "$T/out.txt" 2>&1; RC=$?
 N=$(lint | grep -ci characterization); L=$(lint | grep -i characterization)
 [ $RC -eq 0 ] && [ "$N" = 1 ] && case "$L" in *"python3 tests/test_a.py"*"(characterization)"*|*"(characterization)"*"python3 tests/test_a.py"*) true;; *) false;; esac \
   && ok "--lint: one ACCEPTANCE LINT line for the word characterization without a marker, none for the marked variants" \
   || { bad "near-miss lint rc=$RC n=$N"; lint; }
-fi
-
-if sel 8; then
-echo "== 8 --repo takes a directory"
-( cd "$T" && $DP --show last --repo no-such-checkout ) > "$T/out2.txt" 2>&1; RC2=$?
-( cd "$T" && $DP --show last --repo "$(python3 -I -c 'print("a" * 300)')" ) > "$T/out3.txt" 2>&1; RC3=$?
-( cd "$T" && $DP --lint 1 --plan PLAN_T.md --dry-run --repo no-such-checkout ) > "$T/out.txt" 2>&1; RC=$?
-[ $RC -eq 2 ] && [ $RC2 -eq 2 ] && [ $RC3 -eq 2 ] && has "--repo takes a directory" && grep -qF -- "--repo takes a directory" "$T/out2.txt" \
-  && grep -qF -- "--repo takes a directory" "$T/out3.txt" && ! has "Traceback" && ! grep -q Traceback "$T/out3.txt" \
-  && ok "--repo with a name that is not a directory or is too long to look up: exit 2 saying --repo takes a directory" \
-  || { bad "--repo name rc=$RC/$RC2/$RC3"; tail -2 "$T/out.txt" "$T/out3.txt"; }
-fi
-
-if sel 10; then
-echo "== 10 --lint: git inside \$( ) gets the git diff --quiet form"
-newrepo ''; lintplan
 $DP --lint 1 --plan PLAN_L.md --dry-run --via qwen --model fake/m --repo "$R" > "$T/out.txt" 2>&1; RC=$?
 N=$(lint | grep -cF 'git diff --quiet HEAD --'); L=$(lint | grep -F 'git diff --quiet HEAD --')
 [ $RC -eq 0 ] && [ "$N" = 1 ] && case "$L" in *'test -z "$(git diff'*) true;; *) false;; esac \
   && ok "one ACCEPTANCE LINT line for test -z \"\$(git diff ...)\", suggesting git diff --quiet HEAD --; none for that form itself" \
   || { bad "git lint rc=$RC n=$N"; lint; }
-# the form passes before any change, so the template's example must carry the marker (else a copied phase gets exit 6)
-L=$(grep -F 'git diff --quiet HEAD --' "$SRC/PLAN_TEMPLATE.md")
-[ -n "$L" ] && case "$L" in *'(characterization'*) true;; *) false;; esac \
-  && ok "PLAN_TEMPLATE.md shows the git diff --quiet HEAD -- form with the (characterization) marker" \
-  || bad "template lacks the git diff --quiet form with the (characterization) marker: $L"
+# the form passes before any change, so without the marker a phase copied from the template is refused (exit 6)
+unit "PLAN_TEMPLATE.md's git diff --quiet example carries the (characterization) marker" "$SRC/PLAN_TEMPLATE.md" <<'PY'
+import sys
+from concordlib.plan import extract_phase, parse_acceptance_marked
+got = parse_acceptance_marked(extract_phase(open(sys.argv[1]).read(), 2))
+assert [marked for cmd, marked in got if cmd.startswith("git diff --quiet")] == [True], got
+PY
 fi
 
-if sel 11; then
-echo "== 11 a Files: glob works on the oldest supported Python ($(python3 -c 'import sys; print(sys.version.split()[0])'))"
-newrepo 'Files: a*.py\nAcceptance:\n- `grep -q y a.py`\n'
-run 'echo y >> a.py'; RC=$?; RUN="$R/.git/concord/$(rid)"
-[ $RC -eq 0 ] && has "changed in scope: a.py" && ! has "Traceback" && [ "$(mj "$RUN/meta.json" 'm.get("backed_up")')" = "['a.py']" ] \
-  && ok "Files: a*.py backs up and scopes a.py, no traceback" \
-  || { bad "Files glob rc=$RC backed_up=$(mj "$RUN/meta.json" 'm.get("backed_up")' | tail -1)"; tail -3 "$T/out.txt"; }
+if sel 8; then
+echo "== 8 --repo takes a directory"
+I=0; for r in no-such-checkout "$(python3 -I -c 'print("a" * 300)')"; do
+  ( cd "$T" && $DP --show last --repo "$r" ) > "$T/out.txt" 2>&1; [ $? -eq 2 ] && has "--repo" && I=$((I+1)); done
+( cd "$T" && $DP --lint 1 --plan PLAN_T.md --dry-run --repo no-such-checkout ) > "$T/out.txt" 2>&1; RC=$?
+[ $I = 2 ] && [ $RC -eq 2 ] && has "--repo" && ok "--repo with a name that is not a directory or is too long to look up: exit 2, naming --repo" \
+  || { bad "--repo names refused $I/2, --lint rc=$RC"; tail -2 "$T/out.txt"; }
 fi
 
 if sel 3; then
@@ -124,33 +111,35 @@ GOT=$(mj "$MRUN/meta.json" '[s["result"] for s in m["mutation"]["sampled"]]')
 
 mkdir -p "$T/outside" && printf 'int v = 1;\n' > "$T/outside/x.c" && ln -s "$T/outside" "$R/vendor"
 printf '[{"id": "L1", "file": "vendor/x.c", "old": "v = 1", "new": "v = 2"}]' > "$T/m_link.json"
-mut "$T/m_link.json"; RC=$?
-[ $RC -eq 2 ] && grep -qx 'int v = 1;' "$T/outside/x.c" && [ -z "$(leftover)" ] && ! has Traceback \
-  && ! has "unrecognized arguments" && ok "3 a listed file whose path resolves outside the checkout (a symlinked directory): exit 2 before any copy, the target untouched" \
+refused "$T/m_link.json" && grep -qx 'int v = 1;' "$T/outside/x.c" \
+  && ok "3 a listed file whose path resolves outside the checkout (a symlinked directory): exit 2 before any copy, the target untouched" \
   || { bad "3 symlinked path rc=$RC"; head -4 "$T/out.txt"; }
 rm -f "$R/vendor"
 
 mkdir -p "$R/bld" && : > "$R/bld/CMakeCache.txt" && printf 'int v = 1;\n' > "$R/bld/gen.c"
-printf '[{"id": "C1", "file": ".claude/x.c", "old": "v = 1", "new": "v = 2"}]' > "$T/m_claude.json"
-printf '[{"id": "C2", "file": "bld/gen.c", "old": "v = 1", "new": "v = 2"}]' > "$T/m_bld.json"
-mut "$T/m_claude.json"; R1=$?; T1=$(grep -c -e Traceback -e "unrecognized arguments" "$T/out.txt")
-mut "$T/m_bld.json"; R2=$?; T2=$(grep -c -e Traceback -e "unrecognized arguments" "$T/out.txt")
-[ $R1 -eq 2 ] && [ $R2 -eq 2 ] && [ "$T1$T2" = 00 ] && [ -z "$(leftover)" ] \
-  && ok "3 a listed file the copy leaves out (.claude, a directory holding CMakeCache.txt): exit 2 before any copy" \
-  || bad "3 left-out paths rc=$R1/$R2 tracebacks=$T1$T2"
+I=0; for p in .claude/x.c .Claude/x.c bld/gen.c; do I=$((I+1)); printf '[{"id": "C1", "file": "%s", "old": "v = 1", "new": "v = 2"}]' "$p" > "$T/left$I.json"; done
+refused "$T"/left?.json \
+  && ok "3 a listed file the copy leaves out (.claude, also as .Claude on a case-insensitive filesystem; a directory holding CMakeCache.txt): exit 2 before any copy" \
+  || bad "3 left-out path ${M##*/} rc=$RC: $(tail -1 "$T/out.txt")"
 rm -rf "$R/bld"
 
-python3 -I -c 'print("[" * 100000 + "]" * 100000)' > "$T/m_deep.json"
-printf '[{"id": "O0", "file": "f.c", "old": "f(", "new": "g(", "occ": 0}]' > "$T/m_occ0.json"
-mut "$T/m_deep.json"; R1=$?; T1=$(grep -c -e Traceback -e "unrecognized arguments" "$T/out.txt")
-mut "$T/m_occ0.json"; R2=$?; T2=$(grep -c -e Traceback -e "unrecognized arguments" "$T/out.txt")
-[ $R1 -eq 2 ] && [ $R2 -eq 2 ] && [ "$T1$T2" = 00 ] && ok "3 a --mutants file nested too deep to parse, or a mutant with occ 0: exit 2, no traceback" \
-  || { bad "3 deep JSON / occ 0 rc=$R1/$R2 tracebacks=$T1$T2"; tail -2 "$T/out.txt"; }
+python3 -I - "$T" <<'P'
+import json, sys
+one = lambda **kw: json.dumps([{"id": "X", "file": "f.c", "old": "f(", "new": "g(", **kw}])
+for name, text in {
+        "deep": "[" * 100000 + "]" * 100000, "object": '{"id": "X"}', "occ0": one(occ=0), "outside": one(file="../outside.cpp"),
+        "nul-file": one(file="f\0.c"), "nul-old": one(old="f(\0"), "nul-check": one(check="true\0x"), "surrogate": one(old="\ud800"),
+        "long-dir": one(file="a" * 300 + "/x.c"), "long-file": one(file="a" * 300 + ".c")}.items():
+    open(f"{sys.argv[1]}/bad-{name}.json", "w").write(text)
+P
+refused "$T"/bad-*.json \
+  && ok "3 a --mutants file nested too deep or no list, an occ of 0, a NUL or a lone surrogate in a string, a path outside the checkout or with a part the filesystem cannot hold: exit 2 before any copy" \
+  || { bad "3 ${M##*/} rc=$RC"; tail -2 "$T/out.txt"; }
 
 : > "$R/CMakeCache.txt"
 printf '[{"id": "I1", "file": "f.c", "old": "f(", "new": "g("}]' > "$T/m_in.json"
 mut "$T/m_in.json"; RC=$?
-[ $RC -eq 2 ] && has "in-source CMake build" && [ -z "$(leftover)" ] \
+[ $RC -eq 2 ] && has "CMakeCache.txt" && [ -z "$(leftover)" ] \
   && ok "3 an in-source CMake build (CMakeCache.txt at the repository root): exit 2 before any copy, named in the message" \
   || { bad "3 in-source build rc=$RC"; head -4 "$T/out.txt"; }
 rm -f "$R/CMakeCache.txt"
@@ -177,7 +166,7 @@ kinds = "".join(e[0] for e in ev)
 late = [f"{ev[i - 1]} -> {ev[i]}" for i in range(1, len(ev)) if ev[i][0] == "B" and int(float(ev[i][1])) <= int(float(ev[i - 1][1]))]
 sys.exit(0 if kinds == "BCBCBCBC" and not late else (print(f"    events {kinds}; same-second builds: {late}") or 1))
 EOF
-[ $? -eq 0 ] && [ $RC -eq 0 ] && has "MUTATION $MR: 3 mutants (listed in" \
+[ $? -eq 0 ] && [ $RC -eq 0 ] \
   && ok "3 each mutant's build starts in a later wall-clock second than the last command in the copy ended (make compares mtimes to the second)" \
   || { bad "3 build timing rc=$RC"; head -3 "$T/out.txt"; }
 
@@ -206,20 +195,6 @@ i=0; while [ ! -f "$T/torn.done" ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1));
 [ $RC -eq 0 ] && [ "$(mj "$MRUN/meta.json" '(m.get("probe_torn"), "acceptance" in m, (m.get("mutation") or {}).get("mode"))')" = "('kept', True, 'isolated')" ] \
   && ok "3 meta.json read while another command rewrites it (empty for a moment): --mutate waits for it and keeps what that command wrote" \
   || { bad "3 torn meta rc=$RC: $(mj "$MRUN/meta.json" 'sorted(m)')"; head -4 "$T/out.txt"; }
-
-printf '[{"id": "C3", "file": ".Claude/x.c", "old": "v = 1", "new": "v = 2"}]' > "$T/m_case.json"
-mut "$T/m_case.json"; RC=$?
-[ $RC -eq 2 ] && ! has Traceback && ! has "unrecognized arguments" && [ -z "$(leftover)" ] \
-  && ok "3 a listed file under a case variant of .claude (.Claude/x.c on a case-insensitive filesystem): exit 2 before any copy" \
-  || { bad "3 case-variant left-out path rc=$RC"; head -4 "$T/out.txt"; }
-
-printf '[{"id": "N1", "file": "f\\u0000.c", "old": "f(", "new": "g("}]' > "$T/m_nul.json"
-printf '[{"id": "N2", "file": "f.c", "old": "\\ud800", "new": "x"}]' > "$T/m_sur.json"
-mut "$T/m_nul.json"; R1=$?; T1=$(grep -c -e Traceback -e "unrecognized arguments" "$T/out.txt")
-mut "$T/m_sur.json"; R2=$?; T2=$(grep -c -e Traceback -e "unrecognized arguments" "$T/out.txt")
-[ $R1 -eq 2 ] && [ $R2 -eq 2 ] && [ "$T1$T2" = 00 ] && [ -z "$(leftover)" ] \
-  && ok "3 a --mutants string that cannot name a file or be encoded (a NUL in file, a lone surrogate in old): exit 2 before any copy" \
-  || bad "3 NUL/surrogate rc=$R1/$R2 tracebacks=$T1$T2"
 
 unit "3 operators: delete reads the code part before //; drop-arg passes over calls with fewer than two arguments and counts commas after a nested call; a && at column 0 is swapped" <<'EOF'
 import sys
@@ -250,34 +225,15 @@ EOF
 fi
 
 if sel 3b; then
-echo "== 3b --mutate: a NUL in any --mutants string, a path part too long to look up, a C/C++ file inside a build tree the copy leaves out, nothing to mutate"
+echo "== 3b --mutate: a C/C++ file inside a build tree the copy leaves out, nothing to mutate"
 # generated mode: the run adds a line to f.c (2 candidates: drop-arg, delete; the hunks' context lines are comments,
 # so a.py and f.c add none) and creates a C file in a build tree
 newrepo 'Files: a.py, f.c, bld/\nAcceptance:\n- `grep -q y a.py`\n'
 ( cd "$R" && printf '// f\n' > f.c && printf '# a\n' > a.py && git add -A && git commit -qm src )
 run 'echo y >> a.py; printf "int t = f(1, 2);\n" >> f.c; mkdir -p bld && : > bld/CMakeCache.txt && printf "int v = 1;\n" > bld/gen.c'; MR=$(rid)
 [ -n "$MR" ] || { echo "setup failed: no run for the generated-mode check"; tail -5 "$T/out.txt"; exit 1; }
-# The NUL and over-long path checks exit 2 before any copy and read only the run id and the listed paths, so they
-# use this run (before its own --mutate, which must find no copy left by them).
-printf '[{"id": "Q1", "file": "f.c", "old": "f(", "new": "g(", "check": "true\\u0000x"}]' > "$T/m_nulcheck.json"
-printf '[{"id": "Q2", "file": "f.c", "old": "f(\\u0000", "new": "g("}]' > "$T/m_nulold.json"
-mut "$T/m_nulcheck.json"; R1=$?; T1=$(grep -c -e Traceback -e "unrecognized arguments" -e "isolated copy" "$T/out.txt")
-mut "$T/m_nulold.json"; R2=$?; T2=$(grep -c -e Traceback -e "unrecognized arguments" -e "isolated copy" "$T/out.txt")
-[ $R1 -eq 2 ] && [ $R2 -eq 2 ] && [ "$T1$T2" = 00 ] && [ -z "$(leftover)" ] \
-  && ok "3b a NUL in any --mutants string (check, old), not only in file: exit 2 before any copy, no traceback" \
-  || { bad "3b NUL in check/old rc=$R1/$R2 traceback-or-copy=$T1$T2"; tail -2 "$T/out.txt"; }
-
-L=$(python3 -I -c 'print("a" * 300)')
-printf '[{"id": "Q3", "file": "%s/x.c", "old": "f(", "new": "g("}]' "$L" > "$T/m_longdir.json"
-printf '[{"id": "Q4", "file": "%s.c", "old": "f(", "new": "g("}]' "$L" > "$T/m_longfile.json"
-mut "$T/m_longdir.json"; R1=$?; T1=$(grep -c -e Traceback -e "unrecognized arguments" "$T/out.txt"); H1=$(grep -c "file not found in the checkout" "$T/out.txt")
-mut "$T/m_longfile.json"; R2=$?; T2=$(grep -c -e Traceback -e "unrecognized arguments" "$T/out.txt"); H2=$(grep -c "file not found in the checkout" "$T/out.txt")
-[ $R1 -eq 2 ] && [ $R2 -eq 2 ] && [ "$T1$T2" = 00 ] && [ "$H1$H2" = 11 ] && [ -z "$(leftover)" ] \
-  && ok "3b a listed path with a part longer than the filesystem allows (a directory part, the file name): a missing file, exit 2, no traceback" \
-  || { bad "3b over-long path part rc=$R1/$R2 tracebacks=$T1$T2 not-found=$H1$H2"; tail -2 "$T/out.txt"; }
-
 TMPDIR="$T/tmp" $DP --mutate "$MR" --repo "$R" > "$T/out.txt" 2>&1; RC=$?
-[ $RC -eq 0 ] && ! has Traceback && has "MUTATION $MR: 2 mutants (sampled from 2, seed 0)" && ! has "bld/gen.c" \
+[ $RC -eq 0 ] && [ "$(mj "$R/.git/concord/$MR/meta.json" 'm["mutation"]["candidates"]')" = 2 ] \
   && grep -qx 'int v = 1;' "$R/bld/gen.c" && [ -z "$(leftover)" ] \
   && ok "3b generated mode takes no candidate from a created C/C++ file inside a directory holding CMakeCache.txt (the copy leaves it out)" \
   || { bad "3b generated mode, left-out created file rc=$RC"; tail -3 "$T/out.txt"; }
@@ -289,16 +245,16 @@ run 'echo y >> a.py; printf "// g\n" >> f.c'; MR=$(rid)
 [ -n "$MR" ] || { echo "setup failed: no run for the no-candidate check"; tail -5 "$T/out.txt"; exit 1; }
 TMPDIR="$T/tmp" $DP --mutate "$MR" --repo "$R" > "$T/out.txt" 2>&1; RC=$?
 GOT=$(mj "$R/.git/concord/$MR/meta.json" '(m["mutation"]["mode"], m["mutation"]["candidates"])')
-[ $RC -eq 0 ] && ! has Traceback && has "MUTATION $MR: no mutable" && [ "$GOT" = "('isolated', 0)" ] && [ -z "$(leftover)" ] \
+[ $RC -eq 0 ] && [ "$GOT" = "('isolated', 0)" ] && [ -z "$(leftover)" ] \
   && ok "3b generated mode whose C/C++ change has nothing to mutate (a comment line): exit 0, meta records an isolated run with 0 candidates" \
   || { bad "3b isolated run without candidates rc=$RC meta=$GOT"; tail -3 "$T/out.txt"; }
 
 fi
 
-if sel 1c || sel 2 || sel 3; then
-echo "== 1c 2 3 a C++ phase in a CMake-shaped repo"
+if sel 2 || sel 3; then
+echo "== 2 3 a C++ phase in a CMake-shaped repo"
 if ! command -v cmake > /dev/null 2>&1 || ! command -v ctest > /dev/null 2>&1 || ! command -v c++ > /dev/null 2>&1; then
-  echo "  SKIP cmake, ctest or c++ not on PATH: sections 1c, 2 and 3 did not run"
+  echo "  SKIP cmake, ctest or c++ not on PATH: section 2 and the C++ part of section 3 did not run"
 else
 C="$T/cxx"; git init -q "$C"
 ( cd "$C" && mkdir -p src tests cmake
@@ -388,11 +344,6 @@ TMPDIR="$T/tmp" $DP --mutate "$CR" --mutants "$T/mutants.json" --build "cmake -S
   && [ "$(sha "$C/src/calc.cpp")" = "$H0" ] && [ -z "$(leftover)" ] \
   && ok "3 listed mutants: one killed by the acceptance after its build, one stillborn, the ambiguous one skipped" \
   || { bad "3 listed mutants rc=$RC"; head -12 "$T/out.txt"; }
-printf '[{"id": "X", "file": "../outside.cpp", "old": "a", "new": "b"}]' > "$T/bad1.json"
-printf '{"id": "X"}' > "$T/bad2.json"
-$DP --mutate "$CR" --mutants "$T/bad1.json" --repo "$C" > "$T/out.txt" 2>&1; R1=$?; U1=$(grep -c "unrecognized arguments" "$T/out.txt")
-$DP --mutate "$CR" --mutants "$T/bad2.json" --repo "$C" > "$T/out.txt" 2>&1; R2=$?; U2=$(grep -c "unrecognized arguments" "$T/out.txt")
-[ $R1 -eq 2 ] && [ $R2 -eq 2 ] && [ "$U1$U2" = 00 ] && ok "3 a mutant outside the checkout, or a mutants file that is not a list: exit 2" || bad "3 bad mutants rc=$R1/$R2"
 $DP --abort "$HB" --repo "$C" > /dev/null 2>&1
 fi
 

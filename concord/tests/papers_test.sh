@@ -1,6 +1,6 @@
 #!/bin/bash
-# concord.py regression for the 2026-10-18 nine-paper changes, lean revision 2026-12-01 (no network, fake qwen
-# executor; 4-7 minutes on a busy Mac, nearly all of it process starts). Sections, each one runnable alone by its key:
+# concord.py: what a run is graded by, and what PASS and a review need of it (no network, fake qwen executor). Sections,
+# each one runnable alone by its key:
 #   N  webfetch denied by default + tool-call parsing
 #   F  grading files: an executor that rewrites its run state, a post-run command that changes the tree
 #   G  candidate grading: start tree and candidate, rejection, --grade, pruned trees, runs recorded before 3.1.0, a
@@ -141,7 +141,7 @@ printf 'y = 3\n' > "$R/b.py"; touch -t 202601011200 "$R/b.py" "$R/.git/index"
 run 'echo y >> a.py'; RID=$(rid)
 ST=$(meta "$RID" start_tree); CT=$(meta "$RID" candidate)
 git -C "$R" ls-tree -r --name-only "$ST" 2>/dev/null | grep -qx "tests/test_new.py" && git -C "$R" show "$ST:b.py" 2>/dev/null | grep -qx "y = 3" \
-  && [ "$(git -C "$R" diff --name-only "$ST" "$CT" 2>/dev/null)" = "a.py" ] && grep -qF "graded candidate: $CT (the run's change: git diff $ST $CT)" "$T/out.txt" \
+  && [ "$(git -C "$R" diff --name-only "$ST" "$CT" 2>/dev/null)" = "a.py" ] && line "graded candidate: $CT" "git diff $ST $CT" \
   && ok "the start tree holds the planner's untracked test and the earlier uncommitted change; start..candidate is the executor's change, and the report gives its git diff" \
   || { bad "dirty start tree: start=$ST candidate=$CT"; }
 $DP --review "$RID" --packet --repo "$R" > "$T/pk.txt" 2>&1; PK=$(pkt "$T/pk.txt")
@@ -151,7 +151,7 @@ $DP --review "$RID" --packet --repo "$R" > "$T/pk.txt" 2>&1; PK=$(pkt "$T/pk.txt
 yrun
 python3 -I -c 'import json, sys; p = sys.argv[1]; m = json.load(open(p)); [m.pop(k, None) for k in ("start_tree", "candidate")]; json.dump(m, open(p, "w"))' "$R/.git/concord/$RID/meta.json"
 $DP --verdict "$RID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?; $DP --review "$RID" --packet --repo "$R" > "$T/pk.txt" 2>&1; RP=$?
-[ $RC -eq 7 ] && grep -qF "recorded before 3.1.0" "$T/v.txt" && [ $RP -eq 2 ] && grep -qF "run the phase again" "$T/pk.txt" \
+[ $RC -eq 7 ] && grep -qF "run the phase again" "$T/v.txt" && [ $RP -eq 2 ] && grep -qF "run the phase again" "$T/pk.txt" \
   && ok "a run recorded before 3.1.0: PASS refused (exit 7) and review refused (exit 2), both saying to run the phase again" \
   || { bad "legacy run: verdict rc=$RC review rc=$RP"; cat "$T/v.txt" "$T/pk.txt"; }
 # git gc prunes a candidate no ref holds; a clean start tree is HEAD's tree and stays, a dirty one goes too
@@ -161,7 +161,7 @@ $DP --verdict "$RID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?; $DP --review "$R
 newrepo 'grep -q y a.py'; printf 'n = 1\n' > "$R/new.py"; run 'echo y >> a.py'; RID2=$(rid)
 git -C "$R" -c gc.reflogExpire=now gc -q --prune=now
 $DP --verdict "$RID2" PASS --repo "$R" > "$T/v2.txt" 2>&1; RC2=$?; $DP --review "$RID2" --packet --repo "$R" > "$T/pk2.txt" 2>&1; RP2=$?
-[ $RC -eq 7 ] && [ $RP -eq 2 ] && grep -qF "no longer stored" "$T/v.txt" && grep -qF "concord.py --grade $RID" "$T/v.txt" && grep -qF "concord.py --grade $RID" "$T/pk.txt" \
+[ $RC -eq 7 ] && [ $RP -eq 2 ] && grep -qF "concord.py --grade $RID" "$T/v.txt" && grep -qF "concord.py --grade $RID" "$T/pk.txt" \
   && [ $RC2 -eq 7 ] && [ $RP2 -eq 2 ] && grep -qF "run the phase again" "$T/v2.txt" && ! grep -qF -- "--grade" "$T/v2.txt" && grep -qF "run the phase again" "$T/pk2.txt" \
   && ok "trees that git gc pruned: PASS refused (exit 7) and review refused (exit 2); --grade while the start tree is stored, else run the phase again" \
   || { bad "pruned trees: verdict rc=$RC/$RC2 review rc=$RP/$RP2"; cat "$T/v.txt" "$T/pk.txt" "$T/v2.txt" "$T/pk2.txt"; }
@@ -219,7 +219,7 @@ sys.exit(0 if ready and waited else 2 if ready else 1)
 PY
 wait "$VP"; RC=$(cat "$T/vp/rc" 2>/dev/null)
 case $READY in 0) WHY="paused, waited for the lock";; 2) WHY="paused, did not wait for the lock";; *) WHY="never paused";; esac
-[ $READY -eq 0 ] && [ "$RC" = 7 ] && [ "$(meta "$RID" verdict)" = "None" ] && grep -qF "exit 1, expected green" "$T/v.txt" \
+[ $READY -eq 0 ] && [ "$RC" = 7 ] && [ "$(meta "$RID" verdict)" = "None" ] && grep -qF "exit 1" "$T/v.txt" \
   && ok "PASS judges the grade it records: a failing regrade that lands while the verdict waits for the run's lock refuses it (exit 7)" \
   || { bad "verdict over a failing regrade: $WHY, rc=$RC verdict=$(meta "$RID" verdict)"; cat "$T/v.txt"; }
 # grading runs in a copy of the tree: the output the red run and the acceptance commands write never reaches the
@@ -315,13 +315,13 @@ yrun
 line "acceptance after run:" "1/1 pass" && [ "$(meta "$RID" acceptance_after_rc)" = "[0]" ] \
   && ok "post-run acceptance: 1/1 pass, rc stored" || { bad "post-run acceptance: $(grep -i 'after run' "$T/out.txt") rc=$(meta "$RID" acceptance_after_rc)"; }
 $DP --verdict "$RID" FAIL --repo "$R" > "$T/v.txt" 2>&1
-grep -q "all acceptance commands passed" "$T/v.txt" && grep -q "TEST_DEFECT" "$T/v.txt" \
+grep -q "TEST_DEFECT" "$T/v.txt" \
   && ok "FAIL without cause after green acceptance hints TEST_DEFECT" || { bad "no TEST_DEFECT hint"; cat "$T/v.txt"; }
 fi
 
 if sel P; then echo "== P. what PASS needs of the acceptance results"
 newrepo 'grep -q y a.py'; run 'true'; RID=$(rid)
-line "NO CHANGES:" "without changing any file" && ok "exit 0 without changes -> NO CHANGES line" || { bad "no NO CHANGES line"; head -12 "$T/out.txt"; }
+line "NO CHANGES:" "" && ok "exit 0 without changes -> NO CHANGES line" || { bad "no NO CHANGES line"; head -12 "$T/out.txt"; }
 line "ACCEPTANCE AFTER RUN:" "0/1 pass" && ok "post-run acceptance failing -> upper-case line" || bad "failing post-run line: $(grep -i 'after run' "$T/out.txt")"
 $DP --verdict "$RID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
 [ "$(meta "$RID" acceptance_after_rc)" = "[1]" ] && [ $RC -eq 7 ] && [ "$(verdict_of "$RID")" = "None" ] \

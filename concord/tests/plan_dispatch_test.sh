@@ -1,8 +1,8 @@
 #!/bin/bash
 # concord.py plans, dispatch and executors: hard-denied credential names stay out of an executor's environment; one
-# fence-aware reading of phases, fields and acceptance commands; the plan read and the verdict file; one path grammar;
-# OpenCode's edit rules follow the write policy; --estimate reports a cycle and a wait on no phase; --mutate grades the
-# recorded candidate under the grading rules.
+# fence-aware reading of phases, fields and acceptance commands (its variants are tables in layer1_test.py); --lint; the
+# plan read and the verdict file; one path grammar; OpenCode's edit rules follow the write policy; --estimate reports a
+# cycle and a wait on no phase; --mutate grades the recorded candidate under the grading rules.
 # No network: fake qwen and opencode executors.
 # Run: bash ~/.claude/concord/tests/plan_dispatch_test.sh   (exit 0 = all passed).
 . "$(dirname "$0")/lib.sh"; fixture
@@ -21,6 +21,8 @@ newrepo(){ rm -rf "$R"
 dry(){ $DP "${@:2}" 1 --plan PLAN_T.md --dry-run --repo "$R" --via "$1" --model fake/m > "$T/out.txt" 2>&1; }
 run(){ FAKE_ACTIONS="$1" $DP 1 --plan PLAN_T.md --via qwen --model fake/m --no-baseline --repo "$R" > "$T/out.txt" 2>&1; }
 acc(){ sed -n 's/^acceptance: //p' "$T/out.txt"; }
+lint(){ $DP --lint "$1" --plan "${2:-PLAN_T.md}" --repo "$R" > "$T/out.txt" 2>&1; }
+alint(){ sed -n 's/^ACCEPTANCE LINT: //p' "$T/out.txt"; }
 
 echo "== hard-denied credential names stay out of an executor's environment"
 newrepo '# Plan\n## Phase 1 - a\nFiles: a.py\nAcceptance:\n- `grep -q y a.py`\n'
@@ -37,40 +39,83 @@ newrepo '# Plan\n## Design\nA phase looks like this:\n```markdown\n## Phase 1 - 
 dry qwen
 [ "$(acc)" = "['true']" ] && ok "a phase heading inside a code fence is no phase: the real Phase 1 and its command are read" \
   || bad "fenced example phase heading: acceptance $(acc)"
-newrepo '# Plan\n## Phase 1 - a\nFiles: a.py\n\nThe reviewer checks b.py by hand.\nAcceptance:\n- `true`\n'
-dry qwen
-[ "$(sed -n 's/^files in scope: //p' "$T/out.txt")" = "['a.py']" ] \
-  && ok "a blank line ends a field that has an inline value: the prose after it is no scope entry" \
-  || bad "an inline field read on across a blank line: files in scope $(sed -n 's/^files in scope: //p' "$T/out.txt")"
 newrepo '# Plan\n## Design\nA phase looks like this:\n```markdown\n## Phase 1 - example\n```\nDESIGN-AFTER-FENCE\n## Phase 1 - real\nFiles: a.py\nAcceptance:\n- `grep -q z a.py`\n'
 approve PLAN_T.md "$R"
 run 'echo z >> a.py'; $DP --review "$(rid)" --packet --repo "$R" > "$T/out.txt" 2>&1
 PK=$(pkt)
 [ -f "$PK" ] && grep -qF "DESIGN-AFTER-FENCE" "$PK" && ok "a phase heading inside a code fence does not end the Design block of a review packet" \
   || { bad "the Design block stopped at a fenced phase heading ($PK)"; tail -2 "$T/out.txt"; }
-newrepo '# Plan\n## Phase 1 - real\nFiles: a.py\nSteps:\n1. Add:\n```python\n# helper\ndef f(): pass\n```\nAcceptance:\n- `grep -q y a.py`\n'
-dry qwen
-[ "$(acc)" = "['grep -q y a.py']" ] && ok "a # line inside a code fence ends neither the phase nor a field: the Acceptance after it is read" \
-  || bad "fenced # line: acceptance $(acc)"
-newrepo '# Plan\n## Phase 1 - real\nFiles: a.py\nNotes:\n```text\nAcceptance: `false`\n```\nAcceptance:\n- `true`\n'
-dry qwen
-[ "$(acc)" = "['true']" ] && ok "a field line inside a code fence is no field: the real Acceptance is read" || bad "fenced field line: acceptance $(acc)"
 newrepo '# Plan\n## Phase 1 - real\nFiles: a.py\nAcceptance:\n- `true`\n  It needs `PYTHONPATH=src` set.\n- `grep -q x a.py` (fails until `parse()` exists)\n'
-dry qwen
-[ "$(acc)" = "['true', 'grep -q x a.py']" ] && ok "inline code on a continuation line or in a parenthesised note is prose, not a command" \
-  || bad "prose spans: acceptance $(acc)"
-$DP --lint 1 --plan PLAN_T.md --repo "$R" > "$T/out.txt" 2>&1
+lint 1
 grep -q '^ACCEPTANCE LINT: not run.*PYTHONPATH=src' "$T/out.txt" && grep -q '^ACCEPTANCE LINT: not run.*parse()' "$T/out.txt" \
   && ok "--lint names each span that does not run (a continuation line, a parenthesised note)" \
   || { bad "lint of prose spans"; grep LINT "$T/out.txt"; }
-newrepo '# Plan\n## Phase 1 - real\nFiles: a.py\nAcceptance:\n- `true` (characterization: like `make check`)\n'
-$DP --lint 1 --plan PLAN_T.md --repo "$R" > "$T/out.txt" 2>&1
-! has "characterization without the marker" && ok "a (characterization: ...) note holding inline code still marks its command" \
-  || { bad "marker with inline code in the note"; grep LINT "$T/out.txt"; }
 newrepo '# Plan\n## Phase 1 - a\nFiles: a.py\nAcceptance:\n- `true`\nAcceptance:\n- `false`\n## Phase 2 - b\nFiles: b.py\nAcceptance:\n- `true`\n## Phase 2 - b again\nFiles: b.py\nAcceptance:\n- `true`\n'
-$DP --lint 1 --plan PLAN_T.md --repo "$R" > "$T/out.txt" 2>&1
+lint 1
 grep -q '^PLAN LINT: .*phase 2.*2 ' "$T/out.txt" && grep -q '^PLAN LINT: .*phase 1.*Acceptance' "$T/out.txt" \
   && ok "--lint reports a duplicate phase and a duplicate field" || { bad "duplicates not linted"; grep LINT "$T/out.txt"; }
+
+echo "== --lint: acceptance commands that cannot tell, files nobody made, the Cases file"
+newrepo ''; mkdir -p "$R/tests"; printf 'exit 0\n' > "$R/tests/exists.sh"
+cat > "$R/PLAN_T.md" <<'P'
+# Plan
+## Phase 2 - dirty
+Files: a.py, tests/new.sh
+Acceptance:
+- `grep -c x f | grep -qx 0`
+- `grep -vc x f | grep -qx 0`
+- `test "$(wc -l < f)" = 7`
+- bash tests/x.sh
+- `bash tests/nothere.sh`
+- `grep -c x concord/nothere.md | grep -qx 0`
+- `bash tests/nothere.sh` (again)
+## Phase 3 - clean
+Files: a.py, tests/missing_in_files.sh, tests/
+Acceptance: all of these pass
+- `pytest -q`
+- `test "$(wc -l < f)" -eq 7`
+- `bash tests/exists.sh`
+- `bash ./tests/exists.sh`
+- `python3 -B -I -c "print(1)"`
+- `grep -c x f | wc -l | grep -qx 0`
+- `ls tests/*.sh`
+- `test -f /dev/null`
+- `bash tests/missing_in_files.sh`
+- `bash tests/new.sh`
+- `bash tests/exists.sh >/dev/null 2>&1` `sed -n 's/^x//p' f`
+- `VAR=docs/none bash tests/exists.sh` `pytest concord/x.py::test_y` `python3 -c "open('docs/none.md')"`
+- `bash tests/exists.sh && true`
+  continuation line without backticks, tests/zzz.sh
+## Phase 4 - none
+Files: a.py
+Out of scope: nothing
+## Phase 5 - inline
+Files: a.py
+Acceptance: `grep -c x f | grep -qx 0`
+P
+lint 5; I5=$(alint); C0=$(calls); lint 2; RC=$?; alint > "$T/got.txt"
+printf '%s\n' 'vacuous on empty input: grep -c x f | grep -qx 0' 'vacuous on empty input: grep -vc x f | grep -qx 0' \
+  'string compare of wc output: test "$(wc -l < f)" = 7' 'not run (no backticks): bash tests/x.sh' \
+  'names a missing file outside Files: tests/nothere.sh' 'vacuous on empty input: grep -c x concord/nothere.md | grep -qx 0' \
+  'names a missing file outside Files: concord/nothere.md' > "$T/want.txt"
+[ $RC -eq 0 ] && [ "$(calls)" = "$C0" ] && diff -u "$T/want.txt" "$T/got.txt" > "$T/diff.txt" && line "PLAN LINT" 'Tests:' && [ "$I5" = "$(head -1 "$T/want.txt")" ] \
+  && ok "--lint calls no model and prints seven acceptance lint lines (plan order, two rules per command, one line per missing path) and the missing Tests: line; an inline Acceptance: is linted too" \
+  || { bad "lint lines rc=$RC, inline '$I5'"; cat "$T/diff.txt"; }
+lint 3; RC=$?; N3=$(alint); lint 4; RC2=$?
+[ $RC -eq 0 ] && [ $RC2 -eq 0 ] && [ -z "$N3" ] && [ -z "$(alint)" ] \
+  && ok "no acceptance lint line for a clean block (Files entry/dir, ./ path, globs, redirections, VAR=, ::, sed, -c code, wc pipe, continuation) or a phase without Acceptance" \
+  || { bad "clean block rc=$RC/$RC2"; printf '%s\n' "$N3"; alint; }
+newrepo '# Plan: Porting the parser\n## Phase 1 - p1\nFiles: a.py\nAcceptance:\n- `grep -q 2 a.py`\n'; lint 1; P5=$(alint | grep -c "differential oracle")
+newrepo '# Plan: Porting the parser\n### Phase 1 - p1\nFiles: a.py\nAcceptance:\n- `grep -qx "mismatches: 0" a.py`\n'; lint 1
+[ "$P5" = 1 ] && ! alint | grep -q "differential oracle" && ok "a port plan is linted for a missing mismatch oracle; one that has it (### phases) is not" \
+  || { bad "port lint: $P5 without the oracle"; alint; }
+newrepo '# Plan\nTests: +1/-0 lines, net <= +1\n## Phase 1 - p1\nExecutor: deepseek-flash\nFiles: a.py, my cases.md\nAcceptance:\n- `grep -q 2 a.py`\n## Phase 2 - p2\nExecutor: planner\nFiles: my cases.md\nAcceptance:\n- `true`\n'
+printf 'Cases: `my cases.md`\n' > "$T/concord/repo-notes/repo.md"; printf 'case 1\n' > "$R/my cases.md"
+lint 2; cp "$T/out.txt" "$T/out2.txt"; lint 1
+line "PLAN LINT: phase 1" "my cases.md" && ! line "PLAN LINT" 'Tests:' && ! line "PLAN LINT: phase 2" "my cases.md" "$T/out2.txt" \
+  && ok "an executor phase that lists the Cases file (a backticked path with a space) is linted; a planner phase may list it" \
+  || { bad "Cases lint"; grep LINT "$T/out.txt" "$T/out2.txt"; }
+rm -f "$T/concord/repo-notes/repo.md"
 
 echo "== the plan read and the verdict file"
 newrepo '# Plan\n## Phase 1 - a\nFiles: a.py\nAcceptance:\n- `grep -q y a.py`\n'
@@ -98,9 +143,6 @@ $DP --begin 1 --label implementer --plan PLAN_T.md --repo "$R" > "$T/out.txt" 2>
   || { bad "verdict file lines: rc $R1 $R2, then --begin $R3"; [ $R3 -eq 0 ] && $DP --abort last --repo "$R" > /dev/null 2>&1; }
 
 echo "== one path grammar"
-newrepo '# Plan\n## Phase 1 - a\nFiles: `folder with spaces/a.py`\nAcceptance:\n- `true`\n'
-dry qwen
-has "files in scope: ['folder with spaces/a.py']" && ok "a backticked path with spaces is one path" || bad "spaced path: $(grep '^files in scope' "$T/out.txt")"
 newrepo '# Plan\n## Phase 1 - a\nFiles: a/*.py\nAcceptance:\n- `grep -q y a/sub/b.py`\n'
 mkdir -p "$R/a/sub" && printf 'b = 1\n' > "$R/a/sub/b.py" && git -C "$R" add -A && git -C "$R" commit -qm sub
 approve PLAN_T.md "$R"
@@ -117,11 +159,6 @@ echo 'assert True' >> "$R/tests/test_a.py"; $DP --end "$B" --repo "$R" > "$T/out
 [ -n "$B" ] && ! grep -q '^REJECTED' "$T/out.txt" && [ "$(mj "$R/.git/concord/$B/meta.json" 'm.get("grading_files")')" = "['tests/test_a.py']" ] \
   && ok "a Test plan Home outside Files: tests/*.txt stays a grading file (membership, not lock overlap), so the planner may write it" \
   || { bad "grading file dropped by overlap"; grep -E '^(REJECTED|OUT OF)' "$T/out.txt"; }
-newrepo '# Plan\nTests: +1/-0 lines\n## Phase 1 - a\nExecutor: deepseek-flash\nFiles: a.py, my cases.md\nAcceptance:\n- `true`\n'
-printf 'Cases: `my cases.md`\n' > "$T/concord/repo-notes/repo.md"
-$DP --lint 1 --plan PLAN_T.md --repo "$R" > "$T/out.txt" 2>&1
-has "PLAN LINT: phase 1 lists the Cases file my cases.md" && ok "a backticked Cases: path with a space is one path" || { bad "Cases with a space"; grep LINT "$T/out.txt"; }
-rm -f "$T/concord/repo-notes/repo.md"
 
 echo "== OpenCode's edit rules follow the write policy"
 perm(){ sed -n 's/^opencode permission: //p' "$T/out.txt" | python3 -I -c "import json,sys; e=json.load(sys.stdin)['permission'].get('edit'); print(eval(sys.argv[1], {'e': e}))" "$1" 2>&1; }
