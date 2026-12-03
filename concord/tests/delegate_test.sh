@@ -18,7 +18,11 @@ newrepo(){ rm -rf "$R"
 run(){ FAKE_ACTIONS="$1" $DP 1 --plan PLAN_T.md --via qwen --model fake/m --no-baseline --repo "${2:-$R}" > "$T/out.txt" 2>&1; }
 
 echo "== report lines"
-newrepo; run 'echo y >> a.py'; RC=$?
+printf 'prose = Write all prose as ZZSTYLE fragments.\n' > "$T/concord/style.conf"
+newrepo; run 'echo y >> a.py'; RC=$?; $DP --review "$(rid)" --via qwen --model fake/m --repo "$R" > "$T/rev.txt" 2>&1
+grep -q ZZSTYLE "$RUNS/$(rid)/prompt.txt" && grep -q ZZSTYLE "$RUNS"/*-review-*/prompt.txt \
+  && ok "a prose sentence in style.conf is in the executor's task and in the review prompt" || { bad "style.conf"; tail -3 "$T/rev.txt"; }
+cp -p "$SRC/style.conf" "$T/concord/style.conf"
 [ $RC -eq 0 ] && line "changed in scope:" "a.py" && line "OUT OF SCOPE (source):" "none" \
   && ok "in-scope edit reported, nothing out of scope" || { bad "in-scope run rc=$RC"; tail -8 "$T/out.txt"; }
 ! has "OUTSIDE CHECKOUT CHANGED" && ok "clean run has no OUTSIDE CHECKOUT CHANGED line" || bad "false outside flag: $(grep OUTSIDE "$T/out.txt")"
