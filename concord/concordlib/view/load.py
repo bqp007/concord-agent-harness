@@ -76,7 +76,7 @@ class RunFolder:
     report_present: bool = False
     report_text: str = ""                        # the first REPORT_HEAD characters of report.md
     aborted_present: bool = False
-    aborted_at: Optional[float] = None           # the time written in the aborted marker; None when absent or unreadable
+    aborted_at: Optional[float] = None           # the time written in the marker; None when absent or unreadable
     did_not_start: Optional[str] = None          # the output.log line "RESOURCE LIMIT: ...; the run did not start ..."
     output_tail: str = ""                        # the last OUTPUT_TAIL characters of output.log
     prompt_head: str = ""                        # the first PROMPT_HEAD characters of prompt.txt
@@ -168,11 +168,8 @@ def _md_files(folder: str) -> Dict[str, str]:
 
 
 def find_records(repo: str) -> Tuple[str, str]:
-    """(records folder, git common dir) of the checkout `repo`, both absolute, as concord.py's runs_root finds them:
-    `git -C <repo> rev-parse --git-common-dir`, resolved against `repo` when relative, then `<that>/concord`. Run git
-    with stdin from /dev/null, output captured, a GIT_TIMEOUT-second timeout and no other command; create nothing
-    (the records folder may not exist). Raise ValueError("--repo <repo> is not inside a git repository") when `repo`
-    is not a directory or git exits non-zero."""
+    """(records folder, git common dir) of the checkout `repo`, both absolute, as the dispatcher's runs_root finds them,
+    but creating nothing: the records folder may not exist. ValueError when `repo` is not inside a git repository."""
     message = "--repo %s is not inside a git repository" % repo
     if not os.path.isdir(repo):
         raise ValueError(message)
@@ -184,10 +181,8 @@ def find_records(repo: str) -> Tuple[str, str]:
 
 
 def read_checkout_id(repo_path: str) -> Optional[str]:
-    """The checkout id Concord 3.1+ keeps for the checkout `repo_path`, read only: `git -C <repo_path> rev-parse
-    --git-dir` (resolved against repo_path when relative), then that folder's `concord-id` file, stripped. None when
-    repo_path is not a directory, git exits non-zero, or the file is missing, unreadable or empty. Unlike concord.py's
-    checkout_id it never creates the file and never follows a fork's origin."""
+    """The checkout id that Concord 3.1+ keeps in the checkout's git dir, else None. Unlike the dispatcher's checkout_id
+    it never creates the file and never follows a fork's origin."""
     if not os.path.isdir(repo_path):
         return None
     out = _git_out(repo_path, "--git-dir")
@@ -197,14 +192,8 @@ def read_checkout_id(repo_path: str) -> Optional[str]:
 
 
 def read_run(path: str) -> RunFolder:
-    """Read one run folder (see RunFolder). Open files for reading only, as UTF-8 text with errors="replace"; a file
-    that cannot be read counts as missing (its name stays out of `files`). JSON that does not parse, or parses to
-    something other than an object, leaves `state`/`meta` None, and meta_present still says whether meta.json exists.
-    aborted_at is float() of the marker's stripped text (Concord writes `f"{time.time()}\\n"`), None when that fails.
-    Read only the last OUTPUT_READ bytes of output.log (seek from the end, binary, then decode with
-    errors="replace"): output_tail is the last OUTPUT_TAIL characters of that, and did_not_start the last line in it
-    that starts with "RESOURCE LIMIT:" and contains "the run did not start" (stripped); a line saying the run "was
-    stopped" is not one. report_text and prompt_head hold the first REPORT_HEAD / PROMPT_HEAD characters."""
+    """One run folder (see RunFolder); a file that cannot be read counts as missing. A RESOURCE LIMIT line counts only
+    when it says that the run did not start: a watchdog stop writes one too."""
     path = os.path.abspath(path)
     run = RunFolder(run_id=os.path.basename(path), path=path)
     try:
@@ -256,11 +245,8 @@ def read_run(path: str) -> RunFolder:
 
 
 def load_snapshot(root: str) -> Tuple[Optional[float], Dict[str, str], List[str]]:
-    """(captured, plans, problems) from `<root>/snapshot.json`. captured: epoch seconds from a JSON number, or from an
-    ISO-8601 string (a trailing "Z" means UTC, and a string without a zone is UTC as well); anything else is None and
-    a problem. plans: {ticket id: absolute path} for each entry of the "plans" object whose value is a relative path
-    with no ".." part that resolves (os.path.realpath) to an existing file inside realpath(root); any other entry is a
-    problem and is never read. No snapshot.json: (None, {}, []). Unreadable or non-object JSON: (None, {}, [problem])."""
+    """(captured, plans, problems) from <root>/snapshot.json. A plan counts only when its path is relative, has no ".."
+    part and resolves to a file inside the snapshot; any other entry is a problem and is never read."""
     path = os.path.join(root, "snapshot.json")
     if not os.path.exists(path):
         return None, {}, []
@@ -293,12 +279,8 @@ def load_snapshot(root: str) -> Tuple[Optional[float], Dict[str, str], List[str]
 
 
 def load_records(root: str, snapshot: bool, git_dir: Optional[str] = None) -> Records:
-    """All records under `root` (see Records), read only; a missing root gives empty Records. drift.json: a JSON
-    object, else {} and a problem. Each subfolder of root (names starting with "." skipped, NOT_A_RUN skipped, sorted
-    by name) whose name matches PR_FOLDER is a PR-gate folder (read_run, into pr_folders) whatever it holds; every
-    other subfolder holding a file named state.json is a run (read_run, into runs). plan_reads: every
-    `plan-reads/<hash>.md` file, keyed by the file name without ".md". reports: every `reports/*.md` file, keyed by
-    its file name. With `snapshot`, captured, snapshot_plans and their problems come from load_snapshot."""
+    """All records under `root` (see Records); a missing root gives empty Records. A PR-gate folder is known by its
+    name, whatever it holds, and a run by its state.json."""
     root = os.path.abspath(root)
     rec = Records(root=root, snapshot=snapshot, git_dir=git_dir)
     if not os.path.isdir(root):
@@ -406,112 +388,91 @@ class RunAtCutoff:
     notes: List[str] = field(default_factory=list)   # how the facts were placed, plain text without the view time
 
 
-def place_run(run: RunFolder, cutoff: float, horizon: float) -> RunAtCutoff:
-    """Place a run's records against the cutoff. `horizon` is when the records were known to hold what they hold
-    (horizon_of); a cutoff later than the horizon is read at the horizon.
+def _not_run(run: RunFolder) -> bool:
+    """Whether the report is a NOT RUN refusal."""
+    return run.report_present and run.report_text.lstrip().startswith("NOT RUN")
 
-    Placement, never by file times (Concord rewrites meta.json at every verdict):
-    - the start by `started` in the start state;
-    - the abort marker by the time written in it;
-    - the close (report.md and meta.json, written together) by its bounds: no earlier than `started` + `seconds`, no
-      later than `verdict_at` when a verdict is recorded (a verdict needs the report), else the horizon; a NOT RUN
-      report is written just before its marker, so the marker's time bounds it too. A bound only shows how far the
-      uncertainty reaches: a cutoff between the bounds leaves the close unknown;
-    - the verdict by `verdict_at`, rewritten at each verdict: a verdict_at after the cutoff hides the verdict but does
-      not show that none was in force, so the verdict is unknown, never "none";
-    - executor usage with the close, frontier tokens with the verdict.
-    A fact with no timestamp and no bound is known only when the cutoff reaches the horizon. The notes never hold
-    the horizon's time, so that an export of live records at a past cutoff does not depend on when it was made."""
-    H = horizon
-    T = min(cutoff, H)
-    at_horizon = T >= H
+
+def _verdict_word(meta: Optional[dict]) -> str:
+    """The verdict on record in a closing record; "" when it has none."""
+    value = meta.get("verdict") if meta is not None else None
+    return value if isinstance(value, str) else ""
+
+
+def _close_bounds(run: RunFolder, meta: Optional[dict], started: Optional[float],
+                  horizon: float) -> Tuple[Optional[float], float]:
+    """(no earlier than, no later than): when report.md and meta.json, written together, were written. A verdict needs
+    the report, and a NOT RUN report is written just before its marker, so either time bounds the close from above."""
+    seconds = num(meta.get("seconds")) if meta is not None else None
+    after = started + seconds if started is not None and seconds is not None else started
+    given = num(meta.get("verdict_at")) if _verdict_word(meta) else None
+    marked = run.aborted_at if _not_run(run) else None
+    return after, min([horizon] + [t for t in (given, marked) if t is not None])
+
+
+def _verdict_in_force(run: RunFolder, meta: Optional[dict], cutoff: float,
+                      horizon: float) -> Tuple[Optional[bool], str]:
+    """(whether a verdict was in force at the cutoff, the note that says why that is unknown). Each verdict rewrites
+    verdict_at, so one after the cutoff does not show that none was in force: unknown, never "none"."""
+    if meta is None:
+        return (None if run.meta_present else False), ""
+    if not _verdict_word(meta):
+        return False, ""
+    given = num(meta.get("verdict_at"))
+    if placed_at(given, cutoff, horizon) is True:
+        return True, ""
+    return None, ("the verdict on record holds no time, so whether it was given by the cutoff is unknown"
+                  if given is None else "the verdict on record was given at %s, after the cutoff; an earlier verdict "
+                  "may have been in force" % fmt_time(given))
+
+
+def place_run(run: RunFolder, cutoff: float, horizon: float) -> RunAtCutoff:
+    """Place a run's records against the cutoff, never by file times (Concord rewrites meta.json at every verdict).
+    `horizon` is when the records were known to hold what they hold (horizon_of); a cutoff later than the horizon is
+    read at the horizon. A close whose bounds lie on both sides of the cutoff is unknown. Executor usage is written
+    with the close, frontier tokens with the verdict. The notes never hold the horizon's time, so that an export of
+    live records at a past cutoff does not depend on when it was made."""
+    at = min(cutoff, horizon)
     state = run.state if isinstance(run.state, dict) else {}
-    meta = run.meta if isinstance(run.meta, dict) else None
+    run_id = state.get("run_id") if isinstance(state.get("run_id"), str) else run.run_id
+    meta = run.meta if isinstance(run.meta, dict) and run.meta.get("run_id") == run_id else None
     notes = []
 
-    def when(t):
-        return "the horizon" if t == H else fmt_time(t)
-
     started = num(state.get("started"))
-    if started is None:
-        exists = True if at_horizon else None
-        if not at_horizon:
-            notes.append("the start state records no start time, so whether the run had started is unknown")
-    else:
-        exists = started <= T
-
-    if not run.aborted_present:
-        aborted = False
-    elif run.aborted_at is not None:
-        aborted = run.aborted_at <= T
+    exists = placed_at(started, cutoff, horizon)
+    if exists is None:
+        notes.append("the start state records no start time, so whether the run had started is unknown")
+    aborted = placed_at(run.aborted_at, cutoff, horizon) if run.aborted_present else False
+    if run.aborted_present and run.aborted_at is not None:
         notes.append("abort marker written at %s" % fmt_time(run.aborted_at))
-    else:
-        aborted = True if at_horizon else None
-        if not at_horizon:
-            notes.append("the abort marker holds no time, so whether it existed at the cutoff is unknown")
+    elif aborted is None:
+        notes.append("the abort marker holds no time, so whether it existed at the cutoff is unknown")
 
-    run_id = state.get("run_id") if isinstance(state.get("run_id"), str) else run.run_id
-    meta_ok = meta is not None and meta.get("run_id") == run_id
-    open_run = rules.run_open(run.path) if at_horizon else None
-    not_run = run.report_present and run.report_text.lstrip().startswith("NOT RUN")
-    refusal = first_line(run.report_text) if not_run else ""
+    after, before = _close_bounds(run, meta, started, horizon)
 
-    seconds = num(meta.get("seconds")) if meta_ok else None
-    close_after = started + seconds if started is not None and seconds is not None else started
-    close_before = H
-    verdict_at = num(meta.get("verdict_at")) if meta_ok else None
-    value = meta.get("verdict") if meta_ok else None
-    value = value if isinstance(value, str) and value else None
-    if value is not None and verdict_at is not None:
-        close_before = min(close_before, verdict_at)
-    if not_run and run.aborted_at is not None:
-        close_before = min(close_before, run.aborted_at)
-
-    def placed(present):
+    def placed(present: bool) -> Optional[bool]:
         if not present:
             return False
-        if close_before <= T:
-            return True
-        if close_after is not None and close_after > T:
-            return False
-        return None
+        return True if before <= at else False if after is not None and after > at else None
 
-    report = placed(run.report_present)
-    meta_file = placed(run.meta_present)
+    report, meta_file = placed(run.report_present), placed(run.meta_present)
     if report is None or meta_file is None:
         notes.append("the close happened after %s and no later than %s; the cutoff %s falls between them"
-                     % (when(close_after), when(close_before), fmt_time(T)))
-
-    if not meta_ok:
-        verdict = None if run.meta_present else False
-    elif value is None:
-        verdict = False
-    elif verdict_at is not None:
-        verdict = True if verdict_at <= T else None
-        if verdict is None:
-            notes.append("the verdict on record was given at %s, after the cutoff; an earlier verdict may have been "
-                         "in force" % fmt_time(verdict_at))
-    else:
-        verdict = True if at_horizon else None
-        if verdict is None:
-            notes.append("the verdict on record holds no time, so whether it was given by the cutoff is unknown")
+                     % (*("the horizon" if t == horizon else fmt_time(t) for t in (after, before)), fmt_time(at)))
+    verdict, note = _verdict_in_force(run, meta, cutoff, horizon)
+    if note:
+        notes.append(note)
     if verdict is None and report is False:
         verdict = False             # a verdict needs the report, and the report came after the cutoff
 
-    if meta_ok:
-        usage = meta_file
-    else:
-        usage = None if meta_file is None else False
-    if verdict is True:
-        frontier = num(meta.get("frontier_tokens")) is not None
-    else:
-        frontier = verdict          # False: no verdict, so none; None: unknown with the verdict
     cause = meta.get("cause") if verdict is True and isinstance(meta.get("cause"), str) else ""
-    return RunAtCutoff(exists=exists, report=report, meta_file=meta_file, meta_ok=meta_ok, aborted=aborted,
-                       open_run=open_run, not_run=not_run, refusal=refusal, did_not_start=run.did_not_start,
-                       verdict=verdict, verdict_value=value if verdict is True else "", cause=cause, usage=usage,
-                       frontier=frontier, started=started, close_after=close_after, close_before=close_before,
-                       at_horizon=at_horizon, notes=notes)
+    return RunAtCutoff(exists=exists, report=report, meta_file=meta_file, meta_ok=meta is not None, aborted=aborted,
+                       open_run=rules.run_open(run.path) if at >= horizon else None, not_run=_not_run(run),
+                       refusal=first_line(run.report_text) if _not_run(run) else "", did_not_start=run.did_not_start,
+                       verdict=verdict, verdict_value=_verdict_word(meta) if verdict is True else "", cause=cause,
+                       usage=meta_file if meta is not None else None if meta_file is None else False,
+                       frontier=num(meta.get("frontier_tokens")) is not None if verdict is True else verdict,
+                       started=started, close_after=after, close_before=before, at_horizon=at >= horizon, notes=notes)
 
 
 def refused(f: RunAtCutoff) -> Optional[bool]:
@@ -521,21 +482,13 @@ def refused(f: RunAtCutoff) -> Optional[bool]:
     return or3(and3(f.not_run, f.report, f.aborted), and3(bool(f.did_not_start), f.meta_file))
 
 
-def run_state(f: RunAtCutoff, probes=None, open_by_rule: bool = False) -> Tuple[str, str, str]:
-    """(slug, label, detail) of a run at the cutoff: the governance plan's §4.1, rules 1 to 3, with step A1's
-    differences (no process probes, no holder, a run that cannot be read again). The first rule that applies wins,
-    and a rule that may apply (unknown at the cutoff) makes the state unknown. `probes` is for the live view's rules
-    4 and 5 and is None in A1. With `open_by_rule`, a run that rules.run_open calls open at the horizon reads open
-    (D9); the live view leaves the flag off, so its closing and close-incomplete labels stay.
-
-    1. Refusal (refused): *not launched*, with its reason.
-    2. Abort: a marker shows *abort recorded*, without a process state; a report and verdict beside it stay visible
-       as history, and the run earns no phase credit.
-    3. Close: report.md and a readable meta.json naming this run show *closed*, then the verdict (awaiting one, the
-       verdict, or unknown at the cutoff); an incomplete pair shows *close incomplete*; neither file and no marker
-       shows *open*.
-    Slugs: absent (not started by the cutoff: not shown), not-launched, abort-recorded, closed-awaiting-verdict,
-    closed-<verdict in lower case> (closed-pass, closed-fail), closed-verdict-unknown, close-incomplete, open, unknown."""
+def run_state(f: RunAtCutoff, open_by_rule: bool = False) -> Tuple[str, str, str]:
+    """(slug, label, detail) of a run at the cutoff. The first rule that applies wins, and a rule that may apply
+    (unknown at the cutoff) makes the state unknown: a refusal before the launch; an abort marker, which says nothing
+    about the process and leaves a report or a verdict beside it as history; the close. With `open_by_rule`, a run that
+    rules.run_open calls open at the horizon reads open; the live view leaves the flag off, so that its closing and
+    close-incomplete labels stay. Slugs: absent (not started by the cutoff: not shown), not-launched, abort-recorded,
+    closed-awaiting-verdict, closed-<verdict in lower case>, closed-verdict-unknown, close-incomplete, open, unknown."""
     exists = f.exists
     if exists is None and (f.report is True or f.meta_file is True or f.aborted is True):
         exists = True                     # a record placed before the cutoff shows that the run had started
@@ -589,7 +542,7 @@ def run_state(f: RunAtCutoff, probes=None, open_by_rule: bool = False) -> Tuple[
 
 
 def kind_of(run_id: str) -> str:
-    """"dry", "lint" or "review" for the folders concord.py's counted_run leaves out by name, else "phase"."""
+    """"dry", "lint" or "review" for the folders that rules.counted_run leaves out by name, else "phase"."""
     name = run_id.split("-", 2)[-1]
     return next((k for k in ("dry", "lint", "review") if name.startswith(k + "-")), "phase")
 
@@ -679,8 +632,7 @@ def anchor_id(prefix: str, ident: str) -> str:
 
 
 def read_decisions(root: str) -> List[dict]:
-    """The decision records step B appends to <root>/governance/decisions.jsonl, in file order (records.read_jsonl):
-    each record with a str "id" and a str "task", as the dispatcher's task_decisions reads them. A missing or
-    unreadable file gives []."""
+    """The decision records in file order: each with a str "id" and a str "task", as the dispatcher's task_decisions
+    reads them."""
     return [record for record in records.read_jsonl(os.path.join(root, "governance", "decisions.jsonl"))
             if isinstance(record.get("id"), str) and isinstance(record.get("task"), str)]
