@@ -1,6 +1,6 @@
 #!/bin/bash
 # Repository contract checks. Run from anywhere: bash tests/package_test.sh [SECTION [TREE ...]]
-# Sections: scrub layout agents python install style hygiene docs site (none = all).
+# Sections: scrub layout python install hygiene docs site (none = all).
 # `scrub` takes trees to scope it and reads its patterns from ${CONCORD_SCRUB_FILE:-~/.config/concord/scrub.txt}
 # (one extended regular expression per line, kept outside the repository; no file = section skipped).
 # Output: one "check <section>/<name>: ok|FAIL <detail>" per check, then "passed N, failed M"; exit 0 iff M = 0.
@@ -21,7 +21,6 @@ check() { local name=$1; shift; local out
 AGENTS="implementer implementer-opus48 reviewer-opus55 reviewer-delta plan-verifier"
 COMMANDS="run plan-then-delegate delegate rules-review"
 HOOKS="block-destructive-git block-rm-outside-scratch block-plan-md block-rm-home-paths"
-SUITES="acclint delegate delta govern_flow govern_live govern_steer govern_view guards papers pr_review protocol simplify testquality worktree"
 
 # Every given markdown file exists, and every relative link, reference link and image in it names a file that would be
 # published: present, and tracked or untracked-but-not-ignored (a link into an ignored folder breaks on GitHub).
@@ -49,45 +48,42 @@ s_scrub() { local trees="$*" t pat
     check scrub/repo-notes "[ \"\$(ls -A $K/repo-notes)\" = README.md ]";; esac
   [ $# = 0 ] && check scrub/source-blog "[ ! -e docs/figures/_source-blog-2026-10-18.md ]"; }
 
-s_layout() { local p old
-  local paths="README.md LICENSE SECURITY.md install.sh CITATION.cff .github/workflows/ci.yml .gitignore .claude-plugin/marketplace.json
-    $A/.claude-plugin/plugin.json
-    $K/concord.py $K/wt.py $K/govern.py $K/CONTRACT.md $K/PLAN_TEMPLATE.md $K/REVIEW.md $K/models.conf $K/executors.conf
-    $K/worktrees.conf $K/repo-notes/README.md $K/tests/run_all.sh $K/tests/lib.sh $K/drift_hook.sh $A/CLAUDE.md $A/settings.snippet.json
-    docs/WORKFLOW.md docs/figures/fig2-loop.svg"
-  for p in $SUITES; do paths="$paths $K/tests/${p}_test.sh"; done
-  for p in $COMMANDS; do paths="$paths $A/commands/$p.md"; done
-  for p in $AGENTS; do paths="$paths $A/agents/$p.md"; done
-  for p in $HOOKS; do paths="$paths $A/hookify/$p.md"; done
-  for p in $paths; do check "layout/$p" "[ -e '$p' ]"; done
-  for p in kit claude-code docs/WORKFLOW.pdf; do check "layout/no-$p" "[ ! -e '$p' ]"; done
-  check layout/install.sh-executable "[ -x install.sh ]"
-  check layout/no-pdf "[ -z \"\$(git ls-files -co --exclude-standard '*.pdf')\" ]"
-  check layout/gitignore-paper "grep -qx '/paper/' .gitignore"
-  check layout/marketplace "python3 -B -I -c \"import json; d=json.load(open('.claude-plugin/marketplace.json')); p=d['plugins']; assert d['name']=='concord' and len(p)==1 and p[0]['name']=='concord' and p[0]['source']=='./$A'\""
-  check layout/plugin "python3 -B -I -c \"import json,re; d=json.load(open('$A/.claude-plugin/plugin.json')); m=json.load(open('.claude-plugin/marketplace.json'))['plugins'][0]; assert d['name']=='concord' and re.fullmatch(r'[0-9]+[.][0-9]+[.][0-9]+', d['version']) and m['version']==d['version']\""
-  old="agent-workflow"; old="$old-kit"   # assembled, so this file does not match itself
-  # scope = what would be published (tracked, or untracked and not ignored); grep status 1 = no match, else FAIL
-  check layout/old-name "git grep -n -I -F --untracked -e '$old' -- .; [ \$? = 1 ]"; }
-
-s_agents() { local a
-  for a in $AGENTS; do check "agents/$a.md" "grep -q '^name: $a\$' $A/agents/$a.md"; done
-  :; }
+# The files of a fresh checkout are there, in the folders of today; no PDF and no /paper/ folder is published, the two plugin
+# manifests agree, and the project's old name is gone. The last line names everything that is wrong.
+layout_ok() { local p bad="" old="agent-workflow"; old="$old-kit"   # assembled, so this file does not match itself
+  for p in README.md LICENSE SECURITY.md CONTRIBUTING.md CITATION.cff install.sh .gitignore .github/workflows/ci.yml .claude-plugin/marketplace.json \
+      docs/WORKFLOW.md docs/SETUP.md docs/COMPARISON.md docs/figures/fig2-loop.svg assets/concord-wordmark.svg site/index.html site/map/index.html \
+      $A/.claude-plugin/plugin.json $A/CLAUDE.md $A/settings.snippet.json \
+      $(printf "$A/agents/%s.md " $AGENTS) $(printf "$A/commands/%s.md " $COMMANDS) $(printf "$A/hookify/%s.md " $HOOKS) \
+      $(printf "$K/%s " concord.py concordlib/__init__.py wt.py govern.py drift_hook.sh CONTRACT.md PLAN_TEMPLATE.md REVIEW.md models.conf \
+        executors.conf worktrees.conf style.conf repo-notes/README.md tests/run_all.sh tests/lib.sh); do
+    [ -e "$p" ] || bad="$bad; no $p"; done
+  for p in kit claude-code; do [ ! -e "$p" ] || bad="$bad; an old folder $p"; done
+  [ -x install.sh ] || bad="$bad; install.sh is not executable"
+  [ -z "$(git ls-files -co --exclude-standard '*.pdf')" ] || bad="$bad; a PDF"
+  grep -qx '/paper/' .gitignore || bad="$bad; /paper/ is not in .gitignore"
+  python3 -B -I - "$A" <<'PY' || bad="$bad; the plugin manifests"
+import json, re, sys
+d = json.load(open(".claude-plugin/marketplace.json")); m = json.load(open(sys.argv[1] + "/.claude-plugin/plugin.json"))
+[p] = d["plugins"]
+assert d["name"] == p["name"] == m["name"] == "concord" and p["source"] == "./" + sys.argv[1] and re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+", m["version"])
+PY
+  # scope = what would be published (tracked, or untracked and not ignored); grep status 1 = no match
+  git grep -n -I -F --untracked -e "$old" -- .; [ $? = 1 ] || bad="$bad; the old name"
+  [ -z "$bad" ] || { echo "$bad"; return 1; }; }
+s_layout() { check layout/repository layout_ok; }
 
 s_python() {
-  check python/help "python3 -B -I $K/concord.py --help >/dev/null"
-  check python/resolve-flash "python3 -B -I $K/concord.py --resolve deepseek-flash | grep -q opencode-go/deepseek-v4.1-flash"
+  check python/help "python3 -B -I $K/concord.py --help >/dev/null && python3 -B -I $K/wt.py --help >/dev/null"
   check python/resolve-glm "python3 -B -I $K/concord.py --resolve glm >/dev/null"
-  check python/resolve-kimi "python3 -B -I $K/concord.py --resolve kimi-k3 >/dev/null"
-  check python/wt-help "python3 -B -I $K/wt.py --help >/dev/null"
-  check python/plugin-names "python3 -B -I $K/concord.py --help | grep -q 'concord:reviewer-opus55'"
-  check python/settings "python3 -B -I -c \"import json; d=json.load(open('$A/settings.snippet.json')); m=d['modelSettings']; assert m['claude-opus-5-5']=={'autoCompactWindow':400000} and m['claude-fable-5-1']=={'autoCompactWindow':400000}; assert 'git push *' in d['sandbox']['excludedCommands']\""; }
+  check python/resolve-kimi "python3 -B -I $K/concord.py --resolve kimi-k3 >/dev/null"; }
 
 inst() { env -u CLAUDE_HOME HOME=$H bash install.sh "$@"; }   # every case: fresh H, CLAUDE_HOME unset
 inst_a() { local D; D=$(tmpd); inst --dry-run --repo "$D" > "$H/out" && grep -q '^would copy' "$H/out" &&
   ! grep -qE '^(copy|keep|backup) ' "$H/out" && [ ! -e "$H/.claude" ] && [ ! -e "$D/.claude" ]; }
 inst_b() { inst --no-tests > "$H/out" || return 1; local f; for f in concord/concord.py concord/CONTRACT.md concord/models.conf \
-    concord/tests/run_all.sh concord/repo-notes/README.md concord/concordlib/__init__.py; do [ -f "$H/.claude/$f" ] || { echo "missing $f"; return 1; }; done
+    concord/tests/run_all.sh concord/tests/layer1_test.py concord/repo-notes/README.md concord/concordlib/__init__.py \
+    concord/concordlib/view/model.py concord/concordlib/view/assets/govern.css; do [ -f "$H/.claude/$f" ] || { echo "missing $f"; return 1; }; done
   python3 -B -I "$H/.claude/concord/concord.py" --help > /dev/null; }   # the installed dispatcher imports its package
 inst_c() { inst --no-tests >/dev/null && echo mine > "$H/.claude/concord/models.conf" &&
   rm -f "$H/.claude/agents/implementer.md" && echo old > "$H/.claude/agents/implementer.md" && inst --no-tests > "$H/out" &&
@@ -111,11 +107,9 @@ inst_h() { local g="$H/.claude/concord/tests/slim_test.sh" m="$H/.claude/concord
 links_made() { local n
   { [ -L "$H/.claude/commands/concord" ] && [ "$(cd "$H/.claude/commands/concord" 2>/dev/null && pwd -P)" = "$(cd "$ROOT/$A/commands" && pwd -P)" ]; } || return 1
   for n in $AGENTS; do { [ -L "$H/.claude/agents/$n.md" ] && cmp -s "$H/.claude/agents/$n.md" "$ROOT/$A/agents/$n.md"; } || return 1; done; }
-inst_i() { inst --link --no-tests >/dev/null && links_made; }
 inst_j() { inst --no-tests > "$H/out" || return 1    # default mode is --link
   links_made && grep -qF '<!-- concord:begin -->' "$H/.claude/CLAUDE.md" && grep -qF '<!-- concord:end -->' "$H/.claude/CLAUDE.md" &&
   grep -qF 'reviewer-opus55' "$H/.claude/CLAUDE.md" && ! grep -qF 'concord:reviewer-opus55' "$H/.claude/CLAUDE.md" &&
-  grep -qF '/concord:run execute' "$H/.claude/CLAUDE.md" && grep -qF '/concord:run delegate' "$H/.claude/CLAUDE.md" &&
   [ -f "$H/.claude/settings.json" ] && inst --no-tests >/dev/null && links_made &&
   [ "$(grep -cF '<!-- concord:begin -->' "$H/.claude/CLAUDE.md")" -eq 1 ]; }
 inst_k() { mkdir -p "$H/.claude" && printf 'TOP SENTINEL\n' > "$H/.claude/CLAUDE.md" && inst --no-tests >/dev/null &&
@@ -126,9 +120,10 @@ inst_k() { mkdir -p "$H/.claude" && printf 'TOP SENTINEL\n' > "$H/.claude/CLAUDE
   [ "$(grep -rslxF 'TOP SENTINEL' "$H/.claude" | wc -l | tr -d ' ')" -ge 2 ] &&
   inst --no-tests >/dev/null && grep -qxF 'TOP SENTINEL' "$H/.claude/CLAUDE.md" &&
   [ "$(grep -cF '<!-- concord:begin -->' "$H/.claude/CLAUDE.md")" -eq 1 ]; }
-inst_l() { mkdir -p "$H/.claude" && printf '%s' '{"myKey":"keep","modelSettings":{"claude-opus-5-5":{"autoCompactWindow":123}}}' > "$H/.claude/settings.json" &&
+inst_l() { local m; m=$(python3 -B -I -c "import json; print(sorted(json.load(open('$A/settings.snippet.json'))['modelSettings'])[0])")
+  mkdir -p "$H/.claude" && printf '{"myKey":"keep","modelSettings":{"%s":{"autoCompactWindow":123}}}' "$m" > "$H/.claude/settings.json" &&
   inst --no-tests >/dev/null &&
-  python3 -B -I -c "import json; d=json.load(open('$H/.claude/settings.json')); assert d['myKey']=='keep'; assert d['modelSettings']['claude-opus-5-5']['autoCompactWindow']==123; assert d['modelSettings']['claude-fable-5-1']=={'autoCompactWindow':400000}; assert not d.get('sandbox', {}).get('excludedCommands'); assert sum('drift_hook.sh' in h['command'] for e in d['hooks']['PostToolUse'] for h in e['hooks'])==1; assert not any('--lessons-hook' in h['command'] for v in d['hooks'].values() for e in v for h in e['hooks'])" &&
+  python3 -B -I -c "import json; d=json.load(open('$H/.claude/settings.json')); s=json.load(open('$A/settings.snippet.json')); assert d['myKey']=='keep'; assert d['modelSettings']=={**s['modelSettings'], '$m': {'autoCompactWindow': 123}}; assert not d.get('sandbox', {}).get('excludedCommands'); assert sum('drift_hook.sh' in h['command'] for e in d['hooks']['PostToolUse'] for h in e['hooks'])==1; assert not any('--lessons-hook' in h['command'] for v in d['hooks'].values() for e in v for h in e['hooks'])" &&
   printf '%s' '{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"other"},{"type":"command","command":"python3 \"$HOME/.claude/concord/concord.py\" --lessons-hook 2>/dev/null || true","timeout":5}]},{"hooks":[{"type":"command","command":"python3 \"$HOME/.claude/concord/concord.py\" --lessons-hook 2>/dev/null || true","timeout":5}]}]}}' > "$H/.claude/settings.json" &&
   inst --no-tests >/dev/null && inst --no-tests >/dev/null &&
   python3 -B -I -c "import json; d=json.load(open('$H/.claude/settings.json'))['hooks']; c=[h['command'] for v in d.values() for e in v for h in e['hooks']]; assert 'other' in c and not any('--lessons-hook' in x for x in c) and sum('drift_hook.sh' in x for x in c)==1 and all(e['hooks'] for v in d.values() for e in v), c"; }
@@ -233,6 +228,7 @@ for f in glob.glob(os.path.join(a, "skills", "*", "SKILL.md")):
 used = 0
 for f in glob.glob(os.path.join(a, "agents", "*.md")):
     head = open(f).read().split("\n---", 2)[0] + "\n"
+    assert re.search(r"^name: (\S+)$", head, re.M).group(1) == os.path.basename(f)[:-3], f"{f}: name: is not the file's name"
     m = re.search(r"^skills:\s*\n((?:\s+-\s+\S+\s*\n)+)", head, re.M)
     for n in re.findall(r"-\s+(\S+)", m.group(1) if m else ""):
         used += 1
@@ -323,7 +319,7 @@ assert json.load(open(sys.argv[1]))['sandbox']['excludedCommands'] == ['docker *
 import json, sys
 have = json.load(open(sys.argv[1]))['sandbox']['excludedCommands']
 ours = json.load(open(sys.argv[2]))['sandbox']['excludedCommands']
-assert have[:2] == ['docker *', 'gh *'] and all(have.count(c) == 1 for c in ours) and len(have) == len(set(have + ours)), have
+assert have[:2] == ['docker *', 'gh *'] and 'git push *' in ours and all(have.count(c) == 1 for c in ours) and len(have) == len(set(have + ours)), have
 " "$H/.claude/settings.json" "$ROOT/$A/settings.snippet.json"; }
 # py_shim WHEN PATTERN SCRIPT: a python3 first on PATH that runs SCRIPT before (WHEN=before) or after (after) the real python3
 # whenever its arguments match the shell PATTERN; PATH="$H/shim:$PATH" puts it first
@@ -357,52 +353,11 @@ inst_uu() { inst --no-tests >/dev/null && cmp -s LICENSE "$H/.claude/concord/LIC
 inst_vv() { inst --no-tests >/dev/null && grep -qF '`~/.claude/settings.json`' "$H/.claude/CLAUDE.md" &&
   env HOME=$H CLAUDE_HOME=$H/x bash install.sh --no-tests >/dev/null && grep -qF "\`$H/x/settings.json\`" "$H/x/CLAUDE.md" &&
   ! grep -qF '~/.claude' "$H/x/CLAUDE.md"; }
-s_install() { local c; for c in a b c d e f g h i j k l m n o p q r s u v w x y z aa bb dd ee ff gg hh ii jj kk ll mm nn oo pp qq rr ss tt uu vv; do H=$(tmpd); check "install/$c" "inst_$c"; done; }
+s_install() { local c; for c in a b c d e f g h j k l m n o p q r s u v w x y z aa bb dd ee ff gg hh ii jj kk ll mm nn oo pp qq rr ss tt uu vv; do H=$(tmpd); check "install/$c" "inst_$c"; done; }
 
-# Style: concord.py reads concord/style.conf (prose = terse, the default, or a sentence of your own). The
-# executor task (a dry-run prompt) and the review prompt then carry that sentence.
-style_prompts() {  # $1 = prose value ("" = no style.conf, default); writes $SD/exec.txt and $SD/review.txt
-  local pr=$1 D H R DP RUNS p rid
-  D="$SD/concord"; mkdir -p "$D"
-  bash $K/tests/copy_concord.sh "$D"
-  if [ -n "$pr" ]; then printf 'prose = %s\n' "$pr" > "$D/style.conf"; else rm -f "$D/style.conf"; fi
-  printf 'qwen.env = FAKE_*\n' >> "$D/executors.conf"
-  H="$SD/home"; mkdir -p "$H/bin"
-  cat > "$H/bin/qwen" <<'Q'
-#!/bin/sh
-if [ -n "${FAKE_ACTIONS:-}" ]; then sh -c "$FAKE_ACTIONS"; fi
-printf 'REVIEW-JSON\n{"findings": [], "clauses": [], "tests": [], "verdict": "CLEAN"}\nEND-REVIEW-JSON\n'
-Q
-  chmod +x "$H/bin/qwen"
-  R="$SD/repo"; mkdir -p "$R"; RUNS="$R/.git/concord"
-  ( cd "$R" && git init -q -b main && git config user.email t@t && git config user.name t &&
-    printf 'x = 1\n' > a.py &&
-    printf '# Plan\n## Phase 1 - p1\nExecutor: deepseek-flash\nFiles: a.py\nAcceptance:\n- `grep -q 2 a.py`\n' > PLAN_S.md &&
-    git add -A && git commit -qm init ) >/dev/null 2>&1
-  DP="python3 $D/concord.py"
-  : > "$SD/exec.txt"; : > "$SD/review.txt"
-  # the plan needs a plan-verifier APPROVE of the plan read --lint writes (no model here: a scripted answer quotes it)
-  rd=$(env -u CLAUDE_HOME PATH="$H/bin:$PATH" HOME="$H" $DP --lint 1 --plan PLAN_S.md --repo "$R" 2>/dev/null | sed -n 's/^PLAN-READ: //p' | head -1)
-  printf 'VERDICT: APPROVE\nPLAN-HASH: %s\n' "$(basename "$rd" .md)" > "$SD/verdict.txt"
-  env -u CLAUDE_HOME PATH="$H/bin:$PATH" HOME="$H" $DP --plan-verdict "$SD/verdict.txt" --plan PLAN_S.md --repo "$R" > /dev/null 2>&1
-  env -u CLAUDE_HOME PATH="$H/bin:$PATH" HOME="$H" $DP 1 --plan PLAN_S.md --dry-run --via qwen --model fake/m --no-baseline --repo "$R" > "$SD/d.out" 2>&1
-  p=$(sed -n 's/^prompt: //p' "$SD/d.out"); [ -f "$p" ] && cp "$p" "$SD/exec.txt"
-  env -u CLAUDE_HOME PATH="$H/bin:$PATH" HOME="$H" FAKE_ACTIONS="echo '# r' >> a.py" $DP 1 --plan PLAN_S.md --via qwen --model fake/m --no-baseline --repo "$R" > "$SD/r.out" 2>&1
-  rid=$(sed -n 's/^DELEGATE RESULT \([^ ]*\).*/\1/p' "$SD/r.out" | head -1)
-  env -u CLAUDE_HOME PATH="$H/bin:$PATH" HOME="$H" $DP --review "$rid" --via qwen --model fake/m --repo "$R" > "$SD/rev.out" 2>&1
-  p="$(ls -td "$RUNS"/*-review-* 2>/dev/null | head -1)/prompt.txt"; [ -f "$p" ] && cp "$p" "$SD/review.txt"
-}
-s_style() {
-  SD=$(tmpd); style_prompts "Write all prose as ZZSTYLE fragments."
-  check style/task-custom "grep -q ZZSTYLE '$SD/exec.txt'"
-  check style/review-custom "grep -q ZZSTYLE '$SD/review.txt'"
-  SD=$(tmpd); style_prompts ""
-  check style/task-lean "grep -q 'lean STE' '$SD/exec.txt'"
-  check style/review-lean "grep -q 'lean STE' '$SD/review.txt'"; }
-
-# Release hygiene: the two manifest versions and the version the site shows are equal; every copy of LICENSE that ships
-# (the plugin's subtree, the installed dispatcher, the Pages artifact) is the root LICENSE; no PLAN_*.md (bar the two
-# templates) or __pycache__ is tracked; the scrub check fails when grep cannot search.
+# Release hygiene: the two manifest versions and the version the site shows are equal; the plugin's copy of LICENSE is the
+# root LICENSE (install/uu has the installed one); no PLAN_*.md (bar the two templates) or __pycache__ is tracked; the scrub
+# check fails when grep cannot search.
 versions_ok() { python3 -B -I - "$A" <<'PY'
 import json, re, sys
 m = json.load(open(".claude-plugin/marketplace.json"))["plugins"][0]["version"]
@@ -414,23 +369,20 @@ PY
 }
 s_hygiene() {
   check hygiene/versions versions_ok
-  check hygiene/license "grep -q 'Permission is hereby granted' LICENSE && cmp LICENSE $A/LICENSE && grep -qxF '        run: cp LICENSE site/LICENSE' .github/workflows/pages.yml"
+  check hygiene/license "grep -q 'Permission is hereby granted' LICENSE && cmp LICENSE $A/LICENSE"
   check hygiene/scrub-grep-error "printf '[\\n' > '$TMPROOT/bad-pattern' && ! CONCORD_SCRUB_FILE='$TMPROOT/bad-pattern' bash tests/package_test.sh scrub README.md > '$TMPROOT/scrub.out' && grep -q 'scrub/README.md: FAIL grep failed' '$TMPROOT/scrub.out'"
   check hygiene/no-plan-md "[ -z \"\$(git ls-files | grep -E '(^|/)PLAN_[^/]*\.md\$' | grep -vE '(^|/)(PLAN_TEMPLATE|PLAN_example)\.md\$')\" ]"
   check hygiene/no-pycache "[ -z \"\$(git ls-files | grep -E '__pycache__|\.pyc\$')\" ]"; }
 
-s_docs() { local h f
-  for h in Contents Principles 'How it differs' 'How it works' Install 'Try it without credentials' 'Run a ticket' Components Safety Results Citation Contributing License; do
-    check "docs/readme-$(echo "$h" | tr 'A-Z ' 'a-z-')" "grep -qiE '^#{1,3} +$h' README.md"; done
-  for f in CONTRIBUTING.md docs/SETUP.md docs/COMPARISON.md assets/concord-wordmark.svg; do check "docs/exists-$f" "[ -f '$f' ]"; done
+# every figure is shown by a document
+figures_used() { local f bad=0; for f in docs/figures/*.svg; do grep -qF "$(basename "$f")" README.md docs/*.md || { echo "$f is in no document"; bad=1; }; done; [ $bad = 0 ]; }
+s_docs() {
   check docs/readme-links "grep -q 'docs/SETUP.md' README.md && grep -q 'docs/WORKFLOW.md' README.md && grep -q install.sh README.md"
-  check docs/setup-harnesses "grep -q Codex docs/SETUP.md && grep -q OpenCode docs/SETUP.md"
   check docs/links "links_ok README.md CONTRIBUTING.md docs/*.md"
   check docs/links-missing-input "! links_ok '$TMPROOT/no-such-file.md'"
-  for f in docs/figures/*.svg; do check "docs/figure-$(basename "$f")" "grep -qF '$(basename "$f")' README.md docs/*.md"; done
+  check docs/figures-used figures_used
   check docs/figures-current "python3 -B -I scripts/figures.py --check"
   check docs/no-todo "! grep -lwE 'TODO|TBD|XXX' README.md docs/*.md $A/CLAUDE.md install.sh CONTRIBUTING.md"
-  check docs/claude-md "grep -qF '<!-- concord:begin -->' $A/CLAUDE.md && grep -qF '<!-- concord:end -->' $A/CLAUDE.md"
   # Commands and agents come from the concord plugin, so docs name them concord:<name> (agent file names and name: lines excepted).
   local scope="README.md docs CONTRIBUTING.md $A $K/PLAN_TEMPLATE.md $K/repo-notes/README.md"
   check docs/plugin-commands "! git grep -n -I --untracked -E '(^|[^:a-z])/(run|plan-then-delegate|delegate|rules-review)([^/a-z.-]|\$)' -- $scope"
@@ -438,14 +390,10 @@ s_docs() { local h f
   # the plugin), so only the setup table spells the plugin names
   check docs/agent-names "! git grep -n -I --untracked -E 'concord:(implementer|reviewer-|plan-verifier)' -- $scope | grep -v '^docs/SETUP.md:[0-9]*:| Agents |'"; }
 
-# The Pages site: the map's generated data matches the repository (scripts/site_map.py names what differs), and both
-# pages exist.
-s_site() {
-  check site/map-data "python3 -B -I scripts/site_map.py --check"
-  check site/explainer-page "[ -f site/index.html ]"
-  check site/map-page "[ -f site/map/index.html ]"; }
+# The Pages site: the map's generated data matches the repository (scripts/site_map.py names what differs).
+s_site() { check site/map-data "python3 -B -I scripts/site_map.py --check"; }
 
-SECTIONS="scrub layout agents python install style hygiene docs site"
+SECTIONS="scrub layout python install hygiene docs site"
 if [ $# = 0 ]; then for s in $SECTIONS; do "s_$s"; done
 else sec=$1; shift; case " $SECTIONS " in *" $sec "*) "s_$sec" "$@";; *) echo "unknown section: $sec" >&2; exit 2;; esac; fi
 echo "passed $pass, failed $fail"

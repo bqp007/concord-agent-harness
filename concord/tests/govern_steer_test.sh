@@ -27,23 +27,12 @@
 # acknowledgement): it records the input it received and writes "blue" under the amended instruction, "red" otherwise.
 # Each section builds its own ticket, so any set of sections runs alone; run_all.sh starts the suite in parts this way.
 # Zero model tokens, offline, fake HOME. Run: bash concord/tests/govern_steer_test.sh [A|B|C|F|S|J|R|D|P|V|W]...
-# (no letter = every section; letters may be one word or separate words; exit 0 = every selected check passed).
-# --sections prints the section letters and exits; an unknown letter exits 2.
-set -u
-SECTIONS="A B C F S J R D P V W"
-[ "${1:-}" = --sections ] && { echo "$SECTIONS"; exit 0; }
-SEL="${*:-$SECTIONS}"
-for s in $(printf '%s' "$SEL" | tr -d ' ' | sed 's/./& /g'); do
-  case " $SECTIONS " in *" $s "*) ;; *) echo "govern_steer_test.sh: unknown section '$s' (sections: $SECTIONS)" >&2; exit 2;; esac
-done
-SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
-T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/govern-steer-test.XXXXXX")" && pwd -P)"; export T
+# (no letter = every section; exit 0 = every selected check passed)
+. "$(dirname "$0")/lib.sh"; sections "A B C F S J R D P V W" "$@"; fixture govern.py
 cleanup(){ for f in "$T"/w.*.pid; do [ -f "$f" ] && kill -9 "$(cat "$f")" 2> /dev/null; done
   for p in $(jobs -p); do kill -9 "$p" 2> /dev/null; done; chmod -R u+rwx "$T" 2> /dev/null; rm -rf "$T"; }
 trap cleanup EXIT
-mkdir -p "$T/bin" "$T/concord" "$T/home/.claude" "$T/pz"
-bash "$SRC/tests/copy_concord.sh" "$T/concord" govern.py
-rm -f "$T/concord/runs.jsonl"   # an installed copy holds an index
+mkdir "$T/pz"
 # The test double. With FAKE_FILE set it is the executor: it records its input in $T/received.<FAKE_TAG>, writes "blue"
 # to FAKE_FILE when that input carries the amended instruction ("use blue") and "red" otherwise, marks
 # $T/started.<FAKE_TAG>, echoes the decision ids of its GOVERNANCE line as the worker's claim, ends with
@@ -72,25 +61,15 @@ printf '#!/bin/sh\nd=""; prev=""; for a in "$@"; do [ "$prev" = "--session-dir" 
 chmod +x "$T/bin/qwen" "$T/bin/pi"
 mkdir -p "$T/home/.config/concord-keys" "$T/home/.pi/agent"; printf 'test-key\n' > "$T/home/.config/concord-keys/opencode.key"
 for f in models.json models-store.json settings.json; do printf '{}\n' > "$T/home/.pi/agent/$f"; done
-XDEV="$(xcode-select -p 2>/dev/null)"; [ -n "$XDEV" ] && [ -x "$XDEV/usr/bin/git" ] && [ -x "$XDEV/usr/bin/python3" ] && export PATH="$XDEV/usr/bin:$PATH"
-export PATH="$T/bin:$PATH" HOME="$T/home"
 for v in $(env | sed -n 's/^\(CMUX[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done   # the channel reason must not see a real cmux
 PY="$(command -v python3)"
 DP="$PY $T/concord/concord.py"
 WT="$PY $T/concord/wt.py"
-. "$(dirname "$0")/lib.sh"
-pass=0; fail=0
-ok(){ pass=$((pass+1)); echo "  ok   $1"; }
-bad(){ fail=$((fail+1)); echo "  FAIL $1"; }
-sel(){ case "$SEL" in *$1*) return 0;; esac; return 1; }
-has(){ grep -F -- "$1" "$T/out.txt" > /dev/null; }
-rid(){ sed -n 's/^DELEGATE RESULT \([^ ]*\).*/\1/p' "${1:-$T/out.txt}" | head -1; }
-bid(){ sed -n 's/^BEGIN \([^ ]*\).*/\1/p' "${1:-$T/out.txt}" | head -1; }
 nrid(){ sed -n 's/^NOT RUN \([^ :]*\).*/\1/p' "${1:-$T/out.txt}" | head -1; }
 srid(){ sed -n 's/^delegate: started \([^:]*\):.*/\1/p' "${1:-$T/out.txt}" | head -1; }
 conf(){ cp -p "$SRC/executors.conf" "$T/concord/executors.conf"; fake_env; for l in "$@"; do printf '%s\n' "$l" >> "$T/concord/executors.conf"; done; }
-printf 'REVIEW-JSON\n{"findings": [], "clauses": [], "tests": [], "verdict": "CLEAN"}\nEND-REVIEW-JSON\n' > "$T/clean.txt"
 conf
+python3 -m compileall -q "$T/concord"              # nothing caches bytecode here: compiled once, every command starts faster
 # js FILE EXPR: EXPR of the JSON in FILE (bound to m); jl FILE EXPR: the same for a JSON-lines file (m: the list of
 # its readable lines)
 js(){ python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); print(eval(sys.argv[2], {"m": m}))' "$1" "$2" 2>&1; }
@@ -100,15 +79,15 @@ for line in open(sys.argv[1]):
     try: m.append(json.loads(line))
     except ValueError: pass
 print(eval(sys.argv[2], {"m": m}))' "$1" "$2" 2>&1; }
-# gpy REPO CODE [ARGS...]: CODE with d (the dispatcher under test), repo, plan (PLAN_G.md), root, task and args bound
-gpy(){ local repo=$1 code=$2; shift 2; python3 -I -B - "$T/concord/concord.py" "$repo" "$code" "$@" <<'PY'
-import importlib.util, json, sys
+# gpy REPO CODE [ARGS...]: CODE with d (concordlib.decisions), repo, plan (PLAN_G.md), root, task and args bound
+gpy(){ local repo=$1 code=$2; shift 2; pkg "$repo" "$code" "$@" <<'PY'
+import json, sys
 from pathlib import Path
-sys.dont_write_bytecode = True
-spec = importlib.util.spec_from_file_location("d", sys.argv[1]); d = importlib.util.module_from_spec(spec); spec.loader.exec_module(d)
-repo, plan, args = Path(sys.argv[2]), "PLAN_G.md", sys.argv[4:]
-root, task = d.runs_root(repo), d.ticket_id(repo, plan)[0]
-exec(sys.argv[3])
+from concordlib import decisions as d
+from concordlib.base import runs_root, ticket_id
+repo, plan, args = Path(sys.argv[1]), "PLAN_G.md", sys.argv[3:]
+root, task = runs_root(repo), ticket_id(repo, plan)[0]
+exec(sys.argv[2])
 PY
 }
 # decide REPO JSON: commit_decision (the call the page's write route makes) on PLAN_G.md of REPO; the result in
@@ -177,14 +156,12 @@ Acceptance:
 - `test -s g1.txt`
 EOF
 }
-M="$T/main"; mkdir -p "$M"
-( cd "$M" && git init -q -b main && git config user.email t@t && git config user.name t && printf 'readme\n' > README.md \
-  && printf '.claude/\n' > .gitignore && git add -A && git commit -qm init ) || { echo "setup failed: main repository"; exit 1; }
+M="$T/main"; gitrepo "$M" 'printf "readme\n" > README.md'
 RUNS="$M/.git/concord"
 DECF="$RUNS/governance/decisions.jsonl"; ASGF="$RUNS/governance/assignments.jsonl"
 # ticket NAME: a ticket worktree of the main repository at $M/.claude/worktrees/NAME holding PLAN_G.md, approved
-ticket(){ $WT new "$1" --repo "$M" --no-fetch --base main > "$T/wt.$1.txt" 2>&1 || { echo "setup failed: wt.py new $1"; cat "$T/wt.$1.txt"; exit 1; }
-  plan_g "$M/.claude/worktrees/$1"; approve PLAN_G.md "$M/.claude/worktrees/$1" || exit 1; }
+ticket(){ $WT new "$1" --repo "$M" --no-fetch --base main > "$T/wt.$1.txt" 2>&1 || setup_failed "wt.py new $1" "$T/wt.$1.txt"
+  plan_g "$M/.claude/worktrees/$1"; approve PLAN_G.md "$M/.claude/worktrees/$1"; }
 IDS="(m.get('assignment'), m.get('instruction_rev'), m.get('decision_seq'), m.get('decisions'))"
 
 if sel A; then echo "== A. opt-in, assignments at delegation, the worker's input, the launch record, process identity"
@@ -198,7 +175,7 @@ Files: n.txt
 Acceptance:
 - `test -s n.txt`
 EOF
-plan_g "$M"; approve PLAN_N.md "$M" || exit 1; approve PLAN_G.md "$M" || exit 1
+plan_g "$M"; approve PLAN_N.md "$M"; approve PLAN_G.md "$M"
 $DP 1 --plan PLAN_N.md --via qwen --model fake/m --repo "$M" --parent a1 > "$T/out.txt" 2>&1; R1=$?
 $DP --begin 1 --label planner --plan PLAN_N.md --repo "$M" --parent a1 > "$T/out2.txt" 2>&1; R2=$?
 [ $R1 -eq 2 ] && [ $R2 -eq 2 ] && has "Governance: on" && grep -qF "Governance: on" "$T/out2.txt" && [ ! -e "$RUNS/governance" ] \
@@ -324,7 +301,7 @@ der "$W"
   && [ "$(dv "[(a, m[a]['holds']) for a in ('a2', 'a4')]")" = "[('a2', ['$H2']), ('a4', ['$H2'])]" ] \
   && ok "once phase 3 passes, a release naming the pause clears it; the owner-only hold survives the same request (channel reason: cmux)" \
   || { bad "release: verdict rc=$RV $S13 $RELD / $S14 $CH"; }
-printf '{"id": "d99", "task": "%s", "seq": 6, "kind": "rel' "$TK" >> "$DECF"      # an append torn by a crash
+printf '{"id": "d99", "task": "%s", "seq": 6, "kind": "rel' "$TK" >> "$DECF"      # made by hand: an append torn by a crash
 S15=$(decide "$W" "$(rq release a2 'release the pause' 4 k12 "\"hold\": \"$H1\"")"); SEQ15=$(dec "m['decision']['seq']")
 der "$W"; AFTER=$(dv "[(a, m[a]['rev'], m[a]['holds']) for a in ('a2', 'a3', 'a4')]")
 gb 2 --label implementer; RB2=$?; [ $RB2 -eq 0 ] && $DP --abort "$(bid)" --repo "$W" > /dev/null 2>&1
@@ -345,8 +322,8 @@ if sel C; then echo "== C. steer one branch: stale work finishes but earns no cr
 ticket TG; W="$M/.claude/worktrees/TG"; TK=$(gpy "$W" 'print(task)')
 $DP --begin 1 --label planner --plan PLAN_G.md --repo "$W" > "$T/out.txt" 2>&1; R1=$(bid)
 printf 'red\n' > "$W/root.txt"; $DP --end "$R1" --repo "$W" > /dev/null 2>&1; $DP --verdict "$R1" PASS --repo "$W" > /dev/null 2>&1
-for n in 2 3 4; do $WT fork TG $n --repo "$W" > "$T/f$n.txt" 2>&1 || { echo "setup failed: fork $n"; cat "$T/f$n.txt"; exit 1; }
-  approve PLAN_G.md "$M/.claude/worktrees/TG-p$n" || exit 1; done
+for n in 2 3 4; do $WT fork TG $n --repo "$W" > "$T/f$n.txt" 2>&1 || setup_failed "fork $n" "$T/f$n.txt"
+  approve PLAN_G.md "$M/.claude/worktrees/TG-p$n"; done
 F2="$M/.claude/worktrees/TG-p2"; F3="$M/.claude/worktrees/TG-p3"; F4="$M/.claude/worktrees/TG-p4"
 # Hooks are off (fake HOME). The planner begins both children and runs the grandchild, declared under the first child.
 $DP --begin 2 --label implementer --plan PLAN_G.md --repo "$F2" --parent a1 > "$T/out.txt" 2>&1; R2=$(bid)
@@ -470,7 +447,7 @@ readyfor $GP "$PZ/verdict.ready" && S=$(decide "$W" "$(rq hold a2 'hold c1' 1 f2
 : > "$PZ/verdict.go"; wait $GP; RC=$?
 [ "$S" = committed ] && [ $RC -eq 12 ] && grep -qF "$GD" "$T/g2.txt" && [ "$(js "$RUNS/$RF/meta.json" "m.get('verdict')")" != PASS ] \
   && ok "--verdict PASS: refused (exit 12) naming the hold, no PASS recorded" || { bad "verdict gap: ${S:-no pause} rc=$RC"; tail -2 "$T/g2.txt"; }
-$WT fork TF 3 --repo "$W" > /dev/null 2>&1; FF3="$M/.claude/worktrees/TF-p3"; approve PLAN_G.md "$FF3" || exit 1
+$WT fork TF 3 --repo "$W" > /dev/null 2>&1; FF3="$M/.claude/worktrees/TF-p3"; approve PLAN_G.md "$FF3"
 FAKE_FILE=c2.txt FAKE_TAG=f3 $DP 3 --plan PLAN_G.md --via qwen --model fake/m --repo "$FF3" > "$T/out.txt" 2>&1; RF=$(rid)
 $DP --verdict "$RF" PASS --repo "$FF3" > /dev/null 2>&1
 S=""; CONCORD_TEST_PAUSE="join:$PZ" $WT join TF 3 --repo "$W" > "$T/g3.txt" 2>&1 & GP=$!
@@ -478,7 +455,7 @@ readyfor $GP "$PZ/join.ready" && S=$(decide "$W" "$(rq amend a3 'use blue' 2 f3)
 : > "$PZ/join.go"; wait $GP; RC=$?
 [ "$S" = committed ] && [ $RC -eq 12 ] && grep -qF "$GD" "$T/g3.txt" && [ ! -e "$W/c2.txt" ] && [ -d "$FF3" ] \
   && ok "wt.py join: refused (exit 12) naming the decision, nothing applied, the fork kept" || { bad "join gap: ${S:-no pause} rc=$RC"; tail -2 "$T/g3.txt"; }
-$WT fork TF 4 --repo "$W" > /dev/null 2>&1; FF4="$M/.claude/worktrees/TF-p4"; approve PLAN_G.md "$FF4" || exit 1
+$WT fork TF 4 --repo "$W" > /dev/null 2>&1; FF4="$M/.claude/worktrees/TF-p4"; approve PLAN_G.md "$FF4"
 FAKE_FILE=g1.txt FAKE_TAG=f4 $DP 4 --plan PLAN_G.md --via qwen --model fake/m --repo "$FF4" > "$T/out.txt" 2>&1
 S=""; CONCORD_TEST_PAUSE="join-ungraded:$PZ" $WT join TF 4 --repo "$W" --ungraded > "$T/g4.txt" 2>&1 & GP=$!
 readyfor $GP "$PZ/join-ungraded.ready" && S=$(decide "$W" "$(rq hold a4 'hold g1' 3 f4 '"release_condition": "owner"')") && GD=$(dec "m['decision']['id']")
@@ -518,7 +495,7 @@ fi
 
 if sel J; then echo "== J. a later run that changed nothing does not unlock a stale fork"
 ticket TJ; W="$M/.claude/worktrees/TJ"
-$WT fork TJ 2 --repo "$W" > /dev/null 2>&1; FJ="$M/.claude/worktrees/TJ-p2"; approve PLAN_G.md "$FJ" || exit 1
+$WT fork TJ 2 --repo "$W" > /dev/null 2>&1; FJ="$M/.claude/worktrees/TJ-p2"; approve PLAN_G.md "$FJ"
 FAKE_FILE=c1.txt FAKE_TAG=j1 $DP 2 --plan PLAN_G.md --via qwen --model fake/m --repo "$FJ" > "$T/out.txt" 2>&1; RJ=$(rid)
 $DP --verdict "$RJ" PASS --repo "$FJ" > /dev/null 2>&1
 S=$(decide "$W" "$(rq amend a1 'use blue' 0 j1)"); JD=$(dec "m['decision']['id']")
@@ -536,11 +513,11 @@ $WT join TJ 2 --repo "$W" --ungraded > "$T/j3.txt" 2>&1; J3=$?
 fi
 
 if sel R; then echo "== R. once on, a ticket stays governed: the plan put back to an earlier approved text turns no fence off"
-$WT new TR --repo "$M" --no-fetch --base main > "$T/wt.TR.txt" 2>&1 || { echo "setup failed: wt.py new TR"; cat "$T/wt.TR.txt"; exit 1; }
+$WT new TR --repo "$M" --no-fetch --base main > "$T/wt.TR.txt" 2>&1 || setup_failed "wt.py new TR" "$T/wt.TR.txt"
 W="$M/.claude/worktrees/TR"
 plan_g "$W"; grep -vx 'Governance: on' "$W/PLAN_G.md" > "$T/plain.md"; cp "$T/plain.md" "$W/PLAN_G.md"
-approve PLAN_G.md "$W" || exit 1                     # revision 1: no opt-in
-plan_g "$W"; approve PLAN_G.md "$W" || exit 1        # revision 2 opts in
+approve PLAN_G.md "$W"                     # revision 1: no opt-in
+plan_g "$W"; approve PLAN_G.md "$W"        # revision 2 opts in
 $DP --begin 1 --label planner --plan PLAN_G.md --repo "$W" > "$T/out.txt" 2>&1; $DP --abort "$(bid)" --repo "$W" > /dev/null 2>&1
 S=$(decide "$W" "$(rq hold a1 'owner hold' 0 r1 '"release_condition": "owner"')"); RD=$(dec "m['decision']['id']")
 cp "$T/plain.md" "$W/PLAN_G.md"                      # put back to revision 1's text, which has no Governance line
@@ -552,9 +529,9 @@ $DP --report --plan PLAN_G.md --repo "$W" > "$T/out2.txt" 2>&1; RR=$?
 fi
 
 if sel D; then echo "== D. relayed words at a drift block are recorded as a refusal and lift nothing"
-$WT new TD --repo "$M" --no-fetch --base main > "$T/wt.TD.txt" 2>&1 || { echo "setup failed: wt.py new TD"; cat "$T/wt.TD.txt"; exit 1; }
+$WT new TD --repo "$M" --no-fetch --base main > "$T/wt.TD.txt" 2>&1 || setup_failed "wt.py new TD" "$T/wt.TD.txt"
 W="$M/.claude/worktrees/TD"; plan_g "$W"; perl -pi -e 's/^Governance: on$/Governance: on\nTier: S/' "$W/PLAN_G.md"
-approve PLAN_G.md "$W" || exit 1; TKD=$(gpy "$W" 'print(task)')
+approve PLAN_G.md "$W"; TKD=$(gpy "$W" 'print(task)')
 $DP --begin 1 --label planner --plan PLAN_G.md --repo "$W" > "$T/out.txt" 2>&1; $DP --abort "$(bid)" --repo "$W" > /dev/null 2>&1
 printf 'x\n' > "$W/outside.txt"                          # outside every phase's Files: the next gated run blocks
 $DP --begin 1 --label planner --plan PLAN_G.md --repo "$W" --user-approved "owner says go" > "$T/out.txt" 2>&1; RC=$?
@@ -568,9 +545,7 @@ if sel P; then echo "== P. the view reads an approved plan's phases as the dispa
 # Phase 2 quotes an example plan in a fence, and Phase 3 writes After and Files as lists. The dispatcher's reading:
 # phases 1 to 3 (a heading inside a fence is no phase), Phase 3 waits for 1 and 2 (est_after: a bullet line ends an
 # item, and "Phase 2" names phase 2), and Phase 3's Files are both items (parse_scope).
-PR="$T/prepo"; mkdir -p "$PR"
-( cd "$PR" && git init -q -b main && git config user.email t@t && git config user.name t && printf 'readme\n' > README.md \
-  && git add -A && git commit -qm init ) || { echo "setup failed: P repository"; exit 1; }
+PR="$T/prepo"; gitrepo "$PR" 'printf "readme\n" > README.md'
 cat > "$PR/PLAN_P.md" <<'EOF'
 # Plan P
 
@@ -608,7 +583,7 @@ Files:
 Acceptance:
 - `test -s c1.txt`
 EOF
-approve PLAN_P.md "$PR" || exit 1
+approve PLAN_P.md "$PR"
 $DP --phases --plan PLAN_P.md --repo "$PR" > "$T/out.txt" 2>&1
 DPH=$(sed -n 's/^phase \([^:]*\):.*/\1/p' "$T/out.txt" | tr '\n' ' ' | sed 's/ $//')
 [ "$DPH" = "1 2 3" ] && ok "P the dispatcher lists phases 1 to 3" || { bad "P dispatcher phases: '$DPH'"; cat "$T/out.txt"; }
@@ -660,9 +635,7 @@ if sel V; then echo "== V. the view's phase states and try numbers are the dispa
 # Phase 2 runs and gets FAIL --cause EXECUTOR, Phase 3 (the planner's) passes in a session and a second --begin stays
 # open. The dispatcher says NOT RUN, FAIL and OPEN (phase_states); the refusal is no try and the open retry is try 2
 # (counted_run).
-VR="$T/vrepo"; mkdir -p "$VR"
-( cd "$VR" && git init -q -b main && git config user.email t@t && git config user.name t && printf 'readme\n' > README.md \
-  && git add -A && git commit -qm init ) || { echo "setup failed: V repository"; exit 1; }
+VR="$T/vrepo"; gitrepo "$VR" 'printf "readme\n" > README.md'
 cat > "$VR/PLAN_V.md" <<'EOF'
 # Plan V
 
@@ -687,7 +660,7 @@ Files: c.txt
 Acceptance:
 - `test -s c.txt`
 EOF
-approve PLAN_V.md "$VR" || exit 1
+approve PLAN_V.md "$VR"
 $DP 1 --plan PLAN_V.md --via qwen --model fake/m --repo "$VR" > "$T/out.txt" 2>&1; RC1=$?; V1=$(nrid)
 FAKE_FILE=b.txt FAKE_TAG=v2 $DP 2 --plan PLAN_V.md --via qwen --model fake/m --repo "$VR" > "$T/out.txt" 2>&1; V2=$(rid)
 $DP --verdict "$V2" FAIL --cause EXECUTOR --note "the fixture's failure" --repo "$VR" > "$T/v2.txt" 2>&1
@@ -698,7 +671,7 @@ $DP --begin 3 --label planner --plan PLAN_V.md --repo "$VR" > "$T/out.txt" 2>&1;
   || { echo "setup failed: V runs (exit $RC1; $V1 $V2 $V3 $V4)"; cat "$T/v2.txt" "$T/v3.txt" "$T/out.txt"; exit 1; }
 $DP --phases --plan PLAN_V.md --repo "$VR" > "$T/out.txt" 2>&1
 DW=$(sed -n 's/^phase \([^:]*\): \([A-Z][A-Z ]*[A-Z]\).*/\1=\2/p' "$T/out.txt" | tr '\n' ' ' | sed 's/ $//')
-[ "$DW" = "1=NOT RUN 2=FAIL 3=OPEN" ] || { echo "setup failed: --phases says '$DW'"; cat "$T/out.txt"; exit 1; }
+[ "$DW" = "1=NOT RUN 2=FAIL 3=OPEN" ] || setup_failed "--phases says '$DW'" "$T/out.txt"
 "$PY" -B "$T/concord/govern.py" view --repo "$VR" --out "$T/vview" > "$T/vview.txt" 2>&1 || { bad "V view failed"; cat "$T/vview.txt"; }
 # STATES: N=data-state of each li.phase on the ticket's page; TRY1: the drawer and label of the refusal's flow node, as
 # "drawer-try" or "no-try"; LABEL4: the open retry's flow node label
@@ -996,11 +969,11 @@ WF=$(js "$RUNS/$R2/meta.json" "' '.join(sorted(set((m.get('changed') or []) + (m
 EXPW=""; for f in $WF; do EXPW="$EXPW$R2:$f "; done
 [ "$(js "$RUNS/$R2/meta.json" "m.get('verdict')")" = PASS ] && [ -n "$WF" ] && [ -n "$EST" ] \
   || { echo "setup failed: section W's fixture (verdict of $R2, its files '$WF', the estimate '$EST')"; tail -3 "$T/est.txt"; exit 1; }
-$WT new TU --repo "$M" --no-fetch --base main > "$T/wt.TU.txt" 2>&1 || { echo "setup failed: wt.py new TU"; cat "$T/wt.TU.txt"; exit 1; }
+$WT new TU --repo "$M" --no-fetch --base main > "$T/wt.TU.txt" 2>&1 || setup_failed "wt.py new TU" "$T/wt.TU.txt"
 WU="$M/.claude/worktrees/TU"; plan_g "$WU"; perl -ni -e 'print unless /^Governance: on$/' "$WU/PLAN_G.md"
-approve PLAN_G.md "$WU" || exit 1; TKU=$(gpy "$WU" 'print(task)')
+approve PLAN_G.md "$WU"; TKU=$(gpy "$WU" 'print(task)')
 $DP --begin 1 --label planner --plan PLAN_G.md --repo "$WU" > "$T/out.txt" 2>&1; $DP --abort "$(bid)" --repo "$WU" > /dev/null 2>&1
-srv w1 || { echo "setup failed: govern.py serve"; cat "$T/srv.w1.err"; exit 1; }
+srv w1 || setup_failed "govern.py serve" "$T/srv.w1.err"
 
 TS=$(wr GET "/tasks/$TK/index.html")
 eval "$(hqm "$T/r.body" 'TREE+ li class=assignment @data-assignment,@data-parent,@data-revision' 'LINK a href=decide/a2 count')"
@@ -1068,7 +1041,7 @@ TXT=$(if [ -f "$DECF" ]; then jl "$DECF" "[r['text'] for r in m if r.get('task')
   || bad "W5 commit: bad bodies $X1 $X2 $X3 $X4 $X5 (records $N0), commit $C1 location '$LOC' result $CJ texts $TXT"
 
 mkdir -p "$T/pw" && : > "$T/pw/commit-lock.go"      # commit-lock only marks a request about to take the commit lock
-srv w2 "CONCORD_TEST_PAUSE=commit,commit-lock:$T/pw" || { echo "setup failed: govern.py serve after the restart"; cat "$T/srv.w2.err"; exit 1; }
+srv w2 "CONCORD_TEST_PAUSE=commit,commit-lock:$T/pw" || setup_failed "govern.py serve after the restart" "$T/srv.w2.err"
 R1S=$(wr POST "/tasks/$TK/decisions" "body=$(cbod 0 "$KEY")"); DUP=$(js "$T/r.body" "(m['status'], m['decision']['id'], m['decision']['seq'])")
 ST1=$(wr POST "/tasks/$TK/decisions" "body=$(cbod 0 k-late)"); STL=$(js "$T/r.body" "(m['status'], m['latest_seq'], [d['id'] for d in m['decisions']])")
 SEQS=$(if [ -f "$DECF" ]; then jl "$DECF" "[r.get('seq') for r in m if r.get('task') == '$TK']"; fi)
@@ -1125,5 +1098,4 @@ fi
 fi
 
 echo
-echo "passed $pass, failed $fail"
-[ "$fail" -eq 0 ]
+finish

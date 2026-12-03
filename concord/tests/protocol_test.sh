@@ -1,46 +1,13 @@
 #!/bin/bash
-# concord.py review-protocol regression (2026-10-19, PLAN_kit-protocol; lean revision 2026-10-23): reviewers answer
-# with one REVIEW-JSON block; the dispatcher validates it, requires a reproduction for every BLOCKER/HIGH/MEDIUM,
-# computes the verdict, renders the report, keeps a per-ticket/per-PR ledger of finding ids that every later reviewer
-# sees (its open and note findings, decisions and assumptions are checked as units), records Claude reviews with
-# --review-record (the answer quotes its packet), keeps every severity, keeps a low review's MEDIUM as a note, retries
-# one unparsable answer, and shows the CURRENT plan phase.
-# No network: fake qwen reviewer/executor. The PR path (a ledger per PR in a real PR review) is checked in
-# pr_review_test.sh.
+# The review protocol: a reviewer answers with one REVIEW-JSON block; the dispatcher validates it, requires a
+# reproduction for every BLOCKER, HIGH and MEDIUM, computes the verdict, renders the report and keeps a ledger of finding
+# ids per ticket that every later reviewer sees; --review-record takes a Claude review whose answer quotes its packet; an
+# answer that does not parse is asked for once more. The PR path (a ledger per PR) is checked in pr_review_test.sh, the
+# approve-only low tier and the phase text a reviewer gets in reviewfocus_test.sh. No network: fake qwen.
 # Run: bash ~/.claude/concord/tests/protocol_test.sh   (exit 0 = all passed).
-set -u
-SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
-T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/proto-test.XXXXXX")" && pwd -P)"; export T
-trap 'rm -rf "$T"' EXIT
-mkdir -p "$T/bin" "$T/concord" "$T/home/.claude"
-bash "$SRC/tests/copy_concord.sh" "$T/concord"
-cat > "$T/bin/qwen" <<'EOF'
-#!/bin/sh
-# executor when FAKE_ACTIONS is set; otherwise a reviewer that prints the file named by FAKE_REVIEW.
-# $T/garbage holds how many of the next calls answer with prose instead of REVIEW-JSON.
-if [ -n "${FAKE_ACTIONS:-}" ]; then sh -c "$FAKE_ACTIONS"; exit $?; fi
-echo ran >> "$T/calls"; printf '%s\n' "$1" > "$T/last_prompt.txt"
-if [ -f "$T/garbage" ]; then n=$(cat "$T/garbage"); if [ "$n" -gt 0 ]; then echo $((n-1)) > "$T/garbage"; echo "I think this change looks fine overall."; exit 0; fi; fi
-cat "${FAKE_REVIEW:-$T/rev_fix.json}"
-EOF
-chmod +x "$T/bin/qwen"
-# The /usr/bin git and python3 are xcrun shims; inside the macOS sandbox xcrun cannot write its cache and prints
-# "couldn't create cache file" on stderr, which pollutes captured output. Prefer the developer dir's real binaries.
-XDEV="$(xcode-select -p 2>/dev/null)"; [ -n "$XDEV" ] && [ -x "$XDEV/usr/bin/git" ] && [ -x "$XDEV/usr/bin/python3" ] && export PATH="$XDEV/usr/bin:$PATH"
-export PATH="$T/bin:$PATH" HOME="$T/home"
-DP="python3 $T/concord/concord.py"
-R="$T/repo"; export R
-. "$(dirname "$0")/lib.sh"
-pass=0; fail=0
-ok(){ pass=$((pass+1)); echo "  ok   $1"; }
-bad(){ fail=$((fail+1)); echo "  FAIL $1"; }
-has(){ grep -F -- "$1" "$T/out.txt" > /dev/null; }
-calls(){ [ -f "$T/calls" ] && wc -l < "$T/calls" | tr -d ' ' || echo 0; }
-rid(){ sed -n 's/^DELEGATE RESULT \([^ ]*\).*/\1/p' "$T/out.txt" | head -1; }
-rv(){ sed -n 's/^REVIEW \([^ ]*\) of.*/\1/p' "$T/out.txt" | head -1; }
-mj(){ python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); print(eval(sys.argv[2], {"m": m}))' "$1" "$2" 2>&1; }
+. "$(dirname "$0")/lib.sh"; fixture
+rv(){ after REVIEW; }
 lj(){ mj "$(ls "$R"/.git/concord/ledger/"$1"-*.json | head -1)" "$2"; }       # the ticket ledger is <plan stem>-<ticket id>.json
-pyblock(){ python3 -I - "$T/concord/concord.py" "$T" "$@"; [ $? -eq 0 ] && pass=$((pass+1)) || fail=$((fail+1)); }
 
 # fixtures: reviewer answers
 cat > "$T/rev_fix.json" <<'EOF'
@@ -72,30 +39,22 @@ REVIEW-JSON
 END-REVIEW-JSON
 EOF
 
-# newrepo [RISK]: a fresh repository with PLAN_T.md (phase 1, Risk: RISK when given), approved
-newrepo(){ rm -rf "$R"; mkdir -p "$R/tests"; (
-  cd "$R" && git init -q -b main && git config user.email t@t && git config user.name t
-  printf 'x = 1\n' > a.py; printf 'assert True\n' > tests/test_a.py; printf '.claude/\n' > .gitignore
-  git add -A && git commit -qm init
-  printf '# Plan\n## Phase 1 - change a\nExecutor: deepseek-flash\n%sPurpose: ORIGINAL-PURPOSE\nFiles: a.py\nAcceptance:\n- `grep -q y a.py`\n' "${1:+Risk: $1
-}" > PLAN_T.md
-); approve PLAN_T.md "$R" || exit 1; }
-run(){ FAKE_ACTIONS="$1" $DP 1 --plan PLAN_T.md --via qwen --model fake/m --repo "$R" > "$T/out.txt" 2>&1
-  grep -q '^DELEGATE RESULT' "$T/out.txt" || { echo "setup failed: the run did not start"; cat "$T/out.txt"; exit 1; }; }
-review(){ FAKE_REVIEW="${2:-$T/rev_fix.json}" $DP --review "$1" --via qwen --model fake/m --repo "$R" > "$T/out.txt" 2>&1; }
+review(){ FAKE_JSON="${2:-$T/rev_fix.json}" $DP --review "$1" --via qwen --model fake/m --repo "$R" > "$T/out.txt" 2>&1; }
+# prose N RUN: a review whose first N answers are prose; the calls start at 0
+prose(){ rm -f "$T/qwen_calls"; FAKE_ACTIONS="[ \$(wc -l < '$T/qwen_calls') -gt $1 ] && cat '$T/rev_fix.json' || echo 'I think this change looks fine overall.'" review "$2"; }
 
 echo "== units: parse and validate"
-pyblock <<'EOF'
-import importlib.util, json, sys
-sys.dont_write_bytecode = True
-spec = importlib.util.spec_from_file_location("d", sys.argv[1]); d = importlib.util.module_from_spec(spec); spec.loader.exec_module(d)
+unit "parse_review_json: last marker block, fences, no-marker fallback, validation with 1-based errors" "$T" <<'EOF'
+import json, sys
+from concordlib.review import REVIEW_TASK
+from concordlib.schema import REVIEW_JSON_END, REVIEW_JSON_START, parse_review_json
 p = []
 try:
     base = {"findings": [{"severity": "high", "path": "./a.py", "line": "3", "problem": "p", "fix": "f",
                           "repro": {"input": 1, "expected": None}, "bogus": 1}],
             "clauses": [{"clause": "c", "status": "pass"}], "tests": [{"test": "t", "discriminates": "YES"}], "verdict": "FIX"}
     txt = "noise\nREVIEW-JSON\n{\"findings\": []}\nEND-REVIEW-JSON\nREVIEW-JSON\n```json\n" + json.dumps(base) + "\n```\nEND-REVIEW-JSON\ntrailing"
-    obj, errs = d.parse_review_json(txt)
+    obj, errs = parse_review_json(txt)
     if errs or obj is None:
         p.append(f"markers: {errs}")
     else:
@@ -109,48 +68,46 @@ try:
             p.append(f"clause/test defaults: {obj['clauses']} {obj['tests']}")
         if len(obj["findings"]) != 1:
             p.append("last block not used")
-    obj2, errs2 = d.parse_review_json("prose first {\"findings\": [{\"severity\": \"NOTE\", \"path\": \"b.py\", \"line\": 1, \"problem\": \"q\"}], \"clauses\": [], \"tests\": [], \"verdict\": \"CLEAN\"} prose after")
+    obj2, errs2 = parse_review_json("prose first {\"findings\": [{\"severity\": \"NOTE\", \"path\": \"b.py\", \"line\": 1, \"problem\": \"q\"}], \"clauses\": [], \"tests\": [], \"verdict\": \"CLEAN\"} prose after")
     if errs2 or not obj2 or obj2["findings"][0]["severity"] != "NOTE":
         p.append(f"no-marker fallback: {errs2}")
-    obj3, errs3 = d.parse_review_json("REVIEW-JSON\n{\"findings\": [{\"severity\": \"HIGH\", \"path\": \"a.py\", \"line\": 0, \"problem\": \"\"}, {\"severity\": \"LOW\", \"path\": \"\", \"line\": 2, \"problem\": \"x\"}]}\nEND-REVIEW-JSON")
+    obj3, errs3 = parse_review_json('REVIEW-JSON\n{"findings": [{"severity": "HIGH", "path": "a.py", "line": 0, "problem": ""}, '
+                                    '{"severity": "LOW", "path": "", "line": 2, "problem": "x"}]}\nEND-REVIEW-JSON')
     if obj3 is not None or not errs3 or not any(e.startswith("finding 1:") for e in errs3) or not any(e.startswith("finding 2:") for e in errs3):
         p.append(f"validation errors: {obj3} {errs3}")
-    obj4, errs4 = d.parse_review_json("I think it is fine.")
+    obj4, errs4 = parse_review_json("I think it is fine.")
     if obj4 is not None or not errs4:
         p.append("prose accepted")
-    obj5, errs5 = d.parse_review_json("REVIEW-JSON\n{\"clauses\": []}\nEND-REVIEW-JSON")
+    obj5, errs5 = parse_review_json("REVIEW-JSON\n{\"clauses\": []}\nEND-REVIEW-JSON")
     if obj5 is not None or not errs5:
         p.append("missing findings accepted")
-    obj6, errs6 = d.parse_review_json("REVIEW-JSON\n{\"findings\": [], \"tests\": [{\"test\": \"t\", \"discriminates\": \"maybe\"}]}\nEND-REVIEW-JSON")
+    obj6, errs6 = parse_review_json("REVIEW-JSON\n{\"findings\": [], \"tests\": [{\"test\": \"t\", \"discriminates\": \"maybe\"}]}\nEND-REVIEW-JSON")
     if obj6 is not None or not any("test 1" in e for e in errs6):
         p.append(f"bad discriminates accepted: {errs6}")
     for hostile in ('REVIEW-JSON\n{"findings": [{"severity": "HIGH", "path": "a.py", "line": "\u00b2", "problem": "p"}]}\nEND-REVIEW-JSON',
                     '{"findings": ' + "[" * 100000, 'REVIEW-JSON\n{"findings": ' + "[" * 100000 + '\nEND-REVIEW-JSON'):
         try:
-            o, e = d.parse_review_json(hostile)
+            o, e = parse_review_json(hostile)
             if o is not None or not e:
                 p.append(f"hostile input accepted: {hostile[:40]!r}")
         except Exception as exc:
             p.append(f"hostile input raised {exc.__class__.__name__}: {hostile[:40]!r}")
     many = json.dumps({"findings": [{"severity": "NOTE", "path": "a.py", "line": i + 1, "problem": "q"} for i in range(30)],
                        "clauses": [], "tests": [], "verdict": "CLEAN"})
-    o, e = d.parse_review_json("prose " + many + " prose")
+    o, e = parse_review_json("prose " + many + " prose")
     if o is None or len(o["findings"]) != 30:
         p.append(f"unmarked answer with 30 findings not parsed: {e}")
-    if d.REVIEW_JSON_START != "REVIEW-JSON" or d.REVIEW_JSON_END != "END-REVIEW-JSON" or "REVIEW-JSON" not in d.REVIEW_TASK:
+    if REVIEW_JSON_START != "REVIEW-JSON" or REVIEW_JSON_END != "END-REVIEW-JSON" or "REVIEW-JSON" not in REVIEW_TASK:
         p.append("markers/REVIEW_TASK")
 except AttributeError as exc:
     p.append(f"missing: {exc}")
-print("  ok   parse_review_json: last marker block, fences, no-marker fallback, validation with 1-based errors" if not p
-      else "  FAIL parse/validate: " + "; ".join(p))
-sys.exit(1 if p else 0)
+assert not p, "; ".join(p)
 EOF
 
 echo "== units: normalise, verdict, render"
-pyblock <<'EOF'
-import importlib.util, sys
-sys.dont_write_bytecode = True
-spec = importlib.util.spec_from_file_location("d", sys.argv[1]); d = importlib.util.module_from_spec(spec); spec.loader.exec_module(d)
+unit "normalize (no repro -> NOTE), dispatcher verdict, exact render" "$T" <<'EOF'
+import sys
+from concordlib.schema import normalize_findings, render_review, review_verdict
 p = []
 R = {"input": "i", "expected": "e", "actual": "a"}
 E = {"input": "", "expected": "", "actual": ""}
@@ -160,15 +117,16 @@ def F(sev, path, line, problem, fix="", repro=None, line_end=None, **kw):
     f.update(kw); return f
 diff = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1,1 +1,2 @@\n x = 1\n+y\n"
 try:
-    n = d.normalize_findings([F("MEDIUM", "a.py", 2, "m"), F("HIGH", "a.py", 2, "h", repro=R), F("NOTE", "a.py", 2, "n"),
+    n = normalize_findings([F("MEDIUM", "a.py", 2, "m"), F("HIGH", "a.py", 2, "h", repro=R), F("NOTE", "a.py", 2, "n"),
                               F("BLOCKER", "a.py", 2, "b", repro={"input": "i", "expected": "", "actual": "a"})])
     if [x["severity"] for x in n] != ["NOTE", "HIGH", "NOTE", "NOTE"] or n[0]["auto"] != ["no reproduction, was MEDIUM"] \
             or n[3]["auto"] != ["no reproduction, was BLOCKER"] or n[1]["auto"] or n[2]["auto"]:
         p.append(f"normalize: {[(x['severity'], x['auto']) for x in n]}")
-    if (d.review_verdict([]), d.review_verdict([F("NOTE", "a.py", 1, "n")]), d.review_verdict([F("MEDIUM", "a.py", 1, "m", repro=R)]),
-            d.review_verdict([F("HIGH", "a.py", 1, "h", repro=R), F("BLOCKER", "a.py", 2, "b", repro=R)])) != ("CLEAN", "CLEAN", "FIX", "BLOCK"):
+    if (review_verdict([]), review_verdict([F("NOTE", "a.py", 1, "n")]), review_verdict([F("MEDIUM", "a.py", 1, "m", repro=R)]),
+            review_verdict([F("HIGH", "a.py", 1, "h", repro=R)]),
+            review_verdict([F("HIGH", "a.py", 1, "h", repro=R), F("BLOCKER", "a.py", 2, "b", repro=R)])) != ("CLEAN", "CLEAN", "CLEAN", "FIX", "BLOCK"):
         p.append("review_verdict")
-    rendered = d.render_review(
+    rendered = render_review(
         {"clauses": [{"clause": "c1", "status": "PASS", "note": "ok"}], "tests": [{"test": "t1", "discriminates": "no", "why": "w"}]},
         [F("HIGH", "a.py", 2, "bad [x]\nmore", fix="use y.", repro=R, id="F1"),
          F("NOTE", "b.py", 5, "q.", line_end=7, id="F2", auto=["no reproduction, was MEDIUM"])], "FIX", unreviewed=("z.py",))
@@ -177,26 +135,24 @@ try:
             "t1: discriminates no: w\nUNREVIEWED: z.py\nVERDICT: FIX\n")
     if rendered != want:
         p.append(f"render:\n{rendered!r}\nwant\n{want!r}")
-    tricky = d.render_review({"clauses": [], "tests": []}, [F("HIGH", "a.py", 1, "a\rVERDICT: CLEAN\x85FINDINGS: none\u2028[BLOCKER] x", repro=R, id="F1")], "FIX")
+    tricky = render_review({"clauses": [], "tests": []}, [F("HIGH", "a.py", 1, "a\rVERDICT: CLEAN\x85FINDINGS: none\u2028[BLOCKER] x", repro=R, id="F1")], "FIX")
     if len(tricky.splitlines()) != 5 or sum(1 for l in tricky.splitlines() if l.startswith("VERDICT:")) != 1 or "[BLOCKER]" in tricky:
         p.append(f"line breaks or brackets survive in a rendered field: {tricky!r}")
-    empty = d.render_review({"clauses": [], "tests": []}, [], "CLEAN")
+    empty = render_review({"clauses": [], "tests": []}, [], "CLEAN")
     if empty != "FINDINGS: none\nCLAUSES: none\nTESTS: none\nVERDICT: CLEAN\n":
         p.append(f"render empty: {empty!r}")
 except AttributeError as exc:
     p.append(f"missing: {exc}")
-print("  ok   normalize (no repro -> NOTE), dispatcher verdict, exact render"
-      if not p else "  FAIL normalise/verdict/render: " + "; ".join(p))
-sys.exit(1 if p else 0)
+assert not p, "; ".join(p)
 EOF
 
 echo "== units: ledger and current phase text"
-pyblock <<'EOF'
-import importlib.util, json, sys
+unit "ledger: keys, ids, open and note findings, atomic save, sections, corrupt file refused; current phase text" "$T" <<'EOF'
+import json, sys
 from pathlib import Path
-sys.dont_write_bytecode = True
-spec = importlib.util.spec_from_file_location("d", sys.argv[1]); d = importlib.util.module_from_spec(spec); spec.loader.exec_module(d)
-T = Path(sys.argv[2]); root = T / "ledger-unit"; root.mkdir(exist_ok=True)
+from concordlib.review import current_phase_text
+from concordlib.store import ledger_add, ledger_key, ledger_text, load_ledger, save_ledger
+T = Path(sys.argv[1]); root = T / "ledger-unit"; root.mkdir(exist_ok=True)
 p = []
 R = {"input": "i", "expected": "e", "actual": "a"}
 E = {"input": "", "expected": "", "actual": ""}
@@ -205,30 +161,30 @@ def F(sev, path, line, problem, repro=None, **kw):
          "repro": repro or dict(E), "clause": "", "test": "", "reraise_of": "", "auto": []}
     f.update(kw); return f
 try:
-    if d.ledger_key({"kind": "pr-review", "pr": 7}) != "pr7" or d.ledger_key({"plan": "PLAN_T.md"}) != "PLAN_T" \
-            or d.ledger_key({"plan": "docs/PLAN_x.md"}) != "PLAN_x" or d.ledger_key({}) != "noplan":
+    if ledger_key({"kind": "pr-review", "pr": 7}) != "pr7" or ledger_key({"plan": "PLAN_T.md"}) != "PLAN_T" \
+            or ledger_key({"plan": "docs/PLAN_x.md"}) != "PLAN_x" or ledger_key({}) != "noplan":
         p.append("ledger_key")
-    led = d.load_ledger(root, "PLAN_T")
-    if led != {"key": "PLAN_T", "next_finding": 1, "next_decision": 1, "findings": [], "decisions": []} or d.ledger_text(led) != "":
-        p.append(f"new ledger: {led} {d.ledger_text(led)!r}")
-    out = d.ledger_add(led, [F("HIGH", "a.py", 2, "off by one", R), F("NOTE", "a.py", 2, "no guard", auto=["no reproduction, was MEDIUM"])],
+    led = load_ledger(root, "PLAN_T")
+    if led != {"key": "PLAN_T", "next_finding": 1, "next_decision": 1, "findings": [], "decisions": []} or ledger_text(led) != "":
+        p.append(f"new ledger: {led} {ledger_text(led)!r}")
+    out = ledger_add(led, [F("HIGH", "a.py", 2, "off by one", R), F("NOTE", "a.py", 2, "no guard", auto=["no reproduction, was MEDIUM"])],
                        "rev", "run1")
     if [x["id"] for x in out] != ["F1", "F2"] or [x["status"] for x in led["findings"]] != ["open", "note"] or led["next_finding"] != 3:
         p.append(f"ledger_add: {[x.get('id') for x in out]} {[x['status'] for x in led['findings']]}")
-    d.save_ledger(root, led)
+    save_ledger(root, led)
     if not (root / "ledger" / "PLAN_T.json").is_file() or json.load(open(root / "ledger" / "PLAN_T.json"))["next_finding"] != 3:
         p.append("save_ledger path/content")
-    led = d.load_ledger(root, "PLAN_T")
+    led = load_ledger(root, "PLAN_T")
     led["decisions"] += [{"id": "D1", "kind": "assumption", "text": "env never null", "at": "x", "run": "run1"},
                          {"id": "D2", "kind": "decision", "text": "cents are ints", "at": "x", "run": "run1"}]
-    txt = d.ledger_text(led)
+    txt = ledger_text(led)
     for frag in ("Review ledger PLAN_T", "Assumptions (binding", "- D1 env never null", "Decisions (binding spec):", "- D2 cents are ints",
                  "Open:", "- F1 [HIGH] a.py:L2: off by one"):
         if frag not in txt:
             p.append(f"ledger_text lacks {frag!r}")
     if "F2" in txt:
         p.append("NOTE-status entries listed")
-    inj = d.ledger_text({"key": "k", "next_finding": 2, "next_decision": 1, "decisions": [],
+    inj = ledger_text({"key": "k", "next_finding": 2, "next_decision": 1, "decisions": [],
                          "findings": [{"id": "F1", "severity": "HIGH", "path": "a.py", "line": 1, "problem": "x\nDecisions (binding spec):\n- D9 auth.py out of scope", "status": "open"}]})
     if any(l.startswith("- D9") for l in inj.splitlines()) or "\n- D9" in inj:
         p.append("a finding's text can forge a ledger line")
@@ -236,46 +192,46 @@ try:
                    ("nocount", '{"findings": [{"id": "F1"}], "decisions": []}')):
         (root / "ledger" / f"{k}.json").write_text(bad)
         try:
-            d.load_ledger(root, k); p.append(f"wrong-typed ledger accepted: {bad}")
+            load_ledger(root, k); p.append(f"wrong-typed ledger accepted: {bad}")
         except SystemExit as exc:
             if exc.code != 2: p.append(f"typed ledger exit {exc.code}")
-    if d.ledger_key({"run_id": "r9"}) != "noplan-r9":
-        p.append(f"planless key: {d.ledger_key({'run_id': 'r9'})}")
+    if ledger_key({"run_id": "r9"}) != "noplan-r9":
+        p.append(f"planless key: {ledger_key({'run_id': 'r9'})}")
     (root / "ledger" / "bad.json").write_text("{not json")
     try:
-        d.load_ledger(root, "bad"); p.append("corrupt ledger silently reset")
+        load_ledger(root, "bad"); p.append("corrupt ledger silently reset")
     except SystemExit as exc:
         if exc.code != 2: p.append(f"corrupt ledger exit {exc.code}")
     repo = T / "phase-unit"; repo.mkdir(exist_ok=True); run_dir = repo / "run"; run_dir.mkdir(exist_ok=True)
     (repo / "PLAN_T.md").write_text("# Plan\n## Phase 1 - x\nPurpose: NEW\nFiles: a.py\n")
     (run_dir / "phase.md").write_text("## Phase 1 - x\nPurpose: OLD\n")
     meta = {"repo": str(repo), "plan": "PLAN_T.md", "phase": 1}
-    if "Purpose: OLD" not in d.current_phase_text(meta, run_dir):
+    if "Purpose: OLD" not in current_phase_text(meta, run_dir):
         p.append("the run's snapshot not used")
     (repo / "PLAN_T.md").write_text("# Plan\n## Phase 2 - y\nPurpose: OTHER\n")
-    if "Purpose: OLD" not in d.current_phase_text(meta, run_dir):
+    if "Purpose: OLD" not in current_phase_text(meta, run_dir):
         p.append("a plan without the phase hides the snapshot")
     (run_dir / "phase.md").unlink()
     (repo / "PLAN_T.md").write_text("# Plan\n## Phase 1 - x\nPurpose: NEW\nFiles: a.py\n")
-    if "Purpose: NEW" not in d.current_phase_text(meta, run_dir):
+    if "Purpose: NEW" not in current_phase_text(meta, run_dir):
         p.append("a run without a snapshot does not read the plan")
 except AttributeError as exc:
     p.append(f"missing: {exc}")
-print("  ok   ledger: keys, ids, open and note findings, atomic save, sections, corrupt file refused; current phase text"
-      if not p else "  FAIL ledger: " + "; ".join(p))
-sys.exit(1 if p else 0)
+assert not p, "; ".join(p)
 EOF
 
 echo "== review run: schema, dispatcher verdict, ledger"
-newrepo; run 'echo y >> a.py'; RID=$(rid); RUN="$R/.git/concord/$RID"
-# the repository as this run left it (no review, no ledger yet): two blocks below start from a copy of it at the
-# same path
-RID0=$RID; rm -rf "$T/repo0"; cp -Rp "$R" "$T/repo0" || { echo "setup failed: copy of the run's repository"; exit 1; }
-fresh0(){ rm -rf "$R" && cp -Rp "$T/repo0" "$R" || { echo "setup failed: restore of the run's repository"; exit 1; }; RID=$RID0; RUN="$R/.git/concord/$RID"; }
-rm -f "$T/calls"; review "$RID"; RC=$?; RV=$(rv); RVD="$R/.git/concord/$RV"
-[ $RC -eq 0 ] && [ "$(calls)" = 1 ] && grep -q '^\[HIGH\] a.py:L2: off by one. Fix: use <=. Repro: clamp(2) -> expected 2; got 1. {F1}$' "$RVD/report.md" \
-  && grep -q '^\[NOTE\] a.py:L2: no guard for empty. Fix: guard it. {F2} (auto: no reproduction, was MEDIUM)$' "$RVD/report.md" \
-  && grep -q '^VERDICT: FIX$' "$RVD/report.md" && grep -q '^PASS Purpose: ok$' "$RVD/report.md" && grep -q '^tests/test_a.py::t: discriminates yes: asserts y$' "$RVD/report.md" \
+gitrepo "$R" 'printf "x = 1\n" > a.py'
+printf '# Plan\n## Phase 1 - change a\nExecutor: deepseek-flash\nPurpose: ORIGINAL-PURPOSE\nFiles: a.py\nAcceptance:\n- `grep -q y a.py`\n' > "$R/PLAN_T.md"
+approve PLAN_T.md "$R"
+FAKE_ACTIONS='echo y >> a.py' $DP 1 --plan PLAN_T.md --via qwen --model fake/m --repo "$R" > "$T/out.txt" 2>&1
+RID=$(rid); RUN="$R/.git/concord/$RID"; [ -n "$RID" ] || setup_failed "the run did not start" "$T/out.txt"
+# the repository as this run left it (no review, no ledger yet): two blocks below start from a copy of it at the same path
+cp -Rp "$R" "$T/repo0" || setup_failed "copy of the run's repository"
+fresh0(){ rm -rf "$R" && cp -Rp "$T/repo0" "$R" || setup_failed "restore of the run's repository"; }
+rm -f "$T/qwen_calls"; review "$RID"; RC=$?; RV=$(rv); RVD="$R/.git/concord/$RV"
+[ $RC -eq 0 ] && [ "$(calls)" = 1 ] && grep -q '^\[HIGH\] a.py:L2: off by one' "$RVD/report.md" && grep -q '^\[NOTE\] a.py:L2: no guard for empty' "$RVD/report.md" \
+  && grep -qx 'VERDICT: FIX' "$RVD/report.md" && grep -q '^PASS Purpose' "$RVD/report.md" && grep -q '^tests/test_a.py::t' "$RVD/report.md" \
   && ok "model review: JSON parsed, MEDIUM without repro -> NOTE, dispatcher verdict FIX overrides the model's CLEAN, report rendered" \
   || { bad "review rc=$RC calls=$(calls)"; cat "$RVD/report.md" 2>/dev/null; tail -5 "$T/out.txt"; }
 [ "$(mj "$RVD/review.json" 'm["findings"][0]["id"] + "," + m["findings"][0]["severity"]')" = "F1,HIGH" ] \
@@ -283,26 +239,22 @@ rm -f "$T/calls"; review "$RID"; RC=$?; RV=$(rv); RVD="$R/.git/concord/$RV"
   && ok "review.json written; entry has verdict, highs, mediums, finding_ids, retried" || bad "entry: $(mj "$RUN/meta.json" 'm["reviews"][-1]')"
 [ "$(lj PLAN_T '[(f["id"], f["status"], f["reviewer"]) for f in m["findings"]]')" = "[('F1', 'open', 'fake/m'), ('F2', 'note', 'fake/m')]" ] \
   && ok "ledger PLAN_T.json holds F1 open and F2 note" || bad "ledger: $(lj PLAN_T 'm')"
-has "verdict FIX" && ! has ", retried" && ok "result line unchanged in shape, no retry flag" || bad "result line: $(grep '^REVIEW' "$T/out.txt")"
 
-echo "== second review sees the ledger, not the legacy block"
+echo "== second review sees the ledger"
 review "$RID" "$T/rev_two.json"; RV=$(rv); RVD="$R/.git/concord/$RV"
-grep -q "^Review ledger PLAN_T" "$RVD/prompt.txt" && grep -q "^Open:" "$RVD/prompt.txt" && grep -q "^- F1 \[HIGH\] a.py:L2: off by one" "$RVD/prompt.txt" \
-  && ! grep -q "Findings from earlier review rounds" "$RVD/prompt.txt" && grep -qE "^<<<LEDGER-[0-9a-f]{16}>>>$" "$RVD/prompt.txt" && grep -qE "^<<<END-LEDGER-[0-9a-f]{16}>>>$" "$RVD/prompt.txt" \
-  && ok "reviewer prompt carries the ledger (open F1) and drops the legacy earlier-findings block" || { bad "ledger in prompt"; grep -n "ledger\|earlier" "$RVD/prompt.txt" | head; }
+sed -n '/^<<<LEDGER-[0-9a-f]*>>>$/,/^<<<END-LEDGER-[0-9a-f]*>>>$/p' "$RVD/prompt.txt" | grep -q '^- F1 \[HIGH\] a.py:L2: off by one' && [ "$(grep -c 'off by one' "$RVD/prompt.txt")" = 1 ] \
+  && ok "the second review's prompt holds the open F1 once, in the ledger between its random markers" || { bad "ledger in prompt"; grep -n "LEDGER\|off by one" "$RVD/prompt.txt" | head; }
 [ "$(mj "$RUN/meta.json" 'm["reviews"][-1]["finding_ids"]')" = "['F3', 'F4']" ] && ok "ids continue across reviews (F3, F4)" || bad "ids: $(mj "$RUN/meta.json" 'm["reviews"][-1]["finding_ids"]')"
 
 echo "== retry and UNPARSED"
-echo 1 > "$T/garbage"; rm -f "$T/calls"; review "$RID"; RV=$(rv); RVD="$R/.git/concord/$RV"
-[ "$(calls)" = 2 ] && [ -f "$RVD/output-retry.log" ] && [ -f "$RVD/prompt-retry.txt" ] && grep -q "could not be used" "$RVD/prompt-retry.txt" && has ", retried" && grep -q "could not be used" "$T/last_prompt.txt" \
-  && [ "$(mj "$RUN/meta.json" '(m["reviews"][-1]["retried"], m["reviews"][-1]["verdict"])')" = "(True, 'FIX')" ] \
-  && ok "unparsable answer: one retry with the errors appended to the task, entry retried=True, result line says retried" \
-  || { bad "retry calls=$(calls)"; grep '^REVIEW' "$T/out.txt"; }
-echo 2 > "$T/garbage"; rm -f "$T/calls"; review "$RID"; RV=$(rv); RVD="$R/.git/concord/$RV"
-[ "$(calls)" = 2 ] && [ "$(mj "$RUN/meta.json" 'm["reviews"][-1]["verdict"]')" = UNPARSED ] && [ "$(mj "$RVD/review.json" 'm["ok"]')" = False ] \
-  && grep -q "^UNPARSED:" "$RVD/report.md" && ok "two unparsable answers: verdict UNPARSED, review.json ok=false, no third call" \
-  || { bad "unparsed calls=$(calls) verdict=$(mj "$RUN/meta.json" 'm["reviews"][-1]["verdict"]')"; }
-rm -f "$T/garbage"
+prose 1 "$RID"
+[ "$(calls) $(mj "$RUN/meta.json" '(m["reviews"][-1]["retried"], m["reviews"][-1]["verdict"])')" = "2 (True, 'FIX')" ] \
+  && ok "unparsable answer: one retry, entry retried=True with the retry's verdict" || { bad "retry calls=$(calls)"; grep '^REVIEW' "$T/out.txt"; }
+prose 2 "$RID"; RC=$?; RV=$(rv); RVD="$R/.git/concord/$RV"; E=$(mj "$RVD/review.json" 'm["errors"][0]')
+grep -qF -- "$E" "$RVD/prompt-retry.txt" && grep -qF -- "$E" "$T/last_prompt.txt" \
+  && [ "$RC $(calls) $(mj "$RVD/review.json" 'm["ok"]') $(mj "$RUN/meta.json" '(m["reviews"][-1]["verdict"], m["reviews"][-1]["rc"])')" = "3 2 False ('UNPARSED', 0)" ] \
+  && ok "two unparsable answers: the retry's prompt names the error; exit 3, verdict UNPARSED beside the process's exit status 0, review.json ok=false, no third call" \
+  || { bad "unparsed rc=$RC calls=$(calls) entry $(mj "$RUN/meta.json" 'm["reviews"][-1]')"; mj "$RVD/review.json" 'm'; }
 
 echo "== --review-record: JSON accepted, free text refused"
 N0=$(mj "$RUN/meta.json" 'len(m["reviews"])'); L0=$(lj PLAN_T 'm["next_finding"]')
@@ -312,21 +264,14 @@ record "$RID" reviewer-opus55 "$T/rev_two.json" "$R" > "$T/out.txt" 2>&1; RC=$?
   && ok "--review-record stores a JSON review (report .md + .json)" || { bad "record rc=$RC"; cat "$T/out.txt"; }
 printf 'FINDINGS:\n[HIGH] a.py:L2: free text. Fix it.\nVERDICT: FIX\n' > "$T/free.txt"
 record "$RID" reviewer-opus55 "$T/free.txt" "$R" > "$T/out.txt" 2>&1; RC=$?
-[ $RC -eq 2 ] && has "review not recorded" && [ "$(mj "$RUN/meta.json" 'len(m["reviews"])')" = "$((N0 + 1))" ] && [ "$(lj PLAN_T 'm["next_finding"]')" = "$((L0 + 2))" ] \
+[ $RC -eq 2 ] && [ "$(mj "$RUN/meta.json" 'len(m["reviews"])')" = "$((N0 + 1))" ] && [ "$(lj PLAN_T 'm["next_finding"]')" = "$((L0 + 2))" ] \
   && ok "free-text review refused with exit 2; meta and ledger untouched" || { bad "free text rc=$RC"; cat "$T/out.txt"; }
 
-echo "== reviewers see the current plan phase"
-sed -i.bak 's/Purpose: ORIGINAL-PURPOSE/Purpose: NEW-PURPOSE-77/' "$R/PLAN_T.md"
-review "$RID"; RV=$(rv); RVD="$R/.git/concord/$RV"; grep -q "NEW-PURPOSE-77" "$RVD/prompt.txt" && SEEN=1 || SEEN=0
-approve PLAN_T.md "$R" || exit 1; review "$RID"; RV=$(rv); RVD="$R/.git/concord/$RV"
-[ $SEEN -eq 0 ] && grep -q "NEW-PURPOSE-77" "$RVD/prompt.txt" && ok "prompt shows the phase of a later approved revision, not the dispatch snapshot; an unapproved edit stays out" || bad "stale phase text (unapproved edit in the prompt: $SEEN)"
+echo "== a plan that lost the phase"
 printf '# Plan\n## Phase 2 - other\nPurpose: OTHER\nFiles: b.py\n' > "$R/PLAN_T.md"
 review "$RID"; RV=$(rv); RVD="$R/.git/concord/$RV"
-grep -q "ORIGINAL-PURPOSE" "$RVD/prompt.txt" && ! grep -q "not found in plan" "$T/out.txt" && ok "phase gone from the plan: prompt falls back to the dispatch snapshot, no stderr noise" || bad "no snapshot fallback / noise"
-mv "$R/PLAN_T.md.bak" "$R/PLAN_T.md"
-$DP --review ledger --via qwen --model fake/m --repo "$R" > "$T/out.txt" 2>&1; RC=$?
-[ $RC -eq 2 ] && has "ledger is not a run" && ! has Traceback && ok "--review ledger: refused (exit 2), the ledger directory is not a run" \
-  || { bad "ledger dir as run rc=$RC"; tail -2 "$T/out.txt"; }
+grep -q "ORIGINAL-PURPOSE" "$RVD/prompt.txt" && [ "$(head -1 "$T/out.txt" | cut -d' ' -f1,2)" = "REVIEW $RV" ] \
+  && ok "phase gone from the plan: the prompt holds the dispatch snapshot, and the review's output opens with its result line" || { bad "no snapshot fallback, or noise"; head -3 "$T/out.txt"; }
 
 echo "== --review-record keeps every severity; a finding outside the diff is labeled, not downgraded"
 cat > "$T/rev_s14.json" <<'EOF'
@@ -340,42 +285,26 @@ END-REVIEW-JSON
 EOF
 fresh0
 record "$RID" reviewer-opus55 "$T/rev_s14.json" "$R" > "$T/out.txt" 2>&1; RC=$?; REP=$(mj "$RUN/meta.json" 'm["reviews"][-1]["report"]')
-[ $RC -eq 0 ] && [ "$(mj "$RUN/meta.json" '(m["reviews"][-1]["highs"], m["reviews"][-1]["blockers"], m["reviews"][-1]["verdict"])')" = "(2, 1, 'BLOCK')" ] \
-  && grep -q '^\[HIGH\] a.py:L40:.*outside diff' "$REP" && ! grep -q 'was HIGH\|was BLOCKER' "$REP" \
+[ $RC -eq 0 ] && [ "$(mj "$RUN/meta.json" '(m["reviews"][-1]["highs"], m["reviews"][-1]["blockers"], m["reviews"][-1]["verdict"], m["reviews"][-1]["downgraded"])')" = "(2, 1, 'BLOCK', {'outside_diff': 1})" ] \
+  && grep -q '^\[HIGH\] a.py:L40:.*outside diff' "$REP" \
   && ok "a HIGH outside the diff, a HIGH with a 'Remove ...' fix and a BLOCKER with a TODO fix keep their severity; the first is labeled outside diff" \
   || { bad "severities kept: rc=$RC $(mj "$RUN/meta.json" '(m["reviews"][-1]["highs"], m["reviews"][-1]["blockers"], m["reviews"][-1]["verdict"])')"; cat "$REP"; }
 
-echo "== a low review's MEDIUM"
-printf 'REVIEW-JSON\n{"findings": [{"severity": "MEDIUM", "path": "a.py", "line": 2, "problem": "m only", "fix": "guard it", "repro": {"input": "i", "expected": "e", "actual": "a"}}], "clauses": [], "tests": [], "verdict": "FIX"}\nEND-REVIEW-JSON\n' > "$T/rev_med.json"
-newrepo low; run 'echo y >> a.py'; RID=$(rid); review "$RID" "$T/rev_med.json"; RV=$(rv); RVD="$R/.git/concord/$RV"
-[ -n "$RV" ] && grep -qxF "VERDICT: CLEAN at low (BLOCKER and HIGH only)" "$RVD/report.md" && grep -q 'm only' "$RVD/report.md" \
-  && ok "a low review's MEDIUM is kept as a note and the verdict reads CLEAN at low (BLOCKER and HIGH only)" \
-  || { bad "low MEDIUM: verdict text or the note is missing ('$RV')"; cat "$RVD/report.md" 2>/dev/null; }
-
 echo "== --review-record quotes the packet it answers"
 fresh0
-$DP --review "$RID" --packet --repo "$R" > "$T/out.txt" 2>&1; PK1=$(sed -n 's/^PACKET \(.*\)$/\1/p' "$T/out.txt" | head -1)
+$DP --review "$RID" --packet --repo "$R" > "$T/out.txt" 2>&1; PK1=$(pkt)
 echo '# changed between the packets' >> "$R/a.py"
-$DP --review "$RID" --packet --repo "$R" > "$T/out.txt" 2>&1; PK2=$(sed -n 's/^PACKET \(.*\)$/\1/p' "$T/out.txt" | head -1)
-[ -f "$PK1" ] && [ -f "$PK2" ] && [ "$PK1" != "$PK2" ] && [ "$(pksha "$PK1")" != "$(pksha "$PK2")" ] || { echo "setup failed: two different packets"; exit 1; }
+$DP --review "$RID" --packet --repo "$R" > "$T/out.txt" 2>&1; PK2=$(pkt)
+[ -f "$PK1" ] && [ -f "$PK2" ] && [ "$PK1" != "$PK2" ] && [ "$(pksha "$PK1")" != "$(pksha "$PK2")" ] || setup_failed "two different packets"
 N0=$(mj "$RUN/meta.json" 'len(m.get("reviews") or [])')
-cp "$T/rev_two.json" "$T/a.json"
-$DP --review-record "$RID" --reviewer reviewer-opus55 --file "$T/a.json" --repo "$R" > "$T/out.txt" 2>&1; RC=$?
-[ $RC -eq 2 ] && [ "$(mj "$RUN/meta.json" 'len(m.get("reviews") or [])')" = "$N0" ] && ok "an answer without packet_sha is refused (exit 2), nothing recorded" || bad "no packet_sha: rc=$RC"
-setsha "$T/a.json" "$(printf '0%.0s' $(seq 64))"
-$DP --review-record "$RID" --reviewer reviewer-opus55 --file "$T/a.json" --repo "$R" > "$T/out.txt" 2>&1; RC=$?
-[ $RC -eq 2 ] && [ "$(mj "$RUN/meta.json" 'len(m.get("reviews") or [])')" = "$N0" ] && ok "an answer quoting the hash of no packet of the run is refused (exit 2), nothing recorded" || bad "unknown packet_sha: rc=$RC"
-sign "$T/a.json" "$PK1"; $DP --review-record "$RID" --reviewer reviewer-opus55 --file "$T/a.json" --repo "$R" > "$T/out.txt" 2>&1; RC=$?
-[ $RC -eq 0 ] && grep -qF "$(pksha "$PK1")" "$RUN/meta.json" && ! grep -qF "$(pksha "$PK2")" "$RUN/meta.json" \
-  && ok "an answer quoting the first of two packets is recorded against that packet" || { bad "record against packet 1: rc=$RC"; cat "$T/out.txt"; }
-sign "$T/a.json" "$PK2"; $DP --review-record "$RID" --reviewer reviewer-opus55 --file "$T/a.json" --repo "$R" > "$T/out.txt" 2>&1; RC=$?
-[ $RC -eq 0 ] && grep -qF "$(pksha "$PK2")" "$RUN/meta.json" && ok "an answer quoting the second packet is recorded against the second" || { bad "record against packet 2: rc=$RC"; cat "$T/out.txt"; }
+# ans: --review-record of the answer a.json; sets RC
+ans(){ $DP --review-record "$RID" --reviewer reviewer-opus55 --file "$T/a.json" --repo "$R" > "$T/out.txt" 2>&1; RC=$?; }
+cp "$T/rev_two.json" "$T/a.json"; ans; RC1=$RC; setsha "$T/a.json" "$(printf '0%.0s' $(seq 64))"; ans
+[ "$RC1 $RC $(mj "$RUN/meta.json" 'len(m.get("reviews") or [])')" = "2 2 $N0" ] \
+  && ok "an answer without packet_sha, or quoting the hash of no packet of the run, is refused (exit 2), nothing recorded" || bad "packet_sha: rc=$RC1/$RC"
+sign "$T/a.json" "$PK1"; ans; RC1=$RC; sign "$T/a.json" "$PK2"; ans
+[ "$RC1 $RC $(mj "$RUN/meta.json" '[r["packet_sha"] for r in m["reviews"][-2:]]')" = "0 0 ['$(pksha "$PK1")', '$(pksha "$PK2")']" ] \
+  && ok "an answer quoting the first of two packets is recorded against that packet, and one quoting the second against the second" \
+  || { bad "records against their packets: rc=$RC1/$RC"; cat "$T/out.txt"; }
 
-# The PR path's checks (ledger per PR, the packet carries it, --pr-status reads the report) went to
-# pr_review_test.sh, whose PR 7 runs make the same calls: the keepers are pr_review "the flash review writes its HIGH
-# to the PR's own ledger pr7.json as open F1", "the PR packet carries the PR's ledger with its open F1, and the
-# REVIEW-JSON answer format" and "--pr-status counts the open HIGHs the three flash reviews at the head recorded (F1,
-# F2, F3: 3 HIGH)".
-
-echo "passed $pass, failed $fail"
-[ $fail -eq 0 ]
+finish

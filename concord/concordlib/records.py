@@ -2,8 +2,8 @@
 a PR's recorded evaluations.
 
 The module reads records only. It uses the standard library only, calls no `die`, keeps no module state, writes nothing
-and runs no git. Callers pass the paths they resolved. A reader returns None (or the empty value its docstring names)
-for a missing file and raises RecordError for an unreadable or malformed one.
+and runs no git. Callers pass the paths they resolved. A missing or unreadable file reads as None, or as the empty value
+that the reader's docstring names; only lock_holders raises RecordError, so a damaged lock never reads as free.
 """
 
 import contextlib
@@ -16,29 +16,18 @@ class RecordError(Exception):
 
 
 def read_json(path):
-    """The JSON value in `path`, or None when the file is missing; RecordError when it cannot be read or parsed."""
-    try:
-        return json.loads(Path(path).read_text())
-    except FileNotFoundError:
-        return None
-    except (OSError, ValueError) as exc:
-        raise RecordError(f"{path} cannot be read as JSON ({exc.__class__.__name__})") from exc
+    """The JSON object in `path`, or None when the file is missing, unreadable or holds no object."""
+    with contextlib.suppress(OSError, ValueError):
+        data = json.loads(Path(path).read_text())
+        if isinstance(data, dict):
+            return data
+    return None
 
 
-def read_meta(run_dir):
-    """A run's meta.json as a dict, or None when it is missing; RecordError when it is not a JSON object."""
-    data = read_json(Path(run_dir) / "meta.json")
-    if data is None or isinstance(data, dict):
-        return data
-    raise RecordError(f"{Path(run_dir) / 'meta.json'} is not a JSON object")
-
-
-def read_state(run_dir):
-    """A run's state.json as a dict, or None when it is missing; RecordError when it is not a JSON object."""
-    data = read_json(Path(run_dir) / "state.json")
-    if data is None or isinstance(data, dict):
-        return data
-    raise RecordError(f"{Path(run_dir) / 'state.json'} is not a JSON object")
+def run_records(root, name="meta.json", pattern="*"):
+    """[(run folder, record)] of the folders of `root` that match `pattern` and hold a readable `name`, by name."""
+    found = ((path.parent, read_json(path)) for path in sorted(Path(root).glob(f"{pattern}/{name}")))
+    return [(run, record) for run, record in found if record is not None]
 
 
 def read_jsonl(path):
@@ -120,14 +109,8 @@ def plan_run_records(root, tid, plan_rel, ticket_of=None):
     reads the state's own `ticket`."""
     ticket_of = (lambda state, _ids: state.get("ticket")) if ticket_of is None else ticket_of
     out, ids = [], {}
-    for path in Path(root).glob("*/state.json"):
-        try:
-            state = json.loads(path.read_text())
-            meta = path.with_name("meta.json")
-            meta = json.loads(meta.read_text()) if meta.exists() else {}
-        except (OSError, ValueError):
-            continue
-        if (isinstance(state, dict) and state.get("plan") == plan_rel and isinstance(meta, dict)
-                and ticket_of(state, ids) == tid):
+    for run, state in run_records(root, "state.json"):
+        meta = read_json(run / "meta.json") if (run / "meta.json").exists() else {}
+        if meta is not None and state.get("plan") == plan_rel and ticket_of(state, ids) == tid:
             out.append((state, meta))
     return sorted(out, key=lambda sm: sm[0].get("started") or 0)

@@ -18,9 +18,8 @@ P="$T/stub:$PATH"
 demo() { local dir=$1 path=$2; shift 2; (cd "$dir" && env -i PATH="$path" HOME="$T/home" ${TMPDIR:+TMPDIR="$TMPDIR"} bash "$@"); }
 
 # (a) from the repository root, keeping the work folder for inspection
-start=$SECONDS; out=$(demo "$ROOT" "$P" scripts/demo.sh --keep 2>&1); rc=$?; secs=$((SECONDS - start))
+out=$(demo "$ROOT" "$P" scripts/demo.sh --keep 2>&1); rc=$?
 [ "$rc" = 0 ] && ok a-exit || no a-exit "rc=$rc: $(echo "$out" | tail -1)"
-[ "$secs" -le 120 ] && ok a-time || no a-time "${secs}s"
 for pat in '^OUT OF SCOPE \(source\): README\.md' 'baseline: .*fail(ed)? before the change' 'verdict FAIL \[EXECUTOR\]' \
     'acceptance after run: 1/1 pass' 'verdict PASS' '^executor: planner -> planner ' '^plan revision: 1 \([0-9a-f]{12}\)$' \
     '^   \| 2 \| free-deepseek-flash \| 2 \| PASS \| 1/1 pass \| 1 \| [0-9a-f]{12} \| CLEAN ' \

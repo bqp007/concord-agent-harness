@@ -68,7 +68,7 @@ All of this works only when a test says what it guards. Name each test for its b
 
 **Complete**
 
-- Every distinct behavior that the change must have, including its failure modes, is covered by at least one assertion that fails when the behavior breaks. A case may cover several behaviors. Behaviors come from the requirement, not from the lines changed.
+- Every distinct behavior that the change must have, including how it fails on input that a caller or a trust boundary can send, is covered by at least one assertion that fails when the behavior breaks. A case may cover several behaviors. Behaviors come from the requirement, not from the lines changed.
 - No path through the changed code is left unaccounted for. Each one is exercised, or you can say where it runs (another platform, a deployment variant), which invariant prevents it, or what prevents verification. A required behavior that could not be verified stays open: report the gap, and do not count it as covered. Delete code only on evidence that it is dead across the supported configurations. A coverage percentage is not a goal.
 - A changed path that introduces an observable behavior no requirement asks for is an undecided behavior. Ask the owner to decide it, or remove it; a test would make it permanent. A path that keeps behavior, such as an equivalent fast path, needs no decision.
 
