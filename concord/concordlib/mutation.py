@@ -303,7 +303,7 @@ def _load_mutants(path_str, repo):
     return data
 
 
-def _write_meta_mutation(meta_path, run_dir, mutation, fallback_meta):
+def _write_meta_mutation(meta_path, mutation, fallback_meta):
     """Under the run's meta lock re-read meta.json, set only its `mutation` key and write it atomically, so a verdict or
     review recorded while the mutation ran is kept. A writer that does not take the lock may be between truncating and
     writing meta.json: an empty or unparsable file is read again every 0.1 s for up to 3 s, and if it is still
@@ -391,7 +391,7 @@ def mutate_isolated(args, repo, run_dir, run_id, meta, meta_path, acceptance, ch
         total = len(candidates)
         if not candidates:
             print(f"MUTATION {run_id}: no mutable Python lines in the change")
-            _write_meta_mutation(meta_path, run_dir, {"seed": 0, "max": args.max, "mode": "isolated",
+            _write_meta_mutation(meta_path, {"seed": 0, "max": args.max, "mode": "isolated",
                                  "candidates": 0, "sampled": [], "killed": 0, "survived": 0, "stillborn": 0,
                                  "skipped": []}, meta)
             return 0
@@ -586,11 +586,11 @@ def mutate_isolated(args, repo, run_dir, run_id, meta, meta_path, acceptance, ch
     mutation["candidates"] = (killed + survived + stillborn + invalid) if listed else total
     if listed:
         mutation["listed"] = args.mutants
-    _write_meta_mutation(meta_path, run_dir, mutation, meta)
+    _write_meta_mutation(meta_path, mutation, meta)
     return 0
 
 
-def cmd_mutate(args, conf):
+def cmd_mutate(args):
     """Opt-in, bounded mutation testing of a reported run (--mutate RUN [--max N]): mutants of
     the run's own changed lines (Python, C/C++) run in a grading copy of its candidate, graded by the phase's
     acceptance commands that are not marked (characterization) (all of them when every one is), each against its

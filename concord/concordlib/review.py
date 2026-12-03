@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .plan import PHASE_HEAD, approval_text, current_revision, fenced_lines, plan_section
+from .records import run_records
 from .rules import RESOURCE_RC
 from .base import HERE, die, extract_phase, load_models, read_kv_lines, repo_root, runs_root, test_pause
 from .executors import (ANSI, MODE_ENFORCED, SESSION_EXECUTORS, TRANSPORT_RETRIES, TRANSPORT_WAIT_S, billing,
@@ -62,11 +63,7 @@ REVIEW_TASK = REVIEW_FILE.read_text() if REVIEW_FILE.is_file() else ""
 def earlier_findings(root, meta):
     """BLOCKER/HIGH lines from earlier review rounds of the same plan phase (this run and earlier runs)."""
     lines = []
-    for p in sorted(root.glob("*/meta.json")):
-        try:
-            other = json.loads(p.read_text())
-        except (OSError, ValueError):
-            continue
+    for _run, other in run_records(root):
         if other.get("plan") != meta.get("plan") or other.get("phase") != meta.get("phase") \
                 or (other.get("started") or 0) > (meta.get("started") or 0):
             continue
@@ -153,13 +150,13 @@ def unusable_review(errors, verdict="UNPARSED"):
             "downgraded": {"outside_diff": 0}, "packet_sha": "", "resolutions": [], "hunks": []}
 
 
-def process_review(raw_text, meta, root, repo, reviewer, run_id, diff_text, approve_only=False, extra=None):
+def process_review(raw_text, meta, root, reviewer, run_id, diff_text, approve_only=False, extra=None):
     """_process_review under the ledger's lock: the ledger is read, extended and written in one critical section."""
     with ledger_lock(root, ledger_key(meta)):
-        return _process_review(raw_text, meta, root, repo, reviewer, run_id, diff_text, approve_only, extra)
+        return _process_review(raw_text, meta, root, reviewer, run_id, diff_text, approve_only, extra)
 
 
-def _process_review(raw_text, meta, root, repo, reviewer, run_id, diff_text, approve_only=False, extra=None):
+def _process_review(raw_text, meta, root, reviewer, run_id, diff_text, approve_only=False, extra=None):
     """Parse a model's (or a file's) answer into the structured review, label what lies outside diff_text (None skips
     that, e.g. PR reviews), append the findings and each clause FAIL to the ledger and render the report. The report is
     rendered before the ledger is saved and the ledger is saved last: on a parse failure nothing is written. An
@@ -507,7 +504,7 @@ def cmd_review_record(args):
     approve_only = (meta.get("tier") == "low" if meta.get("kind") == "pr-review"
                     else meta.get("risk") == "low" and required_tier_rank(repo, meta) == TIER_RANK["low"])
     with ledger_lock(root, ledger_key(meta)):      # findings, resolutions and the entry of this review, in one lock
-        result = process_review(text, meta, root, repo, args.reviewer, run_dir.name, diff_text, approve_only,
+        result = process_review(text, meta, root, args.reviewer, run_dir.name, diff_text, approve_only,
                                 extra=pr_ledger_extra(meta, args.reviewer))
         if not result["ok"]:
             print(f"delegate: review not recorded: {'; '.join(result['errors'])}", file=sys.stderr)
@@ -610,7 +607,7 @@ def run_model_review(args, repo, conf, res, executor, model, binary, task, run_d
             return unusable_review([f"the review process exited {rc}"], "FAILED")
         if parse_review_json(text)[0] is not None:
             held.enter_context(ledger_lock(run_dir.parent, ledger_key(meta)))
-        return process_review(text, meta, run_dir.parent, repo, reviewer, run_dir.name, diff_text, approve_only,
+        return process_review(text, meta, run_dir.parent, reviewer, run_dir.name, diff_text, approve_only,
                               extra=pr_ledger_extra(meta, reviewer))
     log = run_dir / "output.log"
     rc, secs = run_process(cmd, env, work_dir, log, timeout_s)

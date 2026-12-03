@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .plan import (approval_text, est_after, governed, parse_executor, parse_files, parse_word, phase_spans,
                    plan_number, plan_section, verified_hash)
-from .records import pr_evaluations, pr_key, read_jsonl
+from .records import pr_evaluations, pr_key, read_jsonl, run_records
 from .rules import (_flat, acceptance_expect, acceptance_tally, counted_run, phase_states, run_open, superseded,
                     verdict_word)
 from .base import (INDEX, PR_TIMEOUT, TEST_PATH, _trim, die, extract_phase, read_plan, repo_root, run_git, runs_root,
@@ -254,11 +254,9 @@ def report_prs(repo, root, base):
         return []
     own = set(run_git(["rev-list", "--first-parent", f"{base}..HEAD"], repo, timeout=PR_TIMEOUT).stdout.split())
     recs = [e for path in (Path(root) / "ledger").glob("pr*.status.jsonl") for e in read_jsonl(path)]
-    for path in Path(root).glob("pr*-*/meta.json"):
-        with contextlib.suppress(OSError, ValueError):
-            recs.append(json.loads(path.read_text()))
+    recs += [meta for _run, meta in run_records(root, pattern="pr*-*")]
     return sorted({(r["pr"], str(r.get("slug") or "").lower()) for r in recs
-                   if isinstance(r, dict) and isinstance(r.get("pr"), int) and r.get("head") in own})
+                   if isinstance(r.get("pr"), int) and r.get("head") in own})
 
 
 def cmd_phases(args):
@@ -281,7 +279,7 @@ def cmd_phases(args):
     return 0
 
 
-def report_overrides(repo, root, runs, plan_rel, changed, covered):
+def report_overrides(repo, root, runs, changed, covered):
     """The places where the gate was passed on someone's word: each forced PASS with its failed commands beside its
     reason, each PASS with no acceptance command or (a session run) no change, each verdict that replaced an earlier
     verdict of the same run (verdict_history), each --user-approved text and what it was used for, each exclusion
@@ -330,12 +328,8 @@ def report_overrides(repo, root, runs, plan_rel, changed, covered):
         if meta.get("executor") in (None, "") or run in covered:
             continue
         out += [f"- phase {phase} (run {run}) {_flat(gap)}" for gap in phase_review_gaps(repo, meta)]
-    for meta_path in sorted(Path(root).glob("pr*-*/meta.json")):
-        try:
-            m = json.loads(meta_path.read_text())
-        except (OSError, ValueError):
-            continue
-        if not isinstance(m, dict) or m.get("kind") != "pr-review" or not plan_runs.intersection(m.get("runs") or []):
+    for _run, m in run_records(root, pattern="pr*-*"):
+        if m.get("kind") != "pr-review" or not plan_runs.intersection(m.get("runs") or []):
             continue
         if m.get("waived"):
             out.append(f"- exclusion waiver, PR {m.get('pr')} head {str(m.get('head'))[:8]}: "
@@ -396,7 +390,7 @@ def cmd_report(args):
         if judged and judged[-1]["word"] == "REVIEWED" and judged[-1].get("head") == tips[n, s][0]:
             covered |= set(judged[-1].get("runs") or [])
     lines = [f"# Test report: {ticket}", ""]
-    lines += ["## Overrides", ""] + report_overrides(repo, root, runs, plan_rel, changed, covered) + [""]
+    lines += ["## Overrides", ""] + report_overrides(repo, root, runs, changed, covered) + [""]
 
     lines += ["## Phases", "", "| Phase | Executor | Runs | Last verdict | Acceptance re-run | Revision | Candidate | Phase review |",
               "|---|---|---|---|---|---|---|---|"]

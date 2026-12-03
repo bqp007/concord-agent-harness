@@ -87,7 +87,7 @@ GIT_LAYOUT_QUERIES = frozenset({
     ("rev-parse", "--path-format=absolute", "--git-dir"), ("rev-parse", "--path-format=absolute", "--git-common-dir"),
     ("rev-parse", "--path-format=absolute", "--git-path", "index")})
 GIT_READS = frozenset({"rev-parse", "cat-file", "ls-files", "ls-tree", "diff", "diff-tree", "diff-index", "show", "log",
-                       "status", "merge-base", "rev-list", "for-each-ref", "show-ref"})
+                       "status", "merge-base", "rev-list", "for-each-ref", "show-ref", "symbolic-ref"})
 GIT_LAYOUT = None
 
 
@@ -119,10 +119,10 @@ def git_reads_only(args):
     return sub == "worktree" and rest[:1] == ["list"]
 
 
-def run_git(args, repo, timeout=None, text=True):
+def run_git(args, repo, timeout=None, text=True, stdin=None, env=None):
     """Run git, turning a missing git binary or a timeout into exit 3 naming git instead of a traceback. text=False
-    returns bytes (no newline translation). A layout query (GIT_LAYOUT_QUERIES) asked again is answered from
-    GIT_LAYOUT while a concord.py command runs."""
+    returns bytes (no newline translation) and takes `stdin` as bytes. A layout query (GIT_LAYOUT_QUERIES) asked again
+    is answered from GIT_LAYOUT while a concord.py command runs."""
     key = None
     if GIT_LAYOUT is not None and tuple(args) in GIT_LAYOUT_QUERIES:
         key = (os.path.realpath(str(repo)), tuple(args), text,
@@ -133,7 +133,8 @@ def run_git(args, repo, timeout=None, text=True):
     elif not git_reads_only(args):
         forget_git_layout()
     try:
-        res = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=text, timeout=timeout)
+        res = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=text, timeout=timeout,
+                             input=stdin, env=env)
     except OSError:
         die("git not found on PATH (install git)", code=3)
     except subprocess.TimeoutExpired:
@@ -233,8 +234,7 @@ def fork_origin(repo):
 
 
 def branch_of(repo):
-    res = subprocess.run(["git", "-C", str(repo), "symbolic-ref", "-q", "--short", "HEAD"],
-                         capture_output=True, text=True)
+    res = run_git(["symbolic-ref", "-q", "--short", "HEAD"], repo)
     return res.stdout.strip() if res.returncode == 0 else "(detached)"
 
 
@@ -334,13 +334,17 @@ def load_plan_phase(args, phase):
     return repo, plan, plan_rel, phase_text
 
 
-def write_text_atomic(path, text):
-    """`path` replaced whole with `text` (a temp file beside it and os.replace): a reader sees the old file or the new."""
+def write_atomic(path, data, sync=False):
+    """`path` replaced whole with `data`, text or bytes (a temp file beside it and os.replace): a reader sees the old or
+    the new file. sync: the data is on disk before the replace."""
     path = Path(path)
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}-", suffix=".tmp")
     try:
-        with os.fdopen(fd, "w") as fh:
-            fh.write(text)
+        with os.fdopen(fd, "wb" if isinstance(data, bytes) else "w") as fh:
+            fh.write(data)
+            if sync:
+                fh.flush()
+                os.fsync(fh.fileno())
         os.replace(tmp, str(path))
     except BaseException:
         with contextlib.suppress(OSError):

@@ -3,17 +3,15 @@ and the recorded evaluation."""
 import contextlib
 import hashlib
 import json
-import os
 import secrets
 import subprocess
-import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
 from .plan import current_revision
-from .records import pr_key
+from .records import pr_key, read_json, run_records
 from .base import PR_TIMEOUT, _trim, die, run_git
-from .tree import tree_states, TreeError
+from .tree import read_blobs, temporary_index, tree_states, TreeError
 from .store import append_record, ledger_add, ledger_key, ledger_lock, load_drift, load_ledger, save_ledger
 from .tiers import TIER_NAME, TIER_RANK, other_family, required_tier_rank, review_counts, reviewer_rank, risk_floor
 from .gates import POINTER_CAP_CHARS, revision_text
@@ -108,18 +106,14 @@ def pr_entries(root, n, slug):
     """Every recorded review of PR n of the repository `slug` that counts (review_counts), oldest first, each with its
     run's diff identity and scope."""
     out = []
-    for meta_path in sorted(Path(root).glob(f"pr{n}-*/meta.json")):
-        try:
-            meta = json.loads(meta_path.read_text())
-        except (OSError, ValueError):
-            continue
-        if (not isinstance(meta, dict) or meta.get("pr") != n or meta.get("kind") != "pr-review" or not meta.get("head")
+    for run, meta in run_records(root, pattern=f"pr{n}-*"):
+        if (meta.get("pr") != n or meta.get("kind") != "pr-review" or not meta.get("head")
                 or str(meta.get("slug") or "").lower() != (slug or "").lower()):
             continue
         for rev in meta.get("reviews") or []:
             if review_counts(rev):
                 out.append({**rev, "meta": meta, "head": meta["head"], "merge_base": meta.get("merge_base"),
-                            "run": meta.get("run_id") or meta_path.parent.name,
+                            "run": meta.get("run_id") or run.name,
                             "counted": pr_counted_tier(meta, rev.get("reviewer")),
                             "scope": meta.get("files") or [], "since": meta.get("since"),
                             "delta_files": meta.get("delta_files") or []})
@@ -149,19 +143,10 @@ def pr_range_states(repo, mb, head):
         i += 2
     states, deleted, moves = {}, {}, {}
     shas = list(dict.fromkeys(x for _p, om, osha, m, sha, _s in recs for x, xm in ((osha, om), (sha, m)) if xm in file_modes))
-    digest = {}
-    if shas:
-        try:
-            out = subprocess.run(["git", "-C", str(repo), "cat-file", "--batch"], input="".join(f"{x}\n" for x in shas).encode(),
-                                 capture_output=True, timeout=PR_TIMEOUT).stdout
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            die(f"git cat-file --batch failed: {exc}", code=3)
-        pos = 0
-        while pos < len(out):                  # "<sha> blob <size>\n<bytes>\n" per blob
-            nl = out.index(b"\n", pos)
-            sha, _kind, size = out[pos:nl].decode().split()
-            digest[sha] = hashlib.sha256(out[nl + 1:nl + 1 + int(size)]).hexdigest()
-            pos = nl + 1 + int(size) + 1
+    try:
+        digest = {sha: hashlib.sha256(data).hexdigest() for sha, data in read_blobs(repo, shas, PR_TIMEOUT).items()}
+    except TreeError as exc:
+        die(f"git cat-file --batch failed: {exc}", code=3)
 
     def state(mode, sha):
         if mode == "000000":
@@ -198,12 +183,8 @@ def pr_attributable_runs(repo, root, mb, head):
     Returns ({path: highest Risk rank
     of a run counting for it}, [meta of each run counting for a file])."""
     metas, owner = [], []                      # one entry per state a run left its files in; owner: the run's meta
-    for meta_path in sorted(Path(root).glob("*/meta.json")):
-        try:
-            m = json.loads(meta_path.read_text())
-        except (OSError, ValueError):
-            continue
-        if isinstance(m, dict) and m.get("kind") != "pr-review" and m.get("plan") is not None:
+    for _run, m in run_records(root):
+        if m.get("kind") != "pr-review" and m.get("plan") is not None:
             versions = run_versions(m)
             metas += versions
             owner += [m] * len(versions)
@@ -405,15 +386,11 @@ def pr_with_origin(root, f):
     no review and holds its own list, `origin_files`). Without a readable meta the finding keeps no head (it is carried)
     and no file list. The ledger on disk is never changed."""
     g = dict(f, _origin=f.get("origin_files"))
-    try:
-        meta = json.loads((Path(root) / str(f.get("run")) / "meta.json").read_text())
-    except (OSError, ValueError):
-        return g
-    if isinstance(meta, dict):
-        if not g.get("head") and isinstance(meta.get("head"), str):
-            g["head"] = meta["head"]
-        if isinstance(meta.get("pr_files"), list):
-            g["_origin"] = meta["pr_files"]
+    meta = read_json(Path(root) / str(f.get("run")) / "meta.json") or {}
+    if not g.get("head") and isinstance(meta.get("head"), str):
+        g["head"] = meta["head"]
+    if isinstance(meta.get("pr_files"), list):
+        g["_origin"] = meta["pr_files"]
     return g
 
 
@@ -606,14 +583,13 @@ def delta_hunks(texts, changed):
 def head_tree(repo, head):
     """The tree of commit `head` without the top-level PLAN_*.md plans, the way capture_tree leaves them out, so it can
     be compared with a graded candidate."""
-    with tempfile.TemporaryDirectory(prefix="concord-tree-") as tmp:
-        env = {**os.environ, "GIT_INDEX_FILE": os.path.join(tmp, "index")}
-        for args in (["read-tree", head], ["rm", "--cached", "-q", "--ignore-unmatch", "--", ":(glob)PLAN_*.md"],
-                     ["write-tree"]):
-            res = subprocess.run(["git", "-C", str(repo), *args], env=env, capture_output=True, text=True)
-            if res.returncode != 0:
-                die(f"git {' '.join(args)} failed: {res.stderr.strip()}")
-        return res.stdout.strip()
+    try:
+        with temporary_index(repo) as run:
+            run("read-tree", head)
+            run("rm", "--cached", "-q", "--ignore-unmatch", "--", ":(glob)PLAN_*.md")
+            return run("write-tree").strip()
+    except TreeError as exc:
+        die(f"cannot read the tree of {head}: {exc}")
 
 
 def graded_line(repo, root, head):
@@ -621,12 +597,7 @@ def graded_line(repo, root, head):
     candidate and how many files differ from it (or that no run graded a candidate). Informational: the gate's exit
     code is the review state alone, because other people's PRs have no runs."""
     tree = head_tree(repo, head)
-    passed = []
-    for path in sorted(root.glob("*/meta.json")):
-        with contextlib.suppress(OSError, ValueError):
-            meta = json.loads(path.read_text())
-            if isinstance(meta, dict) and meta.get("verdict") == "PASS" and meta.get("verdict_candidate"):
-                passed.append(meta)
+    passed = [m for _run, m in run_records(root) if m.get("verdict") == "PASS" and m.get("verdict_candidate")]
     for meta in passed:
         if meta["verdict_candidate"] == tree:
             return (f"GRADED: head matches the candidate run {meta['run_id']} (phase {meta.get('phase')}) passed"
@@ -726,17 +697,10 @@ def print_pr_state(repo, root, n, slug, head, base, mb, files, need, entries, ru
 def pr_waiver_metas(root, n, slug, base, mb, head):
     """The waiver-only records of PR n (cmd_review_pr records one when every file a call would review is excluded and
     named by the owner's words) at this diff identity: base branch, merge base and head."""
-    out = []
-    for meta_path in sorted(Path(root).glob(f"pr{n}-*/meta.json")):
-        try:
-            m = json.loads(meta_path.read_text())
-        except (OSError, ValueError):
-            continue
-        if (isinstance(m, dict) and m.get("kind") == "pr-review" and m.get("pr") == n and not m.get("files")
+    return [m for _run, m in run_records(root, pattern=f"pr{n}-*")
+            if (m.get("kind") == "pr-review" and m.get("pr") == n and not m.get("files")
                 and m.get("waived") and str(m.get("slug") or "").lower() == (slug or "").lower()
-                and (m.get("base"), m.get("merge_base"), m.get("head")) == (base, mb, head)):
-            out.append(m)
-    return out
+                and (m.get("base"), m.get("merge_base"), m.get("head")) == (base, mb, head))]
 
 
 def pr_state(info):

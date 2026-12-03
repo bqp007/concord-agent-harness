@@ -5,7 +5,7 @@ import subprocess
 import sys
 
 from .base import PR_TIMEOUT, die, run_git
-from .tree import path_matches, stored_trees
+from .tree import path_matches, read_blobs, stored_trees, TreeError
 
 
 REVIEW_DIFF_CAP = 300_000
@@ -161,23 +161,10 @@ def extract_head_tree(repo, head, run_dir, name="tree"):
         if path.startswith("/") or ".." in path.split("/"):
             die(f"refused tree path {path!r} in {head[:8]}: absolute or with a '..' component", code=3)
         entries.append((mode, sha, path))
-    blobs = [sha for mode, sha, _p in entries if mode != "160000"]
     try:
-        out = subprocess.run(["git", "-C", str(repo), "cat-file", "--batch"], input="".join(f"{b}\n" for b in blobs).encode(),
-                             capture_output=True, timeout=PR_TIMEOUT)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        die(f"git cat-file --batch failed: {exc}", code=3)
-    if out.returncode != 0:
-        die(f"git cat-file --batch failed: {out.stderr.decode(errors='replace').strip()}", code=3)
-    data, pos = {}, 0
-    for sha in blobs:
-        eol = out.stdout.index(b"\n", pos)
-        fields = out.stdout[pos:eol].split()
-        if len(fields) != 3 or fields[1] != b"blob":
-            die(f"git cat-file --batch: no blob {sha[:8]} in {head[:8]}", code=3)
-        size = int(fields[2])
-        data[sha] = out.stdout[eol + 1:eol + 1 + size]
-        pos = eol + 1 + size + 1
+        data = read_blobs(repo, [sha for mode, sha, _p in entries if mode != "160000"], PR_TIMEOUT)
+    except TreeError as exc:
+        die(f"git cat-file --batch of {head[:8]} failed: {exc}", code=3)
     top = tree.resolve()
     for mode, sha, path in entries:
         dest = tree / path

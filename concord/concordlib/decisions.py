@@ -9,9 +9,9 @@ import time
 from pathlib import Path
 
 from .plan import governed, parse_files, phase_key, phase_spans
-from .records import read_jsonl
-from .rules import committed, derive as _derive, phase_states, scope_line, stale_reason, superseded
-from .base import _trim, die, extract_phase, git_dir, repo_root, runs_root, test_pause, ticket_id, write_text_atomic
+from .records import read_json, read_jsonl, run_records
+from .rules import committed, derive as _derive, phase_run_folder, phase_states, scope_line, stale_reason, superseded
+from .base import _trim, die, extract_phase, git_dir, repo_root, runs_root, test_pause, ticket_id, write_atomic
 from .executors import ANSI
 from .tree import in_scope, leaves_checkout
 from .store import append_record, decision_lock, governance_file, load_drift, record_child
@@ -100,22 +100,15 @@ def channel():
 
 def run_stale_reason(root, run_dir):
     """stale_reason of the run in `run_dir`, from its start state and the decisions recorded now."""
-    try:
-        st = json.loads((Path(run_dir) / "state.json").read_text())
-    except (OSError, ValueError):
-        return None
-    if not isinstance(st, dict) or not st.get("assignment") or not st.get("ticket"):
+    st = read_json(Path(run_dir) / "state.json") or {}
+    if not st.get("assignment") or not st.get("ticket"):
         return None
     return stale_reason(st, derive(root, st["ticket"]))
 
 
 def run_assignment(run_dir):
     """The assignment a run's start state names (a governed ticket's run), or None."""
-    try:
-        st = json.loads((Path(run_dir) / "state.json").read_text())
-    except (OSError, ValueError):
-        return None
-    return st.get("assignment") if isinstance(st, dict) else None
+    return (read_json(Path(run_dir) / "state.json") or {}).get("assignment")
 
 
 def credit_refusal(why):
@@ -207,7 +200,7 @@ def launched(repo, run_dir, gov, pid):
         group = os.getpgid(pid)
     except OSError:
         group = pid
-    write_text_atomic(run_dir / "launch.json", json.dumps(
+    write_atomic(run_dir / "launch.json", json.dumps(
         {"run_id": run_dir.name, **govern_fields(gov or {}), "executor_pid": pid, "executor_identity": ident,
          "harness_group": group, "at": time.time()}))
 
@@ -416,22 +409,11 @@ def commit_decision(repo, plan_rel, request):
         return {"status": "committed", "decision": rec}
 
 
-def phase_run_folder(name):
-    """Whether a run folder holds a phase run: not a dry run, a lint or a review."""
-    return not name.split("-", 2)[-1].startswith(("dry-", "lint-", "review-"))
-
-
 def governed_runs(root, task):
     """[(run folder, start state)] of the task's phase runs that name an assignment, oldest first."""
-    out = []
-    for path in Path(root).glob("*/state.json"):
-        if not phase_run_folder(path.parent.name):
-            continue
-        with contextlib.suppress(OSError, ValueError):
-            st = json.loads(path.read_text())
-            if isinstance(st, dict) and st.get("ticket") == task and st.get("assignment"):
-                out.append((path.parent, st))
-    return sorted(out, key=lambda r: r[1].get("started") or 0)
+    return sorted(((run, st) for run, st in run_records(root, "state.json")
+                   if phase_run_folder(run.name) and st.get("ticket") == task and st.get("assignment")),
+                  key=lambda r: r[1].get("started") or 0)
 
 
 def decisions_claim(log_path):
@@ -486,11 +468,8 @@ def run_instruction_states(run_dir, st, decision_id):
                                          f"({st.get('name') or '-'}) binds a worker to it")
         row("not observable", "worker-acknowledged: a session acknowledges with --ack, which this version lacks")
         return rows
-    try:
-        launch = json.loads((run_dir / "launch.json").read_text())
-    except (OSError, ValueError):
-        launch = None
-    if not isinstance(launch, dict):
+    launch = read_json(run_dir / "launch.json")
+    if launch is None:
         if reported or aborted:
             row("not launched", not_launched_reason(run_dir))
         else:
@@ -539,16 +518,10 @@ def instruction_states(root, task, decision_id):
 
 def fork_governed_runs(repo, since):
     """[(run folder, start state)] of the checkout's governed phase runs started since `since`, oldest first."""
-    out = []
-    for path in runs_root(repo).glob("*/state.json"):
-        if not phase_run_folder(path.parent.name):
-            continue
-        with contextlib.suppress(OSError, ValueError):
-            st = json.loads(path.read_text())
-            if (isinstance(st, dict) and st.get("repo") == str(repo) and st.get("assignment") and st.get("ticket")
-                    and (st.get("started") or 0) >= since):
-                out.append((path.parent, st))
-    return sorted(out, key=lambda r: r[1].get("started") or 0)
+    return sorted(((run, st) for run, st in run_records(runs_root(repo), "state.json")
+                   if phase_run_folder(run.name) and st.get("repo") == str(repo) and st.get("assignment")
+                   and st.get("ticket") and (st.get("started") or 0) >= since),
+                  key=lambda r: r[1].get("started") or 0)
 
 
 def run_executed(run_dir, st):
@@ -559,10 +532,7 @@ def run_executed(run_dir, st):
 
 def run_passed(run_dir):
     """Whether a run's meta.json records the verdict PASS."""
-    with contextlib.suppress(OSError, ValueError):
-        meta = json.loads((Path(run_dir) / "meta.json").read_text())
-        return isinstance(meta, dict) and meta.get("verdict") == "PASS"
-    return False
+    return (read_json(Path(run_dir) / "meta.json") or {}).get("verdict") == "PASS"
 
 
 def fork_stale_reason(repo, since, joined=None):
