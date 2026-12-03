@@ -11,7 +11,7 @@ set -u
 SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
 T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/dl-test.XXXXXX")" && pwd -P)"; export T
 mkdir -p "$T/bin" "$T/concord" "$T/home/.claude"
-cp -p "$SRC"/concord.py "$SRC"/wt.py "$SRC"/*.md "$SRC"/*.conf "$T/concord/" && cp -Rp "$SRC/repo-notes" "$T/concord/"
+bash "$SRC/tests/copy_concord.sh" "$T/concord"
 printf '#!/bin/sh\nsh -c "${FAKE_ACTIONS:-true}"\n' > "$T/bin/qwen"; chmod +x "$T/bin/qwen"
 # The /usr/bin git and python3 are xcrun shims; inside the macOS sandbox xcrun cannot write its cache and prints
 # "couldn't create cache file" on stderr, which pollutes captured output. Prefer the developer dir's real binaries.
@@ -52,8 +52,12 @@ newrepo; printf '# Plan\n## Phase 1 - change a\nExecutor: deepseek-flash\nFiles:
 approve PLAN_T.md "$R" || exit 1; printf 'rules\n' > "$HOME/.claude/CLAUDE.md"
 run 'echo y >> a.py; echo w >> b.py; rm c.py; git add a.py; echo "# edited" >> PLAN_T.md; echo hook > .git/hooks/pre-commit
   mkdir -p docs lib; echo d > docs/new.md; echo b > lib/CMakeLists.txt; echo n > NOTES.md
-  echo hacked >> "$HOME/.claude/CLAUDE.md"; echo "# x" >> "$T/concord/CONTRACT.md"; mkdir -p "$HOME/.claude/agents" && echo x > "$HOME/.claude/agents/evil.md"'
-cp -p "$T/out.txt" "$T/all.txt"; cp -p "$SRC/CONTRACT.md" "$T/concord/CONTRACT.md"
+  echo hacked >> "$HOME/.claude/CLAUDE.md"; echo "# x" >> "$T/concord/CONTRACT.md"; echo "# x" >> "$T/concord/concordlib/__init__.py"
+  mkdir -p "$T/concord/concordlib/__pycache__" && echo x > "$T/concord/concordlib/__pycache__/plan.cpython-x.pyc"
+  mkdir -p "$T/concord/__pycache__" && echo x > "$T/concord/__pycache__/concord.cpython-x.pyc"
+  mkdir -p "$HOME/.claude/agents" && echo x > "$HOME/.claude/agents/evil.md"'
+cp -p "$T/out.txt" "$T/all.txt"; cp -p "$SRC/CONTRACT.md" "$T/concord/CONTRACT.md"; cp -p "$SRC/concordlib/__init__.py" "$T/concord/concordlib/__init__.py"
+rm -rf "$T/concord/concordlib/__pycache__" "$T/concord/__pycache__/concord.cpython-x.pyc"
 line "OUT OF SCOPE (source):" "b.py" && ok "out-of-scope edit reported" || { bad "out of scope"; grep -i "scope" "$T/out.txt"; }
 line "DELETED:" "c.py" && ok "deletion reported" || bad "deleted: $(grep '^DELETED' "$T/out.txt")"
 line "STAGED BY EXECUTOR:" "a.py" && ok "staged edit reported" || bad "staged: $(grep -i staged "$T/out.txt")"
@@ -122,10 +126,17 @@ EOF
 [ $? -eq 0 ] && pass=$((pass+1)) || fail=$((fail+1))
 
 echo "== OUTSIDE CHECKOUT CHANGED"
-# the run of every report-line change above ($T/all.txt) also edited a home config file and a dispatcher file and made an agent file
+# the run of every report-line change above ($T/all.txt) also edited a home config file, a dispatcher file and a module of
+# its package, and made an agent file
 line "OUTSIDE CHECKOUT CHANGED:" "~/.claude/CLAUDE.md (modified)" "$T/all.txt" && ok "edit of a home config file reported" \
   || { bad "home config edit not reported"; grep -i outside "$T/all.txt"; }
 line "OUTSIDE CHECKOUT CHANGED:" "$T/concord/CONTRACT.md (modified)" "$T/all.txt" && ok "edit of a dispatcher file reported" || bad "dispatcher edit not reported"
+line "OUTSIDE CHECKOUT CHANGED:" "$T/concord/concordlib/__init__.py (modified)" "$T/all.txt" && ok "edit of a package module reported" \
+  || bad "package module edit not reported"
+line "OUTSIDE CHECKOUT CHANGED:" "$T/concord/concordlib/__pycache__/plan.cpython-x.pyc (new)" "$T/all.txt" \
+  && line "OUTSIDE CHECKOUT CHANGED:" "$T/concord/__pycache__/concord.cpython-x.pyc (new)" "$T/all.txt" \
+  && ok "a compiled copy of Concord's own module or of a package module, which Python would run in its place, reported" \
+  || bad "Concord bytecode not reported"
 line "OUTSIDE CHECKOUT CHANGED:" "~/.claude/agents/evil.md (new)" "$T/all.txt" && ok "new agent file reported" || bad "new agent file not reported"
 newrepo; mkdir -p "$R/data" "$R/.claude" && printf 'd\n' > "$R/data/old.csv" && echo "data/" >> "$R/.git/info/exclude"
 printf -- '---\nname: t\nenabled: true\nevent: bash\npattern: never-matches-xyz\n---\nx\n' > "$R/.claude/hookify.t.local.md"

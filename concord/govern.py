@@ -39,6 +39,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -47,6 +48,12 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
+
+HERE = Path(__file__).resolve().parent
+if sys.path[:1] != [str(HERE)]:
+    sys.path.insert(0, str(HERE))
+sys.dont_write_bytecode = True   # as concord.py: no bytecode cache of the package, which the tamper watch hashes
+from concordlib import plan, records, rules
 
 REPORT_HEAD = 4000     # characters of report.md the view keeps (the excerpt and the NOT RUN reason)
 OUTPUT_TAIL = 4000     # characters of the end of output.log the view keeps
@@ -57,11 +64,6 @@ NOT_A_RUN = ("ledger", "plan-reads", "reports", "notes", "plans")  # record fold
 MANIFEST = ".govern-view"
 TICKET_ID = re.compile(r"[0-9a-f]{16}")
 PR_FOLDER = re.compile(r"pr\d+-")
-PHASE_HEAD = re.compile(r"^(#{1,6})\s*Phase\s+(\d+(?:\.\d+)*)\b.*$", re.I | re.M)   # as concord.py
-AFTER_LEAD = re.compile(r"\s*(?:and\s+)?(?:(?:phases?\s*|p\s*)?\d+(?:\.\d+)*"
-                        r"(?:\s*(?:&|\band\b)\s*|\s+)?)*", re.I)                      # as concord.py
-FIELD_LINE = re.compile(r"^\s*(?:[-*]\s+)?\**\s*(Executor|Risk|Size|Files|Follow-through|After)\s*\**\s*:\s*\**\s*"
-                        r"(.*?)\s*$", re.I | re.M)
 HEADING = re.compile(r"^#{1,6}\s", re.M)
 SPLIT_HEAD = re.compile(r"^#{1,6}\s*Split\b.*$", re.I | re.M)
 GIT_TIMEOUT = 30
@@ -240,8 +242,7 @@ def read_checkout_id(repo_path: str) -> Optional[str]:
     out = _git_out(repo_path, "--git-dir")
     if out is None:
         return None
-    text = _read_text(os.path.join(os.path.abspath(repo_path), out, "concord-id"))
-    return (text.strip() or None) if text is not None else None
+    return records.read_checkout_id(os.path.join(os.path.abspath(repo_path), out)) or None
 
 
 def read_run(path: str) -> RunFolder:
@@ -440,6 +441,7 @@ class RunAtCutoff:
     meta_file: Optional[bool]       # meta.json, readable or not
     meta_ok: bool                   # meta.json reads as an object whose run_id is the start state's (at the horizon)
     aborted: Optional[bool]         # the aborted marker
+    open_run: Optional[bool]        # rules.run_open of the folder at the horizon (None before it)
     not_run: bool                   # report.md is a NOT RUN refusal
     refusal: str                    # the first line of that refusal ("" when not_run is False)
     did_not_start: Optional[str]    # the RESOURCE LIMIT line of a run that did not start
@@ -501,6 +503,7 @@ def place_run(run: RunFolder, cutoff: float, horizon: float) -> RunAtCutoff:
 
     run_id = state.get("run_id") if isinstance(state.get("run_id"), str) else run.run_id
     meta_ok = meta is not None and meta.get("run_id") == run_id
+    open_run = rules.run_open(run.path) if at_horizon else None
     not_run = run.report_present and run.report_text.lstrip().startswith("NOT RUN")
     refusal = first_line(run.report_text) if not_run else ""
 
@@ -556,10 +559,10 @@ def place_run(run: RunFolder, cutoff: float, horizon: float) -> RunAtCutoff:
         frontier = verdict          # False: no verdict, so none; None: unknown with the verdict
     cause = meta.get("cause") if verdict is True and isinstance(meta.get("cause"), str) else ""
     return RunAtCutoff(exists=exists, report=report, meta_file=meta_file, meta_ok=meta_ok, aborted=aborted,
-                       not_run=not_run, refusal=refusal, did_not_start=run.did_not_start, verdict=verdict,
-                       verdict_value=value if verdict is True else "", cause=cause, usage=usage, frontier=frontier,
-                       started=started, close_after=close_after, close_before=close_before, at_horizon=at_horizon,
-                       notes=notes)
+                       open_run=open_run, not_run=not_run, refusal=refusal, did_not_start=run.did_not_start,
+                       verdict=verdict, verdict_value=value if verdict is True else "", cause=cause, usage=usage,
+                       frontier=frontier, started=started, close_after=close_after, close_before=close_before,
+                       at_horizon=at_horizon, notes=notes)
 
 
 def refused(f: RunAtCutoff) -> Optional[bool]:
@@ -569,11 +572,12 @@ def refused(f: RunAtCutoff) -> Optional[bool]:
     return or3(and3(f.not_run, f.report, f.aborted), and3(bool(f.did_not_start), f.meta_file))
 
 
-def run_state(f: RunAtCutoff, probes=None) -> Tuple[str, str, str]:
+def run_state(f: RunAtCutoff, probes=None, open_by_rule: bool = False) -> Tuple[str, str, str]:
     """(slug, label, detail) of a run at the cutoff: the governance plan's §4.1, rules 1 to 3, with step A1's
     differences (no process probes, no holder, a run that cannot be read again). The first rule that applies wins,
     and a rule that may apply (unknown at the cutoff) makes the state unknown. `probes` is for the live view's rules
-    4 and 5 and is None in A1.
+    4 and 5 and is None in A1. With `open_by_rule`, a run that rules.run_open calls open at the horizon reads open
+    (D9); the live view leaves the flag off, so its closing and close-incomplete labels stay.
 
     1. Refusal (refused): *not launched*, with its reason.
     2. Abort: a marker shows *abort recorded*, without a process state; a report and verdict beside it stay visible
@@ -605,6 +609,11 @@ def run_state(f: RunAtCutoff, probes=None) -> Tuple[str, str, str]:
         return ("abort-recorded", "abort recorded",
                 "the marker does not show that the worker stopped; a report or verdict beside it is history and earns "
                 "no phase credit")
+    if open_by_rule and f.open_run is True:
+        detail = ("neither report.md nor meta.json, and no abort marker"
+                  if f.report is False and f.meta_file is False
+                  else "the run has not closed with both report.md and meta.json (rules.run_open, D9)")
+        return "open", "open", detail
     if f.report is True and f.meta_file is True and f.meta_ok:
         if f.verdict is True:
             slug = "closed-" + (re.sub(r"[^a-z]+", "-", f.verdict_value.lower()).strip("-") or "verdict")
@@ -637,11 +646,12 @@ def kind_of(run_id: str) -> str:
 
 
 def counted_at(kind: str, f: RunAtCutoff) -> Optional[bool]:
-    """Whether the run counts as one of its plan's phase runs at the cutoff (concord.py's counted_run): not aborted,
-    no dry run, lint or review, and (A1) not refused, which is no attempt either."""
+    """Whether the run counts as one of its plan's phase runs at the cutoff (rules.counted_run under the view's
+    three-valued placement): a phase run with no abort marker placed before the cutoff. A dry run, lint or review
+    never counts; a refusal that did not write a marker counts as the dispatcher counts it."""
     if kind != "phase":
         return False
-    return and3(not3(f.aborted), not3(refused(f)))
+    return not3(f.aborted)
 
 
 def pr_review_state(folder: RunFolder, cutoff: float, horizon: float) -> Tuple[str, str, str]:
@@ -664,6 +674,50 @@ def pr_review_state(folder: RunFolder, cutoff: float, horizon: float) -> Tuple[s
     if meta is None:
         return "pr-unreadable", "meta.json cannot be read or names another folder", ""
     return "pr-no-verdict", "no PR verdict recorded", ""
+
+
+def pr_evaluation_state(rec: Records, folder: RunFolder, cutoff: float, horizon: float) -> Tuple[str, str, str]:
+    """(slug, label, word) of a PR-gate folder from its PR's recorded evaluations. The newest evaluation placed at the
+    cutoff is shown as "REVIEWED at <tier> for head <8 hex>" (or its printed headline), and is current unless a later
+    review record of the PR names another head (then stale). A PR with no evaluation on record at the cutoff, and
+    before the horizon a folder with no review of it placed at the cutoff (the folder holds no time of its own),
+    keeps pr_review_state's reading; an evaluation whose time cannot be placed reads unknown."""
+    meta = folder.meta if isinstance(folder.meta, dict) and folder.meta.get("run_id") == folder.run_id else None
+    pr = meta.get("pr") if meta is not None else None
+    if not isinstance(pr, int) or isinstance(pr, bool):
+        return pr_review_state(folder, cutoff, horizon)
+    slug_meta = meta.get("slug") if isinstance(meta.get("slug"), str) else ""
+    evaluations = records.pr_evaluations(rec.root, pr, slug_meta)
+    reviews = meta.get("reviews") if isinstance(meta.get("reviews"), list) else []
+    if not evaluations or (min(cutoff, horizon) < horizon and not any(
+            isinstance(r, dict) and placed_at(_epoch(r.get("at")), cutoff, horizon) is True for r in reviews)):
+        return pr_review_state(folder, cutoff, horizon)
+    places = [placed_at(_epoch(ev.get("at")), cutoff, horizon) for ev in evaluations]
+    placed = [ev for ev, p in zip(evaluations, places) if p is True]
+    if not placed:
+        if None in places:
+            return "unknown", "unknown at the cutoff: the PR evaluation on record is not placed before it", ""
+        return pr_review_state(folder, cutoff, horizon)
+    ev = placed[-1]
+    word = ev.get("word") if isinstance(ev.get("word"), str) else ""
+    head = ev.get("head") if isinstance(ev.get("head"), str) else ""
+    tier = ev.get("tier") if isinstance(ev.get("tier"), str) and ev.get("tier") else "?"
+    line = ev.get("line") if isinstance(ev.get("line"), str) and ev.get("line") else (word or "unknown")
+    label = "REVIEWED at %s for head %s" % (tier, head[:8]) if word == "REVIEWED" else line
+    at = _epoch(ev.get("at"))
+    stale = False
+    for other in rec.pr_folders:
+        m = other.meta if isinstance(other.meta, dict) and other.meta.get("run_id") == other.run_id else None
+        if m is None or m.get("pr") != pr or str(m.get("slug") or "").lower() != slug_meta.lower():
+            continue
+        if m.get("head") == head:
+            continue
+        for review in m.get("reviews") or []:
+            review_at = _epoch(review.get("at")) if isinstance(review, dict) else None
+            if review_at is not None and at is not None and review_at > at \
+                    and placed_at(review_at, cutoff, horizon) is True:
+                stale = True
+    return ("stale" if stale else "current"), label, word
 
 
 STATE_TONE = {"not-launched": "red", "closed-fail": "red", "close-incomplete": "red", "closed-pass": "green",
@@ -704,13 +758,14 @@ class RunView:
     prompt_excerpt: str = ""
     output_excerpt: str = ""
     provisional: Optional[bool] = None   # live view: rule 5 within its grace period; None in the static view
+    acceptance: Optional[Tuple[dict, list, list]] = None  # (record, results, nothing-ran flags) for loop_of
 
 
 def run_view(run: RunFolder, f: RunAtCutoff) -> RunView:
     """The run as its session page shows it at the cutoff: its state and every fact the cutoff lets it show, each
     with its source record; a value that cannot be placed at or before the cutoff, or is not recorded, starts with
     "unknown". Excerpts show only once the record they quote is placed before the cutoff."""
-    slug, label, detail = run_state(f)
+    slug, label, detail = run_state(f, open_by_rule=True)
     state = run.state if isinstance(run.state, dict) else {}
     meta = run.meta if f.meta_ok and isinstance(run.meta, dict) else {}
     kind = kind_of(run.run_id)
@@ -755,7 +810,8 @@ def run_view(run: RunFolder, f: RunAtCutoff) -> RunView:
     add("revision", "Plan revision", revision, ("state.json",), "revision_hash")
 
     if f.verdict is True:
-        verdict = f.verdict_value + (" (%s)" % f.cause if f.cause else "")
+        verdict = rules.verdict_word({"verdict": f.verdict_value, "forced": bool(meta.get("verdict_forced")),
+                                      "cause": f.cause})
         given = num(meta.get("verdict_at"))
         verdict_when = "given at %s" % fmt_time(given) if given is not None else ""
     elif f.verdict is False:
@@ -795,12 +851,79 @@ def run_view(run: RunFolder, f: RunAtCutoff) -> RunView:
 
     exists = f.exists is True or slug not in ("unknown", "absent")
     closed = f.report is True or f.meta_file is True
+    acceptance = None
+    if f.meta_ok and isinstance(run.meta, dict):
+        if f.verdict is True and "verdict_after_rc" in run.meta:     # the results the verdict judged, if any
+            if run.meta.get("verdict_after_rc"):
+                acceptance = (run.meta, list(run.meta.get("verdict_after_rc") or []),
+                              list(run.meta.get("verdict_after_nothing_ran") or []))
+        elif f.meta_file is True and run.meta.get("acceptance_after_rc"):
+            acceptance = (run.meta, list(run.meta.get("acceptance_after_rc") or []),
+                          list(run.meta.get("acceptance_after_nothing_ran") or []))
     return RunView(run_id=run.run_id, anchor=anchor_id("run-", run.run_id), kind=kind, phase_run=counted_at(kind, f),
                    phase=phase, slug=slug, label=label, detail=detail, tone=STATE_TONE.get(slug, "neutral"),
                    started=f.started, verdict=f.verdict_value if f.verdict is True else "", facts=facts,
                    report_excerpt=run.report_text if f.report is True else "",
                    prompt_excerpt=run.prompt_head if exists else "",
-                   output_excerpt=run.output_tail if closed or f.at_horizon else "")
+                   output_excerpt=run.output_tail if closed or f.at_horizon else "", acceptance=acceptance)
+
+
+def _at_rev(state: dict) -> dict:
+    """The start state as rules.superseded reads it: an instruction_rev that is no int (missing, or hand-edited) is
+    revision 0, as the dispatcher's `or 0` reads a missing one."""
+    return state if isinstance(state.get("instruction_rev"), int) else dict(state, instruction_rev=0)
+
+
+def _derived(decisions: List[dict], aids) -> Dict[str, dict]:
+    """rules.derive over the decision records `decisions` for the assignment ids `aids` (non-str ids dropped); an
+    `affected` that is no list (a hand-edited record) reads as an empty one, so such a record stops nothing."""
+    return rules.derive({aid: {} for aid in aids if isinstance(aid, str) and aid},
+                        [x if isinstance(x.get("affected"), list) else dict(x, affected=[]) for x in decisions])
+
+
+def phase_state(root: str, key: str, approved: str, rev_n: Optional[int],
+                runs: List[Tuple[RunFolder, RunAtCutoff]], gov: Dict[str, dict]) -> str:
+    """The dispatcher's word for phase `key` of the approved text at the cutoff: rules.phase_states over its run
+    records placed at the cutoff, with `gov` (_derived over the task's decisions placed at the cutoff) as its
+    governance. The newest counted run decides, a superseded run that ended without a verdict is history, and a
+    deciding run that is superseded and has its verdict makes the phase SUPERSEDED; a newer run whose counted status
+    is unknown, or a deciding record that cannot be placed (its start, verdict or closing record is unknown), makes
+    the state `unknown`. With no counted run the phase is NOT RUN. A PASS deciding run without a phase.md (a
+    hand-made record) has no phase text to compare, so its recorded verdict stands."""
+    last, unknown = None, False
+    ordered = sorted(((run, f) for run, f in runs
+                      if isinstance(run.state, dict) and str(run.state.get("phase")) == key),
+                     key=lambda p: _run_order(p[1].started, p[0].run_id))
+    for run, f in ordered:
+        counted = counted_at(kind_of(run.run_id), f)
+        if counted is None:
+            unknown = True
+        elif counted and not (f.meta_file is True and f.verdict is False and rules.superseded(_at_rev(run.state), gov)):
+            last, unknown = (run, f), False
+    if unknown:
+        return "unknown"
+    if last is None:
+        return "NOT RUN"
+    run, f = last
+    if f.exists is not True:
+        return "unknown"
+    if f.verdict is True and rules.superseded(_at_rev(run.state), gov):
+        return "SUPERSEDED"
+    if (f.open_run is True or (f.report is not None and f.meta_file is not None
+                               and not (f.report is True and f.meta_file is True))):
+        return "OPEN"               # D9: a run is open until both records are on file
+    if f.report is None or f.meta_file is None:
+        return "unknown"
+    if not f.meta_ok or f.verdict is None:
+        return "unknown"
+    if f.verdict is False:
+        return "NO VERDICT"
+    if not isinstance(run.meta, dict):
+        return "unknown"
+    if not os.path.isfile(os.path.join(run.path, "phase.md")):
+        return f.verdict_value or "unknown"
+    states = rules.phase_states(Path(root), approved, rev_n, [(run.state, run.meta)], gov)
+    return next((word for number, (word, _detail) in states.items() if str(number) == key), "unknown")
 
 
 @dataclass
@@ -819,9 +942,10 @@ class PhaseView:
     key: str                  # the phase number as written: "1", "2.1"
     title: str                # the heading text after the number, separators stripped
     after: List[str]          # the phase numbers its After: line waits for
-    planned: Dict[str, str]   # {"Executor", "Risk", "Size", "Files", "Follow-through"}: the plan's values as written
+    planned: Dict[str, str]   # {"Executor", "Risk", "Size", "Files", "Follow-through"}: as the dispatcher reads them
     runs: List[str] = field(default_factory=list)   # anchors of its phase runs at the cutoff, oldest first
     status: str = "no phase run"                    # the label of its newest phase run, or "no phase run"
+    state: str = "NOT RUN"                          # rules.phase_states' word at the cutoff, or "unknown"
     facts: List[Fact] = field(default_factory=list)  # live view: elapsed time and usage; empty in the static view
 
 
@@ -862,23 +986,6 @@ def _file(*paths: str) -> str:
     return next((p for p in paths if p and os.path.isfile(p)), "")
 
 
-def _top_split(value: str) -> List[str]:
-    """`value` split at "," and ";" that stand outside parentheses."""
-    parts, cur, depth = [], [], 0
-    for ch in value:
-        if ch == "(":
-            depth += 1
-        elif ch == ")":
-            depth = max(0, depth - 1)
-        if ch in ",;" and depth == 0:
-            parts.append("".join(cur))
-            cur = []
-        else:
-            cur.append(ch)
-    parts.append("".join(cur))
-    return parts
-
-
 def _whole(value: float) -> str:
     """A JSON number as whole-number text; as it is when it has none (inf, nan)."""
     try:
@@ -903,36 +1010,43 @@ def plan_title(text: str) -> str:
 
 
 def parse_phases(text: str) -> List[PhaseView]:
-    """The phases of a plan text, in order: one PhaseView per PHASE_HEAD match. key is the number as written; title
-    the rest of the heading line after the number with leading spaces, "-", "–", "—" and ":" stripped. The phase body
-    runs from the line after the heading to the next HEADING line or the end. planned: for each FIELD_LINE match in
-    the body whose name is Executor, Risk, Size, Files or Follow-through, the first value per name, keyed by the
-    name as spelled in this docstring; a missing field is left out. after: the first After value in the body, split
-    into items at "," and ";" outside parentheses; for each item, the numbers (`\\d+(?:\\.\\d+)*`) inside the
-    AFTER_LEAD match at the start of the part before any "(" (concord.py's est_after rule), in order, no repeats."""
+    """The phases of a plan text, in order, read through concordlib.plan: one PhaseView per phase span, with a heading
+    inside a closed code fence skipped, the first of duplicate keys taken and the span ending where the dispatcher ends
+    it. key is the phase number as a string; title the rest of the heading line after the number with leading spaces,
+    "-", "–", "—" and ":" stripped. planned holds Executor, Risk, Size, Files and Follow-through when the phase names
+    them: Executor from plan.parse_executor, Files and Follow-through from plan.parse_scope joined with ", ", Risk from
+    plan.parse_word and Size from the inline value of plan.field_block. after: the phase numbers plan.est_after reads
+    from the first After value, deduplicated in order and written as strings."""
     text = text or ""
-    names = {"executor": "Executor", "risk": "Risk", "size": "Size", "files": "Files",
-             "follow-through": "Follow-through"}
-    phases = []
-    for head in PHASE_HEAD.finditer(text):
-        title = head.group(0)[head.end(2) - head.start():].lstrip(" \t-–—:").strip()
-        start = head.end() + 1
-        nxt = HEADING.search(text, start)
-        body = text[start:nxt.start() if nxt else len(text)]
-        planned, after_value = {}, None
-        for fm in FIELD_LINE.finditer(body):
-            name = fm.group(1).lower()
-            if name in names:
-                planned.setdefault(names[name], fm.group(2))
-            elif name == "after" and after_value is None:
-                after_value = fm.group(2)
+    phases, seen = [], set()
+    for key, start, end in plan.phase_spans(text):
+        if key in seen:
+            continue
+        seen.add(key)
+        phase_text = text[start:end]
+        heading = phase_text.split("\n", 1)[0]
+        title = heading[plan.PHASE_HEAD.match(heading).end(2):].lstrip(" \t-–—:").strip()
+        planned = {}
+        executor = plan.parse_executor(phase_text)
+        if executor:
+            planned["Executor"] = executor
+        own, follow = plan.parse_scope(phase_text)
+        if own:
+            planned["Files"] = ", ".join(own)
+        if follow:
+            planned["Follow-through"] = ", ".join(follow)
+        risk_inline, risk_body = plan.field_block(phase_text, "Risk")
+        if risk_inline or risk_body:
+            planned["Risk"] = plan.parse_word(phase_text, "Risk", ("low", "medium", "high"), "medium")
+        size_inline, _body = plan.field_block(phase_text, "Size")
+        if size_inline:
+            planned["Size"] = size_inline
         after = []
-        for item in _top_split(after_value or ""):
-            lead = AFTER_LEAD.match(item.split("(", 1)[0])
-            for number in re.findall(r"\d+(?:\.\d+)*", lead.group(0) if lead else ""):
-                if number not in after:
-                    after.append(number)
-        phases.append(PhaseView(key=head.group(2), title=title, after=after, planned=planned))
+        for number, _reason in plan.est_after(phase_text)[0]:
+            number = str(number)
+            if number not in after:
+                after.append(number)
+        phases.append(PhaseView(key=str(key), title=title, after=after, planned=planned))
     return phases
 
 
@@ -1108,6 +1222,8 @@ def project(records: Records, asked: float, now: float, cids: Optional[Dict[str,
 
     reports_drift = drift_dict("reports")
     estimates = drift_dict("estimates")
+    placed_decisions = [x for x in read_decisions(records.root)
+                        if placed_at(num(x.get("at")), cutoff, horizon) is True]
     built = []
     for task_id in sorted(drafts):
         d = drafts[task_id]
@@ -1165,6 +1281,7 @@ def project(records: Records, asked: float, now: float, cids: Optional[Dict[str,
 
         # 6. Mandate
         text, mandate_source, mandate = None, "", None
+        rev_n = None
         in_force = sorted(((i, r) for i, r in enumerate(revisions)
                            if placed_at(num(r.get("at")), cutoff, horizon) is True), reverse=True,
                           key=lambda p: (num(p[1].get("n")) if num(p[1].get("n")) is not None else float("-inf"),
@@ -1172,6 +1289,7 @@ def project(records: Records, asked: float, now: float, cids: Optional[Dict[str,
         if in_force:                    # the newest revision placed before the cutoff; no other revision stands in
             rev = in_force[0][1]
             digest, at, n = rev.get("hash"), num(rev.get("at")), num(rev.get("n"))
+            rev_n = int(n) if n is not None else None
             named = "revision %s (%s), approved at %s" % (_whole(n) if n is not None else "unknown",
                                                           digest if isinstance(digest, str) else "no hash",
                                                           fmt_time(at))
@@ -1198,12 +1316,15 @@ def project(records: Records, asked: float, now: float, cids: Optional[Dict[str,
         # 7. Phases and split
         phases, split, children = [], "missing", []
         if text is not None:
+            gov = _derived([x for x in placed_decisions if x.get("task") == task_id],
+                           {run.state.get("assignment") for run, _ in d["runs"] if isinstance(run.state, dict)})
             phases = parse_phases(text)
             for ph in phases:
                 mine = [rv for rv in views if rv.phase_run is True and rv.phase == ph.key]
                 ph.runs = [rv.anchor for rv in mine]
                 if mine:
                     ph.status = mine[-1].label
+                ph.state = phase_state(records.root, ph.key, text, rev_n, d["runs"], gov)
             table = parse_split(text)
             split, children = ("none", []) if table is None else ("table", table)
 
@@ -1294,7 +1415,7 @@ def project(records: Records, asked: float, now: float, cids: Optional[Dict[str,
     # 10. PR reviews
     reviews = []
     for folder in records.pr_folders:
-        slug, label, value = pr_review_state(folder, cutoff, horizon)
+        slug, label, value = pr_evaluation_state(records, folder, cutoff, horizon)
         reviews.append(RunView(run_id=folder.run_id, anchor=anchor_id("run-", folder.run_id), kind="pr-review",
                                phase_run=False, phase=None, slug=slug, label=label, detail="", tone="neutral",
                                started=None, verdict=value))
@@ -1580,7 +1701,8 @@ def _phase_item(ph: PhaseView, runs_by_anchor: Dict[str, RunView]) -> Raw:
     observed = h("div", {"class": "observed"}, h("span", None, "Status: %s" % ph.status),
                  *[fact_html(f) for f in ph.facts],
                  h("ul", None, *links) if links else None)
-    return h("li", {"class": "phase", "data-phase": ph.key, "data-after": " ".join(ph.after)}, planned, observed)
+    return h("li", {"class": "phase", "data-phase": ph.key, "data-after": " ".join(ph.after),
+                    "data-state": ph.state or "unknown"}, planned, observed)
 
 
 def _task_page(proj: Projection, t: TaskView) -> str:
@@ -1841,18 +1963,38 @@ def blocked_question(report: str) -> Optional[str]:
 
 def loop_of(rv: RunView) -> Tuple[str, str, str]:
     """(ran, graded, verdict), each ok, fail, run, wait, none or unknown. ran: run for a running or open run, ok once
-    closed, fail when refused, aborted or ended unrecorded. graded: concord.py's line "acceptance after run:" (ok) or
-    "ACCEPTANCE AFTER RUN:" (fail) in the report excerpt; unknown when the excerpt is cut at REPORT_HEAD without one.
-    verdict: ok (PASS), fail (FAIL), wait (closed, awaiting the verdict)."""
+    closed, fail when refused, aborted or ended unrecorded. graded: rules.acceptance_tally over the run's acceptance
+    results (the verdict's own once judged), ok when every command's result is the expected one; a run without
+    acceptance results keeps the report excerpt's "acceptance after run:" (ok) or "ACCEPTANCE AFTER RUN:" (fail) line,
+    unknown when the excerpt is cut at REPORT_HEAD without one. verdict: ok (PASS), fail (FAIL), wait (closed, awaiting
+    the verdict)."""
     s = rv.slug
     ran = ("run" if s in RUNNING or s in ("closing", "open") else "ok" if s.startswith("closed-")
            else "fail" if s in FAIL_SLUGS or s.startswith("abort-recorded") else "none")
-    lines = rv.report_excerpt.splitlines()
-    graded = ("ok" if any(x.startswith("acceptance after run:") for x in lines)
-              else "fail" if any(x.startswith("ACCEPTANCE AFTER RUN:") for x in lines)
-              else "unknown" if len(rv.report_excerpt) >= REPORT_HEAD else "none")
+    if rv.acceptance is not None:
+        record, after, nothing = rv.acceptance
+        passed, _text = rules.acceptance_tally(record, after, nothing)
+        graded = "ok" if passed == len(record.get("acceptance") or []) else "fail"
+    else:
+        lines = rv.report_excerpt.splitlines()
+        graded = ("ok" if any(x.startswith("acceptance after run:") for x in lines)
+                  else "fail" if any(x.startswith("ACCEPTANCE AFTER RUN:") for x in lines)
+                  else "unknown" if len(rv.report_excerpt) >= REPORT_HEAD else "none")
     verdict = {"PASS": "ok", "FAIL": "fail"}.get(rv.verdict, "wait" if s == "closed-awaiting-verdict" else "none")
     return ran, graded, verdict
+
+
+def review_gaps_current(meta: dict, rec: dict, cutoff: float, horizon: float) -> bool:
+    """Whether a run's stored review_gaps still describes its coverage at the cutoff: the graded candidate matches and
+    the number of counted reviews of it matches the record's."""
+    graded = meta.get("verdict_candidate") or meta.get("candidate")
+    if rec.get("candidate") != graded:
+        return False
+    reviews = [r for r in meta.get("reviews") or []
+               if isinstance(r, dict) and r.get("verdict") in ("CLEAN", "FIX", "BLOCK")
+               and placed_at(_epoch(r.get("at")), cutoff, horizon) is True
+               and r.get("candidate", graded) == graded]
+    return type(rec.get("reviews")) is int and rec["reviews"] == len(reviews)
 
 
 def flow_model(proj: Projection, t: TaskView, decisions: Optional[List[dict]] = None,
@@ -1864,8 +2006,8 @@ def flow_model(proj: Projection, t: TaskView, decisions: Optional[List[dict]] = 
     task is t's are read (assignment ids repeat across tasks). The rules are the plan's (PLAN_gov-a3.md): an attempt
     is superseded when more committed amends list its assignment than its start state's instruction_rev, else blocked
     when its report holds an EXECUTOR BLOCKED line, else its verdict, else its run state; an ask is open until a later
-    counted run of its phase (phase_run True) or an answering amend; a phase is done when its newest attempt with a
-    verdict passed and is not superseded."""
+    counted run of its phase (phase_run True) or an answering amend; a phase is done when rules.phase_states gives it
+    PASS (PhaseView.state)."""
     decs = [d for d in (decisions or []) if d.get("task") == t.task_id]
     amends = sorted((d for d in decs if d.get("kind") == "amend" and type(d.get("seq")) is int), key=lambda d: d["seq"])
     folders = {f.run_id: f for f in proj.records.runs}
@@ -1881,17 +2023,31 @@ def flow_model(proj: Projection, t: TaskView, decisions: Optional[List[dict]] = 
         a = start(rv).get("assignment")
         return a if isinstance(a, str) else ""
 
+    derived = _derived(decs, {aid_of(rv) for rv in t.runs})
+
     def amends_of(aid: str) -> List[dict]:
         return [d for d in amends if aid and isinstance(d.get("affected"), list) and aid in d["affected"]]
 
     def superseder(rv: RunView) -> Optional[dict]:
-        k = start(rv).get("instruction_rev")
-        if type(k) is not int:
+        state = _at_rev(start(rv))
+        k = state["instruction_rev"]
+        if not rules.superseded(state, derived):
             return None
-        later = amends_of(aid_of(rv))
-        return later[max(k, 0)] if len(later) > max(k, 0) else None
+        info = derived.get(aid_of(rv)) or {}
+        later = info.get("decisions") or []
+        nxt = later[max(k, 0)] if len(later) > max(k, 0) else None
+        return next((d for d in decs if d.get("id") == nxt), None)
 
     runs = {k: [rv for rv in t.runs if rv.kind == "phase" and rv.phase == k] for k in by_key}
+
+    def try_no(rv: RunView) -> int:
+        """The run's try number within its phase: its position among the phase's counted runs; 0 when it is not a
+        counted run (a refusal before launch, an aborted run, a dry run, a lint or a review)."""
+        if rv.phase_run is not True:
+            return 0
+        counted = [o for o in runs.get(rv.phase or "", []) if o.phase_run is True]
+        return counted.index(rv) + 1 if rv in counted else 0
+
     other = [rv for rv in t.runs if rv.kind == "phase" and rv.phase not in by_key][-ATTEMPT_CAP:]
     aid_phase: Dict[str, str] = {}
     for v in views or []:
@@ -1908,8 +2064,7 @@ def flow_model(proj: Projection, t: TaskView, decisions: Optional[List[dict]] = 
         return " Assignment %s is %s." % (phase_aid[k], ", ".join(_hold_text(x) for x in hs)) if hs else ""
 
     def done(k: str) -> bool:
-        decided = [rv for rv in runs[k] if rv.verdict in ("PASS", "FAIL")]
-        return bool(decided) and decided[-1].verdict == "PASS" and superseder(decided[-1]) is None
+        return by_key[k].state == "PASS"
 
     def next_amend(k: str) -> Optional[dict]:
         pend = [d for d in amends_of(phase_aid[k]) if runs[k] and not any(
@@ -1985,7 +2140,7 @@ def flow_model(proj: Projection, t: TaskView, decisions: Optional[List[dict]] = 
             subs = ["in parallel"] + ["retries"] * (width - 1)
         else:
             drawn0 = runs[stage[0]][-ATTEMPT_CAP:]
-            subs = [after] + ["try %d" % (len(runs[stage[0]]) - len(drawn0) + j + 1) for j in range(1, len(drawn0))]
+            subs = [after] + [("try %d" % try_no(rv) if try_no(rv) else "no try") for rv in drawn0[1:]]
             subs += ["next try"] * (width - len(subs))
         label = "Phases " + ", ".join(stage) if par else "Phase " + stage[0]
         cols += [("attempt", label if j == 0 else "", subs[j]) for j in range(width)]
@@ -1995,7 +2150,7 @@ def flow_model(proj: Projection, t: TaskView, decisions: Optional[List[dict]] = 
             cards: List[str] = []
             for j, rv in enumerate(drawn):
                 state, why = attempt(rv)
-                no, sup = len(runs[k]) - len(drawn) + j + 1, superseder(rv)
+                no, sup = try_no(rv), superseder(rv)
                 n = add(FlowNode("run-" + anchor_id("", rv.run_id), "attempt", "executors", first + j, i,
                                  _phase_name(by_key[k]), state, why, phase=k, run=rv, loop=loop_of(rv),
                                  assignment=aid_of(rv), earlier=len(runs[k]) - len(drawn) if j == 0 else 0,
@@ -2025,10 +2180,27 @@ def flow_model(proj: Projection, t: TaskView, decisions: Optional[List[dict]] = 
                     asks.append((a, sup))
                 f = folders.get(rv.run_id)
                 meta = f.meta if f is not None and isinstance(f.meta, dict) and f.meta.get("run_id") in (None, rv.run_id) else {}
+                gaps_record = meta.get("review_gaps") if isinstance(meta.get("review_gaps"), dict) else None
+                gaps_placed = (gaps_record is not None
+                               and placed_at(_epoch(gaps_record.get("at")), proj.cutoff, proj.horizon) is True)
                 reviews = meta.get("reviews") if isinstance(meta.get("reviews"), list) else []
                 placed = [e for e in reviews if isinstance(e, dict) and isinstance(e.get("verdict"), str)
                           and placed_at(_epoch(e.get("at")), proj.cutoff, proj.horizon) is True]
-                if placed and f is not None and "meta.json" in f.files:
+                if gaps_placed and (placed or rv.verdict == "PASS"):
+                    gaps = gaps_record.get("gaps") if isinstance(gaps_record.get("gaps"), list) else []
+                    current = review_gaps_current(meta, gaps_record, proj.cutoff, proj.horizon)
+                    state = ("fail" if gaps else "pass") if current else "unknown"
+                    why = ("Review coverage: every file is reviewed at the needed tier." if state == "pass"
+                           else "; ".join(str(g) for g in gaps) if state == "fail"
+                           else "unknown at the cutoff: the stored review coverage is behind the run's reviews")
+                    r = add(FlowNode("review-" + anchor_id("", rv.run_id), "review", "reviewers", first + j, i, "Review",
+                                     state, why, phase=k, run=rv,
+                                     facts=[Fact("review", "Review", "%s by %s" % (e["verdict"], e.get("reviewer")
+                                                 or e.get("model") or "unknown reviewer"), f.files["meta.json"], "reviews")
+                                            for e in placed] if f is not None and "meta.json" in f.files else [],
+                                     sub="review coverage", chip={"pass": "COVERED", "fail": "GAPS"}.get(state, "")))
+                    edge(n.nid, r.nid)
+                elif placed and f is not None and "meta.json" in f.files:
                     last = placed[-1]["verdict"]
                     r = add(FlowNode("review-" + anchor_id("", rv.run_id), "review", "reviewers", first + j, i, "Review",
                                      {"CLEAN": "pass", "FIX": "fail", "BLOCK": "fail"}.get(last, "unknown"),
@@ -2090,8 +2262,11 @@ def flow_model(proj: Projection, t: TaskView, decisions: Optional[List[dict]] = 
         f = next((x for x in proj.records.pr_folders if x.run_id == rv.run_id), None)
         named = f.meta.get("runs") if f is not None and isinstance(f.meta, dict) else None
         if rv.slug != "unknown" and isinstance(named, list) and any(isinstance(r, str) and r in mine for r in named):
+            state = ("pass" if rv.slug == "current" and rv.verdict == "REVIEWED"
+                     else "fail" if rv.slug == "current" and rv.verdict == "FINDINGS OPEN"
+                     else {"PASS": "pass", "FAIL": "fail"}.get(rv.verdict, "awaiting"))
             prs.append(add(FlowNode("pr-" + anchor_id("", rv.run_id), "pr", "reviewers", len(cols) - 1, len(prs),
-                                    "PR gate", {"PASS": "pass", "FAIL": "fail"}.get(rv.verdict, "awaiting"),
+                                    "PR gate", state,
                                     rv.label + ".", facts=[Fact("pr_gate", "PR gate", "%s: %s" % (rv.run_id, rv.label),
                                                                 _folder_source(proj, rv.run_id), "runs")],
                                     sub=rv.label)))
@@ -2165,11 +2340,10 @@ def flow_model(proj: Projection, t: TaskView, decisions: Optional[List[dict]] = 
 
     def stage_state(keys: List[str]) -> str:
         mine_ = [n for n in nodes if n.phase in keys]
-        newest = [n for k in keys for n in [x for x in mine_ if x.kind == "attempt" and x.phase == k][-1:]]
         return ("needs" if any(n.kind == "ask" and n.state == "needs" for n in mine_) else
                 "pass" if all(done(k) for k in keys) else
                 "running" if any(n.kind == "attempt" and n.state in ("running", "open") for n in mine_) else
-                "fail" if any(n.state in ("fail", "blocked") for n in newest) else "future")
+                "fail" if any(by_key[k].state == "FAIL" for k in keys) else "future")
 
     rail = [("plan", plan_state, "Plan", []), ("verified", state["verify"], "Verified", [])]
     for si, stage in enumerate(stages, 1):
@@ -3231,35 +3405,15 @@ class LockFile:
     ok: bool = True           # False: the file exists but could not be read as a lock (a write in progress, damage)
 
 
-def _holders_of(data: dict) -> List[dict]:
-    """concord.py's lock_holders, without its exit: the holders list, or the one holder of the format written before
-    2026-11-15."""
-    if isinstance(data.get("holders"), list):
-        return [h for h in data["holders"] if isinstance(h, dict)]
-    if not data.get("run"):
-        return []
-    return [{"pid": data.get("pid"), "child": data.get("child"), "run": data.get("run"),
-             "manual": bool(data.get("manual")), "repo": data.get("repo"), "files": [], "shared": []}]
-
-
 def _read_lock(path: str, checkout: str) -> LockFile:
+    """The lock at `path` through records.lock_holders. A file that does not parse (3.3.0 rewrites it in place) is
+    read again up to three times, 50 ms apart, then reported with ok False; a missing file is a lock with no holder."""
     for attempt in range(4):
         try:
-            with open(path, encoding="utf-8", errors="replace") as fh:
-                text = fh.read()
-        except FileNotFoundError:
-            return LockFile(path, checkout)
-        except OSError:
-            text = None
-        if text is not None:
-            try:
-                data = json.loads(text)
-            except ValueError:
-                data = None
-            if isinstance(data, dict):
-                return LockFile(path, checkout, _holders_of(data))
-        if attempt < 3:
-            time.sleep(0.05)
+            return LockFile(path, checkout, records.lock_holders(path))
+        except records.RecordError:
+            if attempt < 3:
+                time.sleep(0.05)
     return LockFile(path, checkout, [], False)
 
 
@@ -4520,24 +4674,11 @@ def evidence_registry(proj: Projection, root: str) -> Dict[str, Dict[str, str]]:
 
 
 def read_decisions(root: str) -> List[dict]:
-    """The decision records step B appends to <root>/governance/decisions.jsonl, in file order: each line that
-    parses as a JSON object with a str "id" that DECISION_ID matches in full and a str "task"; other lines are
-    skipped. A missing or unreadable file gives []."""
-    out: List[dict] = []
-    try:
-        with open(os.path.join(root, "governance", "decisions.jsonl"), encoding="utf-8", errors="replace") as fh:
-            lines = list(fh)
-    except OSError:
-        return out
-    for line in lines:
-        try:
-            record = json.loads(line)
-        except (ValueError, RecursionError):
-            continue
-        if (isinstance(record, dict) and isinstance(record.get("id"), str)
-                and DECISION_ID.fullmatch(record["id"]) and isinstance(record.get("task"), str)):
-            out.append(record)
-    return out
+    """The decision records step B appends to <root>/governance/decisions.jsonl, in file order (records.read_jsonl):
+    each record with a str "id" and a str "task", as the dispatcher's task_decisions reads them. A missing or
+    unreadable file gives []."""
+    return [record for record in records.read_jsonl(os.path.join(root, "governance", "decisions.jsonl"))
+            if isinstance(record.get("id"), str) and isinstance(record.get("task"), str)]
 
 
 def decision_page(proj: Projection, d: dict) -> str:
@@ -5202,8 +5343,8 @@ def assignment_views(ref: TicketRef, proj: Projection) -> List[AssignmentView]:
                     entries = folder.meta.get(name)
                     if isinstance(entries, list):
                         files.extend(e for e in entries if isinstance(e, str))
-            runs.append(RunLine(rv.run_id, rv.phase, rv.label, rv.verdict, irev, irev is not None and irev < rev,
-                                sorted(set(files))))
+            runs.append(RunLine(rv.run_id, rv.phase, rv.label, rv.verdict, irev,
+                                rules.superseded(_at_rev(state), derived), sorted(set(files))))
         views.append(AssignmentView(
             aid, rec.get("parent") if isinstance(rec.get("parent"), str) else None, phases,
             rec.get("label") if isinstance(rec.get("label"), str) else "", rev, str(found.get("instruction") or ""),
@@ -5985,7 +6126,8 @@ def write_export(out: str, files: Dict[str, str]) -> None:
     "# govern.py view: the files this export holds", then each written path, sorted, one per line. Before writing,
     read the manifest an earlier export left (if any): every path it lists that `files` does not hold is removed
     (only paths inside `out`), then each folder that became empty, deepest first, but never `out` itself. A file
-    the manifest does not list is never touched."""
+    the manifest does not list is never touched. Each page, and the manifest last, is written whole through a new
+    file in its own folder, so a symlink planted at a page or the manifest is replaced, never followed."""
     real_out = os.path.realpath(out)
     prefix = real_out.rstrip(os.sep) + os.sep
 
@@ -5996,6 +6138,32 @@ def write_export(out: str, files: Dict[str, str]) -> None:
         full = os.path.join(out, rel)
         real = os.path.join(os.path.realpath(os.path.dirname(full)), os.path.basename(full))
         return full if real.startswith(prefix) else None
+
+    mask = os.umask(0)          # read the umask once (view is single-threaded): pages keep the mode open() gave them
+    os.umask(mask)
+
+    def write_whole(full: str, text: str) -> None:
+        """Write `text` to `full` as UTF-8 with "\n" line ends through a temporary file in its own folder, then
+        replace `full` with it. The file keeps the mode a plain open() left it: an existing regular file's own mode,
+        else 0666 less the umask (not mkstemp's 0600). Remove the temporary file on any error and re-raise."""
+        try:
+            st = os.lstat(full)
+            mode = stat.S_IMODE(st.st_mode) if stat.S_ISREG(st.st_mode) else 0o666 & ~mask
+        except FileNotFoundError:
+            mode = 0o666 & ~mask
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(full), prefix="." + os.path.basename(full) + "-",
+                                   suffix=".tmp")
+        try:
+            os.fchmod(fd, mode)
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(text)
+            os.replace(tmp, full)
+        except BaseException:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            raise
 
     manifest = os.path.join(out, MANIFEST)
     old = _read_text(manifest) if os.path.isfile(manifest) else None
@@ -6028,11 +6196,10 @@ def write_export(out: str, files: Dict[str, str]) -> None:
         if full is None:
             raise ValueError("refusing to write outside --out: %s" % rel)
         os.makedirs(os.path.dirname(full), exist_ok=True)
-        with open(full, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(files[rel])
+        write_whole(full, files[rel])
         written.append(rel)
-    with open(manifest, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write("# govern.py view: the files this export holds\n" + "".join(rel + "\n" for rel in written))
+    write_whole(manifest, "# govern.py view: the files this export holds\n"
+                + "".join(rel + "\n" for rel in written))
 
 
 def _guarded_by(path: str, folders: List[str]) -> Optional[str]:

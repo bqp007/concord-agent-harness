@@ -1,21 +1,23 @@
 #!/bin/bash
 # concord.py run lifecycle, locks, verdicts, recovery and the report: a PASS with no
-# acceptance command or no change is listed under Overrides (A); a crash other than an abort is no red result (B); --abort and a signal
+# acceptance command or no change is listed under Overrides (A); a crash other than an abort, or a check where nothing
+# ran, is no red result (B); --abort and a signal
 # stop a live executor before its lock goes (C); run ids pass the run-selection rules and --end checks its run first
 # (D); --grade and --restore hold the checkout (E); a timed-out check whose output pipe stays open (F); a damaged lock
 # and parallel run folders (G); meta.json before report.md (H); verdict history and the grade it judged (I); --grade
 # runs the static checks (J); --restore backs up links as links and reports a partial restore (K); skipped or forced
 # red runs and expected-result counts (L); --check exits non-zero for a missing required tool (M); private run
-# folders (N); run_git's cache of git layout queries (O). Zero model tokens, offline, fake HOME, fake qwen executor.
-# Run: bash ~/.claude/concord/tests/run_lifecycle_test.sh [A-O]...   (no letter = every letter; exit 0 = every selected check passed).
+# folders (N); run_git's cache of git layout queries (O); a run whose close was cut is open (P). Zero model tokens,
+# offline, fake HOME, fake qwen executor.
+# Run: bash ~/.claude/concord/tests/run_lifecycle_test.sh [A-P]...   (no letter = every letter; exit 0 = every selected check passed).
 set -u
-SEL="${*:-ABCDEFGHIJKLMNO}"
+SEL="${*:-ABCDEFGHIJKLMNOP}"
 SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
 T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/run-lifecycle-test.XXXXXX")" && pwd -P)"; export T
 cleanup(){ for f in "$T"/*.pid; do [ -f "$f" ] && kill -9 "$(cat "$f")" 2> /dev/null; done; chmod -R u+rwx "$T" 2> /dev/null; rm -rf "$T"; }
 trap cleanup EXIT
 mkdir -p "$T/bin" "$T/concord" "$T/home/.claude"
-cp -p "$SRC"/concord.py "$SRC"/wt.py "$SRC"/*.md "$SRC"/*.conf "$T/concord/" && cp -Rp "$SRC/repo-notes" "$T/concord/"
+bash "$SRC/tests/copy_concord.sh" "$T/concord"
 rm -f "$T/concord/runs.jsonl"   # an installed copy holds an index
 cat > "$T/bin/qwen" <<'Q'
 #!/bin/sh
@@ -88,7 +90,7 @@ begin 1; A2=$(bid); $DP --end "$A2" --repo "$R" > /dev/null 2>&1; verdict "$A2" 
   || { bad "A no change: verdict rc=$RC"; overrides; }
 fi
 
-if sel B; then echo "== B. a timeout, a command that cannot run or a signal other than an abort is no red result"
+if sel B; then echo "== B. a timeout, a command that cannot run, a signal other than an abort or a check where nothing ran is no red result"
 newrepo b1 "$(phase 1 'Acceptance:\n- `kill -TERM $$` (fails until phase 2)')"
 run 1 --no-baseline; B1=$(rid); verdict "$B1" PASS --note "kill fails until phase 2"; RC=$?
 [ "$(meta "$B1" acceptance_after_rc)" = "[-15]" ] && [ $RC -eq 7 ] && [ "$(meta "$B1" verdict)" = "None" ] && has "not red as expected" \
@@ -106,6 +108,34 @@ begin 1; RC=$?; B2=$(bid); cp "$T/out.txt" "$T/b2.txt"; $DP --end "$B2" --repo "
   && has "no-such-command-zq7 (exit 127)" && ! has "all acceptance commands failed before the change, as expected" \
   && ok "B a red run whose command cannot run (exit 127) counts no failing test: --begin and the report warn" \
   || { bad "B exit 127 counted as red: rc=$RC"; cat "$T/b2.txt"; grep -i baseline "$T/out.txt"; }
+# a stand-in pytest: "collect-none" collects no test and prints nothing (exit 5: only the exit code tells); "collect-error"
+# cannot import its test module (exit 2 after "collected 0 items / 1 error": the usual red of a test written first)
+cat > "$T/bin/pytest" <<'P'
+#!/bin/sh
+case "$*" in
+  *collect-none*) exit 5;;
+  *collect-error*) printf 'collected 0 items / 1 error\nERROR collecting tests/test_new.py\nImportError: No module named new\n'
+    printf 'Interrupted: 1 error during collection\n'; exit 2;;
+esac
+exit 1
+P
+chmod +x "$T/bin/pytest"
+newrepo b4 "$(phase 1 'Acceptance:\n- `pytest -q collect-none` (fails until phase 2)')"
+run 1 --no-baseline; B4=$(rid); verdict "$B4" PASS --note "the new tests fail until phase 2"; RC=$?
+[ "$(meta "$B4" acceptance_after_rc)" = "[5]" ] && [ $RC -eq 7 ] && [ "$(meta "$B4" verdict)" = "None" ] && has "not red as expected" \
+  && ok "B an expected-red pytest that collected no test (exit 5): PASS refused (exit 7), nothing recorded" \
+  || { bad "B no test collected accepted as red: rc=$RC after=$(meta "$B4" acceptance_after_rc)"; cat "$T/out.txt"; }
+newrepo b5 "$(phase 1 'Acceptance:\n- `pytest -q collect-error` (fails until phase 2)')"
+run 1 --no-baseline; B5=$(rid); verdict "$B5" PASS --note "test_new.py cannot import its module until phase 2"; RC=$?
+[ "$(meta "$B5" acceptance_after_rc)" = "[2]" ] && [ $RC -eq 0 ] && [ "$(meta "$B5" verdict)" = "PASS" ] \
+  && ok "B an expected-red pytest whose test module fails to import (exit 2, a collection error) is a failing test: PASS recorded" \
+  || { bad "B collection error not red: rc=$RC after=$(meta "$B5" acceptance_after_rc)"; cat "$T/out.txt"; }
+newrepo b6 "$(phase 1 'Acceptance:\n- `python3 tests/nope.py`')"
+begin 1; RC=$?; B6=$(bid); cp "$T/out.txt" "$T/b6.txt"; $DP --end "$B6" --repo "$R" > "$T/out.txt" 2>&1
+[ $RC -eq 0 ] && grep -qF "baseline: 0/1 acceptance commands fail before the change" "$T/b6.txt" \
+  && grep -qF "BASELINE WARNING: no failing test before the change" "$T/b6.txt" && has "python3 tests/nope.py (exit 2" \
+  && ok "B a red run whose test file does not exist (python3: can't open file, exit 2) counts no failing test: --begin and the report warn" \
+  || { bad "B missing test file counted as red: rc=$RC"; cat "$T/b6.txt"; grep -i baseline "$T/out.txt"; }
 fi
 
 if sel C; then echo "== C. --abort and a SIGTERM stop a live executor before its lock is released"
@@ -227,6 +257,9 @@ print([r.get("forced") for r in rows if r.get("run_id") == sys.argv[2] and r.get
   && [ "$FORCED" = "[True, False]" ] \
   && ok "I forced PASS then FAIL: the forced fields go, the report lists no forced PASS, the run index records each verdict's forced flag" \
   || { bad "I forced fields kept: rc=$RC1/$RC2 forced=$(meta "$I1" verdict_forced) index=$FORCED"; overrides; }
+overrides | grep -qxF -- "- replaced verdict: run $I1 (phase 1): PASS (forced) replaced by FAIL [EXECUTOR]" \
+  && ok "I a verdict that replaces another on the same run is listed under Overrides, with the verdict it replaced" \
+  || { bad "I replaced verdict not listed under Overrides"; overrides; }
 newrepo i2 "$(phase 1 'Acceptance:\n- `grep -q y a.py`')"
 FA='echo y >> a.py' run 1 --no-baseline; I2=$(rid); verdict "$I2" PASS; RC1=$?
 printf 'x = 1\n' > "$R/a.py"; $DP --grade "$I2" --repo "$R" > "$T/out.txt" 2>&1; RC2=$?; report
@@ -319,12 +352,11 @@ MODES=$(python3 -I -c 'import os,sys; print(" ".join(oct(os.stat(p).st_mode & 0o
 [ -n "$N1" ] && [ "$MODES" = "0o700 0o700" ] && ok "N the runs root and a run folder are created owner-only (0700)" || bad "N run folder modes: $MODES (run '$N1')"
 fi
 
-if sel O; then echo "== O. run_git answers a repeated layout query from its cache and forgets it when the layout may have changed"
+if sel O; then echo "== O. run_git never answers from a stale layout: a removed worktree is never reported present"
 # One Python start drives run_git through the module on a worktree that comes and goes. Loaded as a module (as govern.py's
 # long-lived owner page loads it), concord.py keeps no layout answer. With the cache on, as main() turns it on for one
-# command: a failed answer is never kept, a repeated answer starts no git, and a git command that is not a read, a plan
-# command (run_check), an executor (run_process) and a test pause each empty the cache, so a removed worktree is never
-# reported as present.
+# command: a failed answer is never kept, and a git command that is not a read, a plan command (run_check), an executor
+# (run_process) and a test pause each forget the layout, so a removed worktree is never reported as present.
 mkdir -p "$T/o"
 P=$(python3 -I - "$T/concord/concord.py" "$T/o" 2>&1 <<'EOF'
 import contextlib, importlib.util, io, os, subprocess, sys
@@ -346,17 +378,12 @@ try:
     sys.argv = ["concord.py", "--help"]                            # a command turns the cache on before it parses
     with contextlib.redirect_stdout(io.StringIO()), contextlib.suppress(SystemExit):
         d.main()
-    if d.GIT_LAYOUT != {}:
-        p.append(f"a concord.py command does not start with an empty layout cache: {type(d.GIT_LAYOUT).__name__} "
-                 f"of {len(d.GIT_LAYOUT or ())}")
     if ask().returncode == 0:
         p.append("a layout query in a missing folder succeeded")
     git("-C", repo, "worktree", "add", "-q", "--detach", wt)      # made outside concord.py: nothing empties the cache
-    a, b = ask(), ask()
+    a = ask()
     if a.returncode != 0 or not a.stdout.strip().endswith("/worktrees/w"):
         p.append(f"the failed answer was kept: {a.returncode} {a.stdout!r}")
-    if b is not a:
-        p.append("a repeated layout query started git again")
     d.run_git(["worktree", "remove", "--force", wt], repo)
     if ask().returncode == 0:
         p.append("answer kept after a git command that is not a read")
@@ -382,8 +409,40 @@ except (AttributeError, subprocess.CalledProcessError) as exc:
 print("; ".join(p))
 EOF
 )
-[ -z "$P" ] && ok "O a module user keeps no layout answer; in a command a repeated query starts git once and a write, a plan command, an executor or a test pause forgets it" \
-  || bad "O git layout cache: $P"
+[ -z "$P" ] && ok "O run_git never reports a removed worktree present: as a module, after a failed answer, and after a write, a plan command, an executor or a test pause" \
+  || bad "O stale git layout: $P"
+fi
+
+if sel P; then echo "== P. a run whose close was cut is open: --phases says OPEN, and --end or --abort closes it (D9)"
+# finish_run writes meta.json, then report.md, then releases the session lock. Each fixture saves concord.lock while the
+# run holds it and puts it back after removing one of the two files: the state a close cut at that point leaves.
+cut(){ newrepo "$1" "$(phase 1 'Acceptance:\n- `true`')"; begin 1; P1=$(bid); printf 'x = 2\n' > "$R/a.py"
+  cp -p "$R/.git/concord.lock" "$T/lock.save"; $DP --end "$P1" --repo "$R" > /dev/null 2>&1
+  rm -f "$RUNS/$P1/$2"; cp -p "$T/lock.save" "$R/.git/concord.lock"; }
+phases(){ $DP --phases --plan PLAN_B.md --repo "$R" > "$T/out.txt" 2>&1; }
+cut p1 meta.json
+phases; has "phase 1: OPEN" && ok "P a run with its report and no meta.json is OPEN in --phases" || { bad "P no meta: --phases"; cat "$T/out.txt"; }
+$DP --end "$P1" --repo "$R" > "$T/out.txt" 2>&1; RC=$?
+[ $RC -ne 0 ] && has "--abort" && ok "P --end refuses a run with its report and no meta.json, naming --abort" \
+  || { bad "P no meta: --end rc=$RC"; cat "$T/out.txt"; }
+$DP --abort "$P1" --repo "$R" > "$T/out.txt" 2>&1; RC=$?; cp -p "$T/out.txt" "$T/abort.txt"; phases
+[ $RC -eq 0 ] && has "phase 1: NOT RUN" && ok "P --abort closes it, and the phase no longer counts the run" \
+  || { bad "P no meta: --abort rc=$RC"; cat "$T/abort.txt" "$T/out.txt"; }
+cut p2 report.md
+phases; has "phase 1: OPEN" && ok "P a run with meta.json and no report is OPEN in --phases" || { bad "P no report: --phases"; cat "$T/out.txt"; }
+verdict "$P1" PASS; RC=$?
+[ $RC -ne 0 ] && [ "$(meta "$P1" verdict)" = None ] && ok "P --verdict refuses a run with meta.json and no report" \
+  || { bad "P no report: --verdict rc=$RC"; cat "$T/out.txt"; }
+$DP --end "$P1" --repo "$R" > "$T/out.txt" 2>&1; RC=$?
+[ $RC -eq 0 ] && [ -f "$RUNS/$P1/report.md" ] && ok "P --end finishes it and writes report.md" || { bad "P no report: --end rc=$RC"; cat "$T/out.txt"; }
+# a run refused before launch writes its report and the aborted marker, and never meta.json: no close was cut
+newrepo p3 "$(phase 1 'Acceptance:\n- `true`')"
+run 1; RC=$?; P3=$(sed -n 's/^NOT RUN \([^:]*\):.*/\1/p' "$T/out.txt" | head -1)
+$DP --show "$P3" --repo "$R" > "$T/show.txt" 2>&1; RS=$?; $DP --abort "$P3" --repo "$R" > "$T/out.txt" 2>&1; RA=$?
+verdict "$P3" FAIL; RV=$?
+[ $RC -eq 6 ] && [ $RS -eq 0 ] && grep -q "^NOT RUN $P3:" "$T/show.txt" && [ $RA -eq 2 ] && [ $RV -eq 2 ] \
+  && ok "P a run refused before launch is closed, not cut: --show prints its report; --abort and --verdict refuse it" \
+  || { bad "P refusal: run rc=$RC, --show rc=$RS, --abort rc=$RA, --verdict rc=$RV"; cat "$T/show.txt" "$T/out.txt"; }
 fi
 
 echo

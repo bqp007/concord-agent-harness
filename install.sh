@@ -5,13 +5,15 @@
 #   Claude Code names a linked skill after its folder, so it is /concord:<n> in both modes), the rules merged into CLAUDE.md
 #   between <!-- concord:begin --> and <!-- concord:end -->, the settings keys merged into settings.json.
 # --plugin: remove those links, print the marketplace commands; the CLAUDE.md block names the agents concord:<name>.
+# --allow-git-network: add sandbox.excludedCommands entries so gh, git push, git fetch, git pull and git clone run outside
+#   Claude Code's sandbox in every project.
 # A run that stops after it wrote something names what it wrote (the backup folder keeps what it replaced).
-# Usage: install.sh [--link|--plugin] [--dry-run] [--no-tests] [--repo DIR]
+# Usage: install.sh [--link|--plugin] [--dry-run] [--no-tests] [--repo DIR] [--allow-git-network]
 set -euo pipefail
 shopt -s nullglob
 
-MODE=link; DRY=0; TESTS=1; REPO=""; NL=$'\n'
-usage() { echo "usage: install.sh [--link|--plugin] [--dry-run] [--no-tests] [--repo DIR]" >&2; exit 2; }
+MODE=link; DRY=0; TESTS=1; REPO=""; GITNET=0; NL=$'\n'
+usage() { echo "usage: install.sh [--link|--plugin] [--dry-run] [--no-tests] [--repo DIR] [--allow-git-network]" >&2; exit 2; }
 err() { echo "error: $*" >&2; exit 2; }
 
 [ -n "${CLAUDE_HOME:-}" ] || [ -n "${HOME:-}" ] || err "HOME and CLAUDE_HOME are both unset"
@@ -23,6 +25,7 @@ while [ $# -gt 0 ]; do
     --plugin) MODE=plugin ;;
     --dry-run) DRY=1 ;;
     --no-tests) TESTS=0 ;;
+    --allow-git-network) GITNET=1 ;;
     --repo) if [ $# -ge 2 ] && [ -n "$2" ]; then REPO=$2; shift; else usage; fi ;;
     *) usage ;;
   esac
@@ -75,9 +78,9 @@ put() { if [ "${3:-}" = keep ] && [ -e "$2" ]; then
 # write time, so an edit made in between is kept, and stops with the same message if the edit broke the file. The CLAUDE.md
 # markers are checked here only: install_claude_md checks them again when it writes that file.
 settings_py() {   # $1 = check (validate and report kept hooks) or write (merge and replace settings.json)
-python3 -B -I - "$1" "$DEST/settings.json" "$DEST/CLAUDE.md" "$A/settings.snippet.json" "$DEST" "$HEADS" <<'PY'
+python3 -B -I - "$1" "$DEST/settings.json" "$DEST/CLAUDE.md" "$A/settings.snippet.json" "$DEST" "$HEADS" "$GITNET" <<'PY'
 import json, os, re, shutil, sys
-mode, settings, md, snippet, dest, heads = sys.argv[1:7]
+mode, settings, md, snippet, dest, heads, gitnet = sys.argv[1:8]
 def refuse(msg):
     if mode == "write":
         sys.exit(f"error: {settings} {msg}; settings.json was left as it was; fix or move it, then run install.sh again")
@@ -102,6 +105,11 @@ if os.path.exists(snippet):
         if isinstance(v, dict): return {k: fill(x) for k, x in v.items()}
         return v
     snip = fill(snip)
+    if gitnet != "1":    # the sandbox exclusions are opt-in: a default install adds none and leaves an existing list as it is
+        sandbox = snip.get("sandbox")
+        if isinstance(sandbox, dict):
+            sandbox.pop("excludedCommands", None)
+            if not sandbox: snip.pop("sandbox")
     def merge(b, a, path):
         for k, v in a.items():
             if k not in b: b[k] = v
@@ -188,8 +196,10 @@ if [ -d "$DEST/concord" ]; then
   for f in "$DEST"/concord/*.py "$DEST"/concord/*.md "$DEST"/concord/*.conf "$DEST"/concord/*.sb "$DEST"/concord/*.sh "$DEST"/concord/LICENSE; do backup_into "$f" "$(basename "$f")"; done
   [ -d "$DEST/concord/tests" ] && backup_into "$DEST/concord/tests" tests
   [ -d "$DEST/concord/repo-notes" ] && backup_into "$DEST/concord/repo-notes" repo-notes
+  [ -d "$DEST/concord/concordlib" ] && backup_into "$DEST/concord/concordlib" concordlib
 fi
 for f in "$SRC"/concord/*.py "$SRC"/concord/*.md "$SRC"/concord/*.sb "$SRC"/concord/*.sh; do [ -e "$f" ] && put "$f" "$DEST/concord/$(basename "$f")"; done
+for f in "$SRC"/concord/concordlib/*.py; do [ -e "$f" ] && put "$f" "$DEST/concord/concordlib/$(basename "$f")"; done
 put "$SRC/LICENSE" "$DEST/concord/LICENSE"   # the MIT notice travels with the installed copy
 for f in "$SRC"/concord/tests/*.sh; do put "$f" "$DEST/concord/tests/$(basename "$f")"; done
 RETIRED_SUITES="card lessons map reuse slim"   # suites Concord shipped and retired; any other suite in tests/ is the user's
