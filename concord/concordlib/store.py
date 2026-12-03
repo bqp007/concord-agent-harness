@@ -537,7 +537,7 @@ def latest_run(repo, want="any"):
         return (p.is_dir() and phase_run_folder(p.name) and not run_unfit(p, want)
                 and (records.read_json(p / "state.json") or {}).get("repo") == str(repo))
 
-    runs = sorted(filter(fits, runs_root(repo).iterdir()), key=created_at)
+    runs = sorted(filter(fits, runs_root(repo, make=False).glob("*")), key=created_at)
     return runs[-1] if runs else None
 
 
@@ -549,7 +549,7 @@ def find_run(repo, run_id, want="any"):
     if run_id != "last":
         if not run_id or run_id in (".", "..") or "/" in run_id or os.sep in run_id:
             die(f"no such run: {run_id}")
-        run_dir = runs_root(repo) / run_id
+        run_dir = runs_root(repo, make=False) / run_id
         if not os.path.isdir(run_dir):
             die(f"no such run: {run_id}")
         if why := run_unfit(run_dir, want):

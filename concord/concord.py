@@ -270,6 +270,7 @@ def cmd_check(conf):
 def main():
     keep_git_layout()
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    modes = parser.add_mutually_exclusive_group()          # one command per call: argparse refuses two (exit 2)
     parser.add_argument("words", nargs="*", help="[MODEL WORDS ...] PHASE   (with --lint: [MODEL WORDS ...])")
     parser.add_argument("--plan", default=None, help="plan path, relative to the repo root")
     parser.add_argument("--via", choices=EXECUTORS, help="force this harness for the run")
@@ -282,67 +283,67 @@ def main():
                         help="launch the opencode executor without sandbox-exec (also CONCORD_NO_SANDBOX=1, "
                              "opencode.sandbox = no)")
     parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--lint", metavar="PHASE", type=phase_arg, help="read-only pre-flight review of a phase")
-    parser.add_argument("--begin", metavar="PHASE", type=phase_arg, help="open a session run (Claude implementer or planner)")
+    modes.add_argument("--lint", metavar="PHASE", type=phase_arg, help="read-only pre-flight review of a phase")
+    modes.add_argument("--begin", metavar="PHASE", type=phase_arg, help="open a session run (Claude implementer or planner)")
     parser.add_argument("--label", help="with --begin: executor label for the report (default: plan's Executor)")
     parser.add_argument("--parent", metavar="ASSIGNMENT", help="governed ticket (`Governance: on`), with --begin or a "
                         "dispatch: the parent of the phase's assignment, recorded at its first run (default: none)")
-    parser.add_argument("--end", metavar="RUN_ID", help="close a session run and write its report")
-    parser.add_argument("--drift", action="store_true", help="print the plan's drift: time against ETA:, size "
+    modes.add_argument("--end", metavar="RUN_ID", help="close a session run and write its report")
+    modes.add_argument("--drift", action="store_true", help="print the plan's drift: time against ETA:, size "
                         "against Size:, changed files against Files: and Follow-through: (warn at 1.2x, block at 1.5x: "
                         "exit 10)")
-    parser.add_argument("--drift-hook", action="store_true", help="PostToolUse hook: tick the drift clock; print "
+    modes.add_argument("--drift-hook", action="store_true", help="PostToolUse hook: tick the drift clock; print "
                         "only when the drift level changes")
-    parser.add_argument("--plan-verdict", metavar="FILE", help="record the plan-verifier's answer (its VERDICT: "
+    modes.add_argument("--plan-verdict", metavar="FILE", help="record the plan-verifier's answer (its VERDICT: "
                         "line) for this plan text; --begin and executor runs need an APPROVE (exit 11)")
-    parser.add_argument("--estimate", action="store_true", help="phase minutes from the run ledger, lanes, critical "
+    modes.add_argument("--estimate", action="store_true", help="phase minutes from the run ledger, lanes, critical "
                         "path and ETA of the plan; stores the ETA for the drift gate")
-    parser.add_argument("--phases", action="store_true", help="print each phase of the plan's current approved "
+    modes.add_argument("--phases", action="store_true", help="print each phase of the plan's current approved "
                         "revision and the state its runs leave it in: PASS, CHANGED (a later revision changed what its "
                         "PASS graded), SUPERSEDED (a governed ticket: an owner's amend came after its run), FAIL, "
                         "OPEN, NO VERDICT or NOT RUN; a CHANGED, SUPERSEDED, FAIL or NOT RUN phase needs a run, an OPEN "
                         "run --end and a verdict, a NO VERDICT run a verdict; exit 11 when the plan on disk has no "
                         "recorded APPROVE")
-    parser.add_argument("--report", action="store_true", help="write the test report for the owner's acceptance test "
+    modes.add_argument("--report", action="store_true", help="write the test report for the owner's acceptance test "
                         "(REPORT_<ticket>-<id>.md in the runs root) and stop the drift clock")
-    parser.add_argument("--abort", metavar="RUN_ID", help="close an open run without a report: release a session run's "
+    modes.add_argument("--abort", metavar="RUN_ID", help="close an open run without a report: release a session run's "
                         "lock; a live executor run is stopped first")
-    parser.add_argument("--verdict", nargs=2, metavar=("RUN_ID", "PASS|FAIL"), help="record the phase's outcome; PASS "
+    modes.add_argument("--verdict", nargs=2, metavar=("RUN_ID", "PASS|FAIL"), help="record the phase's outcome; PASS "
                         "needs each acceptance command's expected result: exit 0, or for one marked `(fails until`, a "
                         "failing test (not a timeout 124, a command that cannot run 126 or 127, or a signal other than an "
                         "abort, which a failed C or C++ assertion gives). Acceptance "
                         "commands run under /bin/sh -c without pipefail: a pipeline's exit is its last command's")
-    parser.add_argument("--fork-graded", action="store_true", help="wt.py join: whether the fork (--repo) has no open "
+    modes.add_argument("--fork-graded", action="store_true", help="wt.py join: whether the fork (--repo) has no open "
                         "run and is the candidate of its newest PASS run")
     parser.add_argument("--dest", metavar="DIR", help="with --fork-graded: the checkout the fork joins; the fork's "
                         "graded change is applied to it when the result is the candidate or passes the acceptance")
     parser.add_argument("--ungraded", action="store_true", help="with --fork-graded --dest: check both checkouts for "
                         "open runs and report the fork's grade, joining nothing (wt.py join --ungraded)")
-    parser.add_argument("--govern-check", action="store_true", help="wt.py join: exit 12 when the fork (--repo) "
+    modes.add_argument("--govern-check", action="store_true", help="wt.py join: exit 12 when the fork (--repo) "
                         "holds stale governed work (a superseded run or a held assignment), else 0; takes no lock")
-    parser.add_argument("--grade", metavar="RUN_ID", help="grade the current checkout for a reported run: record it as "
+    modes.add_argument("--grade", metavar="RUN_ID", help="grade the current checkout for a reported run: record it as "
                         "the candidate and re-run the run's acceptance commands on it (after a rejection or an edit)")
     parser.add_argument("--note", help="with --verdict: short reason")
     parser.add_argument("--cause", choices=CAUSES, help="with --verdict: why a FAIL failed (only EXECUTOR counts as an attempt)")
     parser.add_argument("--tokens", metavar="N|auto",
                         help="with --verdict: Claude-session tokens for this phase; 'auto' sums the repository's newest "
                              "session transcript since the previous verdict")
-    parser.add_argument("--review", metavar="RUN_ID", help="read-only review of a reported run's diff by a cheap model "
+    modes.add_argument("--review", metavar="RUN_ID", help="read-only review of a reported run's diff by a cheap model "
                                                            "with the prompt in ~/.claude/concord/REVIEW.md")
     parser.add_argument("--packet", action="store_true",
                         help="with --review: write the review prompt for a Claude reviewer subagent, call no model")
-    parser.add_argument("--review-record", metavar="RUN_ID", help="store a Claude reviewer's output on the run")
+    modes.add_argument("--review-record", metavar="RUN_ID", help="store a Claude reviewer's output on the run")
     parser.add_argument("--reviewer", help="with --review-record: reviewer name (e.g. reviewer-opus55; the "
                         "plugin's concord:reviewer-opus55 is stored without its prefix); with --findings: who found them")
     parser.add_argument("--file", help="with --review-record: file holding the reviewer's REVIEW-JSON answer")
-    parser.add_argument("--review-pr", metavar="PR", help="review an open GitHub PR at its head (N, owner/repo#N or URL)")
+    modes.add_argument("--review-pr", metavar="PR", help="review an open GitHub PR at its head (N, owner/repo#N or URL)")
     parser.add_argument("--delta", action="store_true",
                         help="with --review-pr: review only the fix commits since the latest reviewed head; a file they "
                              "rewrite for the most part stays out and needs a full review")
     parser.add_argument("--findings", metavar="FILE", help="with --review-pr --delta: a JSON list of findings from "
                         "another reviewer, {path, severity (BLOCKER, HIGH or MEDIUM), problem, line?, fix?, repro?}, to "
                         "enter in the PR's ledger, so the delta can resolve them and explain the fix by them")
-    parser.add_argument("--pr-status", metavar="PR", help="list recorded PR reviews and whether the current head has one")
+    modes.add_argument("--pr-status", metavar="PR", help="list recorded PR reviews and whether the current head has one")
     parser.add_argument("--files", help="with --review or --review-pr: comma-separated globs to keep (default: all)")
     parser.add_argument("--exclude", help="with --review or --review-pr: comma-separated globs to drop "
                                           "(--review-pr lists them, not diffed)")
@@ -361,14 +362,14 @@ def main():
                         help="the user's words: they lift a DRIFT BLOCK (exit 10) or the PR review-round cap (exit 8) "
                              "and, with --review-pr --exclude, waive an excluded file they name; they never open "
                              "the plan-verifier gate (exit 11) and never raise a reviewer's rank; recorded in the run")
-    parser.add_argument("--resolve", metavar="MODEL", help="print how a model name resolves, then exit")
-    parser.add_argument("--models", action="store_true", help="print the model registry")
+    modes.add_argument("--resolve", metavar="MODEL", help="print how a model name resolves, then exit")
+    modes.add_argument("--models", action="store_true", help="print the model registry")
     parser.add_argument("--verify", action="store_true", help="with --models: check IDs against the Zen catalog")
-    parser.add_argument("--list", action="store_true")
-    parser.add_argument("--check", action="store_true")
-    parser.add_argument("--show", metavar="RUN_ID")
-    parser.add_argument("--restore", metavar="RUN_ID")
-    parser.add_argument("--mutate", metavar="RUN_ID",
+    modes.add_argument("--list", action="store_true")
+    modes.add_argument("--check", action="store_true")
+    modes.add_argument("--show", metavar="RUN_ID")
+    modes.add_argument("--restore", metavar="RUN_ID")
+    modes.add_argument("--mutate", metavar="RUN_ID",
                         help="opt-in mutation testing of a reported run's own changed lines (Python, C/C++) in a "
                              "grading copy of its candidate; each mutant stops at the first acceptance command whose "
                              "exit code is not its expected result (126 or 127, or a red check that neither fails as "

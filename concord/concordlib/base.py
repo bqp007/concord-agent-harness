@@ -164,12 +164,15 @@ def repo_name(repo):
     return common.parent.name if common.name == ".git" else Path(repo).name
 
 
-def runs_root(repo):
+def runs_root(repo, make=True):
+    """The folder of the run records, in the repository's common git folder. make=False, for a command that only reads:
+    the folder may be missing."""
     common = Path(git(repo, "rev-parse", "--git-common-dir", timeout=PR_TIMEOUT).strip())
     if not common.is_absolute():
         common = (repo / common).resolve()
     root = common / "concord"
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)    # owner only: prompts, logs and copied inputs live below
+    if make:
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)    # owner only: prompts, logs and copied inputs live below
     return root
 
 
@@ -182,11 +185,11 @@ def fork_record(repo):
     return read_fork_record(git_dir(repo))
 
 
-def checkout_id(repo):
+def checkout_id(repo, make=True):
     """The random id of this checkout, kept in its own git folder (`concord-id`, so each worktree has one). A fork
     made by an older wt.py has none: it reads its `.wt-fork` origin's, and writes nothing into the fork. Otherwise the
-    file is created here; os.link is an exclusive create that never shows a half-written file, and a concurrent
-    creator's file wins."""
+    file is created here (make=False: the id is None); os.link is an exclusive create that never shows a half-written
+    file, and a concurrent creator's file wins."""
     gitdir = git_dir(repo)
     path = gitdir / "concord-id"
     existing = read_checkout_id(gitdir)
@@ -194,7 +197,9 @@ def checkout_id(repo):
         return existing
     origin = fork_record(repo).get("origin")
     if origin and Path(origin).is_dir():
-        return checkout_id(origin)
+        return checkout_id(origin, make)
+    if not make:
+        return None
     new, tmp = secrets.token_hex(8), gitdir / f"concord-id.{os.getpid()}"
     tmp.write_text(new + "\n")
     try:
@@ -219,8 +224,8 @@ def ticket_hash(cid, plan_rel):
     return hashlib.sha256(key.encode()).hexdigest()[:16], key
 
 
-def ticket_id(repo, plan_rel):
-    return ticket_hash(checkout_id(repo), plan_rel)
+def ticket_id(repo, plan_rel, make=True):
+    return ticket_hash(checkout_id(repo, make), plan_rel)
 
 
 def fork_origin(repo):

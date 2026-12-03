@@ -20,8 +20,8 @@ def review_diff(repo, meta, files, cap=REVIEW_DIFF_CAP):
         if is_binary_change(repo, start, cand, f):
             parts.append(binary_diff_note(f))
             continue
-        res = run_git(["--literal-pathspecs", "diff", *OPAQUE_DIFF, start, cand, "--", f], repo, text=False)
-        text = res.stdout.decode("utf-8", errors="backslashreplace")
+        text = reviewer_git_diff(repo, ["--literal-pathspecs", "diff", *OPAQUE_DIFF, start, cand, "--", f],
+                                 f"git diff of {f}")
         blocks = re.split(r"(?m)^diff --git ", text)[1:]
         if len(blocks) > 1:         # a file that changed type: git writes one block per side, keep the hunks under one header
             text = (f"diff --git a/{f} b/{f}\n--- a/{f}\n+++ b/{f}\n"

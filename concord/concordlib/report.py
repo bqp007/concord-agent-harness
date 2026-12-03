@@ -265,8 +265,8 @@ def cmd_phases(args):
     plan on disk is not that revision (edits nobody approved yet): the states can change once it is verified."""
     repo = repo_root(args.repo or os.getcwd())
     _plan, plan_rel, text = read_plan(repo, args.plan)
-    root = runs_root(repo)
-    tid = ticket_id(repo, plan_rel)[0]
+    root = runs_root(repo, make=False)
+    tid = ticket_id(repo, plan_rel, make=root.is_dir())[0]
     approved, rev = ticket_approved(root, tid, text)
     for number, (word, detail) in phase_states(root, approved, rev and rev["n"], plan_run_records(root, tid, plan_rel),
                                                gov=derive(root, tid) if governed(approved) or ticket_governed(root, tid, text) else None).items():

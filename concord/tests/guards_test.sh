@@ -558,6 +558,14 @@ if [ -f "$T/concord/drift_hook.sh" ]; then
   case "$(cat "$T/py_calls" 2>/dev/null)" in *concord.py*--drift-hook*) PY4=1;; *) PY4=0;; esac
   [ $RC4 -eq 0 ] && [ $PY4 -eq 1 ] && ok "the hook takes the first cwd key, not a cwd nested in tool_input" || bad "nested tool_input.cwd: rc=$RC4 python started=$PY4"
 else bad "concord/drift_hook.sh does not exist"; bad "concord/drift_hook.sh does not exist (no-drift.json case)"; fi
+printf '# Plan\nTier: normal\n## Phase 1 - x\nFiles: a.py\n' > "$NODRIFT/PLAN_T.md"
+$DP --phases --plan PLAN_T.md --repo "$NODRIFT" > "$T/out.txt" 2>&1; RCS=$?
+$DP --drift --plan PLAN_T.md --repo "$NODRIFT" >> "$T/out.txt" 2>&1; RCS="$RCS $?"
+$DP --show last --repo "$NODRIFT" >> "$T/out.txt" 2>&1; RCS="$RCS $?"
+printf '{"cwd": "%s"}' "$NODRIFT" | $DP --drift-hook >> "$T/out.txt" 2>&1; RCS="$RCS $?"
+[ "$RCS" = "11 0 2 0" ] && ! has Traceback && [ -z "$(ls "$NODRIFT/.git" | grep concord)" ] \
+  && ok "--phases, --drift, --show and --drift-hook write nothing into a repository with no Concord records" \
+  || { bad "a reading command in a plain repository: exit codes '$RCS', in .git: $(ls "$NODRIFT/.git" | grep concord | tr '\n' ' ')"; cat "$T/out.txt"; }
 fi
 
 echo "passed $pass, failed $fail"

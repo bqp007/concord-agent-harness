@@ -203,6 +203,12 @@ case "$L" in *big.txt*bin.dat*) case "$L" in *a.py*) R33=0;; *) R33=1;; esac;; *
 [ $R33 = 1 ] && [ "$(mj "$B3/.git/concord/$X34/meta.json" '(m["reviews"][-1].get("binary"), "big.txt" in (m["reviews"][-1].get("truncated") or []))')" = "(['bin.dat'], True)" ] \
   && ok "a packet cut at its cap and a binary file: the review entry names both, and the report lists them (not a.py) as unreviewed" \
   || { bad "binary or cut file counted as reviewed: '$L'"; cat "$T/ov.txt"; }
+# the candidate's a.py is a loose object of the repository; without it git cannot make the diff
+B=$(git -C "$B3" rev-parse "$(mj "$B3/.git/concord/$X34/meta.json" 'm["candidate"]'):a.py"); O3="$B3/.git/objects/$(printf %s "$B" | cut -c1-2)/$(printf %s "$B" | cut -c3-)"
+mv "$O3" "$T/blob" || { echo "setup failed: the candidate's a.py is no loose object"; exit 1; }
+$DP --review "$X34" --packet --files a.py --repo "$B3" > "$T/out.txt" 2>&1; RC=$?; mv "$T/blob" "$O3"
+[ $RC -eq 3 ] && ! has "PACKET" && ok "git cannot read a changed file's content: exit 3 and no packet, so no answer covers a diff nobody saw" \
+  || { bad "a failed diff reached the reviewer, rc=$RC"; tail -3 "$T/out.txt"; }
 
 echo "== every PR state has a path"
 newpr 207 x.bin 'z\000z\n'
