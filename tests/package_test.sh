@@ -87,7 +87,8 @@ inst() { env -u CLAUDE_HOME HOME=$H bash install.sh "$@"; }   # every case: fres
 inst_a() { local D; D=$(tmpd); inst --dry-run --repo "$D" > "$H/out" && grep -q '^would copy' "$H/out" &&
   ! grep -qE '^(copy|keep|backup) ' "$H/out" && [ ! -e "$H/.claude" ] && [ ! -e "$D/.claude" ]; }
 inst_b() { inst --no-tests > "$H/out" || return 1; local f; for f in concord/concord.py concord/CONTRACT.md concord/models.conf \
-    concord/tests/run_all.sh concord/repo-notes/README.md concord/concordlib/__init__.py; do [ -f "$H/.claude/$f" ] || { echo "missing $f"; return 1; }; done
+    concord/tests/run_all.sh concord/repo-notes/README.md concord/concordlib/__init__.py \
+    concord/concordlib/view/model.py concord/concordlib/view/assets/govern.css; do [ -f "$H/.claude/$f" ] || { echo "missing $f"; return 1; }; done
   python3 -B -I "$H/.claude/concord/concord.py" --help > /dev/null; }   # the installed dispatcher imports its package
 inst_c() { inst --no-tests >/dev/null && echo mine > "$H/.claude/concord/models.conf" &&
   rm -f "$H/.claude/agents/implementer.md" && echo old > "$H/.claude/agents/implementer.md" && inst --no-tests > "$H/out" &&
