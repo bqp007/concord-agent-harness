@@ -374,7 +374,7 @@ window.CONCORD_MAP = {
    "title": "gate.md"
   },
   "high": {
-   "detail": "reviewer-opus55 and, started at the same time, a flash review from another model family, whose findings join the same list. The report lists under Overrides each file of the change that no review at the tier read, or that no review from another model family read, until a pull request with the run's work is REVIEWED at its current head.",
+   "detail": "reviewer-opus55 and, started at the same time, a flash review from another model family, whose findings join the same list. The report lists under Overrides each file of the change that no review at the tier read, or that no review from another model family read, unless a REVIEWED pull request holds the exact change that the run's verdict judged.",
    "facts": [
     [
      "concord.py --help",

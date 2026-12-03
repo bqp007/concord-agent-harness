@@ -321,8 +321,8 @@ NODES = [
          source=f"{ADAPTER}/skills/review-change/gate.md", flags=["--review", "--packet"],
          detail="reviewer-opus55 and, started at the same time, a flash review from another model family, whose "
                 "findings join the same list. The report lists under Overrides each file of the change that "
-                "no review at the tier read, or that no review from another model family read, until a pull request "
-                "with the run's work is REVIEWED at its current head."),
+                "no review at the tier read, or that no review from another model family read, unless a REVIEWED pull "
+                "request holds the exact change that the run's verdict judged."),
     dict(id="delta", kind="step", title="delta review", sub="Reads only the fix",
          source=f"{ADAPTER}/skills/review-change/gate.md", flags=["--delta"],
          detail="After a fix, a delta review answers for each open finding (yes with the lines as evidence, else "
