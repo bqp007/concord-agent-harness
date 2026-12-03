@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from .base import HERE, NOTES_DIR, branch_of, die, file_hash, git, is_main_checkout, repo_name, run_git
+from .base import HERE, NOTES_DIR, _rel_files, branch_of, die, file_hash, git, is_main_checkout, repo_name, run_git
 
 
 # Linked-folder scan noise: interpreter and tool caches a concurrent process may touch; never reported.
@@ -630,8 +630,8 @@ def outside_files(repo):
             return
 
     home = Path.home()
-    for pat in (HERE.glob("*.py"), HERE.glob("*.md"), HERE.glob("*.conf"), HERE.glob("concordlib/*.py"),
-                HERE.glob("__pycache__/*"), HERE.glob("concordlib/__pycache__/*"),
+    for pat in (HERE.glob("*.py"), HERE.glob("*.md"), HERE.glob("*.conf"), HERE.glob("__pycache__/*"),
+                _rel_files(HERE / "concordlib").values(),
                 [NOTES_DIR / f"{repo_name(repo)}.md", home / ".claude" / "CLAUDE.md", home / ".claude" / "settings.json"],
                 (home / ".claude").glob("agents/*"), (home / ".claude").glob("commands/*"),
                 (home / ".claude").glob("hooks/*"), (home / ".config" / "opencode").glob("*.json"),

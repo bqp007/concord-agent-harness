@@ -185,6 +185,14 @@ def _same_bytes(a, b):
         return False
 
 
+def _differing(a, b):
+    """The relative paths of the files that only one of the folders `a` and `b` holds, or whose bytes differ; compiled
+    Python does not count."""
+    mine, theirs = _rel_files(a), _rel_files(b)
+    return sorted(r for r in {*mine, *theirs} if "__pycache__" not in r.split(os.sep)
+                  and (r not in mine or r not in theirs or not _same_bytes(mine[r], theirs[r])))
+
+
 def release_lines():
     """--check lines: the installed plugin and dispatcher against their marketplace source, or the record that
     could not be read. Never raises: any unreadable, malformed or wrongly shaped record is 'not checked'."""
@@ -214,9 +222,7 @@ def release_lines():
     elif not os.path.isdir(install_path):
         out.append(prefix + f"not checked: no installed plugin at {install_path}")
     else:
-        mine, theirs = _rel_files(source), _rel_files(install_path)
-        differs = sorted(r for r in set(mine) | set(theirs)
-                         if r not in mine or r not in theirs or not _same_bytes(mine[r], theirs[r]))
+        differs = _differing(source, install_path)
         if differs:
             out.append(prefix + f"plugin concord@concord {version}: differs from {source} in {len(differs)} file(s): "
                        f"{', '.join(differs)}; update: claude plugin marketplace update concord && "
@@ -226,16 +232,11 @@ def release_lines():
     D = M / "concord" / "concord.py"
     if not os.path.isfile(D):
         out.append(prefix + f"not checked: no dispatcher source at {D}")
+    elif _same_bytes(D, Path(__file__)) and not _differing(HERE / "concordlib", M / "concord" / "concordlib"):
+        out.append(prefix + f"dispatcher: same as {D}")
     else:
-        mine = {p.name: p for p in (HERE / "concordlib").glob("*.py")}
-        theirs = {p.name: p for p in (M / "concord" / "concordlib").glob("*.py")}
-        same = _same_bytes(D, Path(__file__)) and set(mine) == set(theirs) \
-            and all(_same_bytes(mine[name], theirs[name]) for name in mine)
-        if same:
-            out.append(prefix + f"dispatcher: same as {D}")
-        else:
-            out.append(prefix + f"dispatcher: differs from {D}; install both from one checkout "
-                       f"(bash {M}/install.sh, then update the plugin)")
+        out.append(prefix + f"dispatcher: differs from {D}; install both from one checkout "
+                   f"(bash {M}/install.sh, then update the plugin)")
     return out
 
 
