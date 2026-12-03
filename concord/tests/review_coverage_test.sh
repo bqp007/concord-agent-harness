@@ -125,7 +125,7 @@ report "$B3"
   && ok "a packet cut at its cap and a binary file: the review entry names both, and the report lists them (not a.py) as unreviewed" \
   || { bad "binary or cut file counted as reviewed: '$(short "$X34")'"; cat "$T/ov.txt"; }
 flash34(){ $DP --review "$X34" --via qwen --model fake/m "$@" --repo "$B3" > "$T/out.txt" 2>&1; }
-C0=$(calls); flash34 --files 'nothing/*'; RC1=$?; flash34; RC2=$?
+C0=$(calls); $DP --review "$X33" --via qwen --model fake/m --files 'nothing/*' --repo "$D3" > "$T/out.txt" 2>&1; RC1=$?; flash34; RC2=$?
 [ "$RC1 $RC2 $(( $(calls) - C0 ))" = "2 2 0" ] && has "--files" \
   && ok "--review over the cap is refused with the file groups, and so is a --files that matches nothing: exit 2, no model call" \
   || { bad "cap rc=$RC2, empty filter rc=$RC1, calls +$(( $(calls) - C0 ))"; tail -3 "$T/out.txt"; }

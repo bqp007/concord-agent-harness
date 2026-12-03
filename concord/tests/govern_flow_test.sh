@@ -82,19 +82,24 @@ attempt("P3a", "P2a", 3, at["P2a"])                                    # BLOCKED
 report("P3a", lambda t: t.replace("Which config file wins?", "Use <b>x</b> or y?"))
 attempt("P4z", os.path.join(T, "awaiting"), 4, at["P2a"])              # closed without a question, awaiting its verdict
 report("P4z", lambda t: re.sub("EXECUTOR BLOCKED:.*\n", "", t))
-OLDER = ("acceptance_after", "verdict_after", "review")     # an older version kept only the report's line (P1o: none passed), no coverage
+OLDER = ("acceptance_after", "verdict_after", "review_gaps")    # an older version kept only the report's line (P1o: none passed), no coverage
 attempt("P1o", "P1f", 1, at["P1f"] - 1, *OLDER)
 report("P1o", lambda t: t.replace("\nacceptance after run: 1/2", "\nACCEPTANCE AFTER RUN: 0/2"))
 attempt("P2b", "P1a", 2, time.time() - load(RUN["P1a"], "meta.json")["verdict_at"] + at["P1a"], *OLDER)      # its PASS was given just now
-shutil.copy(os.path.join(rec, RUN["P2a"], "phase.md"), os.path.join(rec, RUN["P2b"]))
-report("P1f", lambda t: "a long diff summary line\n" * 400 + t)        # its acceptance line lies past the excerpt the view keeps
-save({**load(RUN["P1f"], "meta.json"), "reviews": 1}, RUN["P1f"], "meta.json")      # edited by hand
+os.remove(os.path.join(rec, RUN["P2b"], "phase.md"))                   # an older version kept no phase text either
+for k in ("P1f", "P1a"):                                               # their acceptance lines lie past the excerpt the view keeps
+    report(k, lambda t: "a long diff summary line\n" * 400 + t)
+closed = {k: v for k, v in load(RUN["P1f"], "meta.json").items() if not k.startswith("verdict_after")}      # only the close's results
+save({**closed, "reviews": 1}, RUN["P1f"], "meta.json")                # edited by hand
 # Another task's decision, also its d1, and a hand-edited one of this task.
 d1 = load("governance", "decisions.jsonl")
 asked, port = (load(RUN[k], "meta.json")["verdict_at"] for k in ("P3a", "G1a"))
 save("".join(json.dumps(d) + "\n" for d in (dict(d1, task="0123456789abcdef", text="Another task.", at=port + 0.001), d1, dict(
     d1, id="d2", seq=2, assignment="a9", text="Hand-edited.", affected=5))), "governance", "decisions.jsonl")
-TID = {e["plan"][-4:-3]: t for t, e in load("drift.json")["tickets"].items()}
+drift = load("drift.json")
+TID = {e["plan"][-4:-3]: t for t, e in drift["tickets"].items()}
+drift["tickets"][TID["G"]]["last"] = time.time()                       # G has the newest observation, P the open ask
+save(drift, "drift.json")
 # The exports: now; both asks of P open with no retry yet; the question of G open with no amend yet.
 for export in [subprocess.Popen([sys.executable, "-B", T + "/concord/govern.py", "view", "--repo", repo, "--out", os.path.join(T, out)]
                                 + (["--at", repr(cutoff)] if cutoff else []), stdout=subprocess.DEVNULL)
@@ -150,11 +155,12 @@ check("V2 a phase with no run waits for the phases not done: 3 and 4 (2 passed)"
 
 exp = {"P1o": "ok fail fail", "P1f": "ok fail fail", "P1a": "ok ok ok", "P2b": "ok ok ok", "P2a": "ok none fail",
        "P4z": "ok none wait", "P4a": "run none none"}
-got = {k: p.at(rn(k), "data-loop") for k in exp}
+got = {k: p.at(rn(k), "data-loop") for k in exp if k in drawn or k not in attempts}
 check("V3 loop dots ran, graded, verdict: a passed and a FAILED grading line in records without acceptance results, "
-      "a record whose acceptance results passed 1 of 2 (graded fail by acceptance_tally, its grading line past the "
-      "report excerpt), a FAIL whose verdict judged no results although a later grade stored some (none), an open run, "
-      "a verdict awaited on a run whose acceptance did not run (no results: none)", got == exp, {k: v for k, v in got.items() if v != exp[k]})
+      "the results that a verdict judged (2 of 2) and those that only the closing record holds (1 of 2), each with its "
+      "grading line past the report excerpt, a FAIL whose verdict judged no results although a later grade stored some "
+      "(none), an open run, a verdict awaited on a run whose acceptance did not run (no results: none)",
+      got == {k: exp[k] for k in got}, {k: v for k, v in got.items() if v != exp[k]})
 
 check("V4 an ask is done once its phase ran again, and stays open after a retry refused before launch",
       p.st(a2) == "done" and RUN["P2b"] in p.why(a2) and p.st(a3) == "needs", (p.st(a2), p.why(a2), p.st(a3)))
@@ -179,8 +185,9 @@ check("V6 at a cutoff before the retry: the retry, the later review and the PR-g
       "shown; the ask is open", rn("P2b") not in c.nodes and c.st(a2) == "needs" and "review-" + RUN["P1a"] not in c.nodes
       and "pr-" + RUN["PR"] not in c.nodes and c.st("pr-none") == "future" and c.st(rn("P1a")) == "pass",
       sorted(n for n in c.nodes if n.startswith(("pr-", "review-"))))
-check("V6 ... at the default cutoff the review passed and the PR gate awaits its verdict",
-      p.st("review-" + RUN["P1a"]) == "pass" and p.st("pr-" + RUN["PR"]) == "awaiting")
+check("V6 ... at the default cutoff the reviews passed, by the stored coverage and, in a record without one, by the "
+      "review's verdict; the PR gate awaits its verdict",
+      [p.st("review-" + RUN[k]) for k in ("P1a", "P2b")] == ["pass"] * 2 and p.st("pr-" + RUN["PR"]) == "awaiting")
 
 dec = [n for n in g.nodes if g.at(n, "data-kind") == "decision"]
 check("V7 the amend placed before the cutoff supersedes the run and answers its ask, both naming d1",

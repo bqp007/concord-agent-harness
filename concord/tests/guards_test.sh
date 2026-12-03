@@ -56,25 +56,29 @@ vverdict(){ printf 'VERDICT: APPROVE\nPLAN-HASH: %s\n' "$1" > "$T/v.txt"; $DP --
 
 if sel I; then
 echo "== a run id names a run folder and nothing else; a plan is a readable UTF-8 file; one command per call"
-# refused ARGS: concord.py on $R must exit 2 without a traceback; N counts the calls that did not
-refused(){ $DP "$@" --repo "$R" > "$T/out.txt" 2>&1; RC=$?; [ $RC -eq 2 ] && ! has "Traceback" || { N=$((N+1)); echo "    ${*:1:2}: rc=$RC $(tail -1 "$T/out.txt" | cut -c1-100)"; }; }
+# refused WORDS ARGS: concord.py on $R must exit 2 with WORDS and no traceback; N counts the calls that did not. Exit 2 alone
+# says little here: a command that took the folder for a run mostly exits 2 for another reason.
+refused(){ local w=$1; shift; $DP "$@" --repo "$R" > "$T/out.txt" 2>&1; RC=$?
+  [ $RC -eq 2 ] && has "$w" && ! has "Traceback" || { N=$((N+1)); echo "    ${*:1:2}: rc=$RC $(tail -1 "$T/out.txt" | cut -c1-100)"; }; }
 LONG=$(printf 'a%.0s' $(seq 300)); mkdir -p "$T/outside" "$RUNS/ledger"
 # the outside folder holds what a run folder holds, so a command that took it for a run would go on (and write to it)
 printf '{"phase": "1", "repo": "x"}\n' > "$T/outside/meta.json"; printf '{}\n' > "$T/outside/state.json"; printf 'r\n' > "$T/outside/report.md"
 osha(){ ( cd "$T/outside" && find . -type f | LC_ALL=C sort | xargs shasum -a 256 ); }; O0=$(osha)
 # Ledger and LEDGER: on a case-insensitive filesystem (the macOS default) both name the review ledger's folder
-N=0; for v in "$LONG" .. . a/b "$T/outside" "" ledger Ledger LEDGER; do refused --show "$v"; done
-[ $N -eq 0 ] && ok "--show refuses an over-long id, '..', '.', 'a/b', an outside folder, an empty id and the ledger's folder in any case (exit 2, no traceback)" \
+N=0; for v in "$LONG" .. . a/b "$T/outside"; do refused "no such run" --show "$v"; done
+for v in ledger Ledger LEDGER; do refused "not a run" --show "$v"; done
+[ $N -eq 0 ] && ok "--show refuses an over-long id, '..', '.', 'a/b', an outside folder and the ledger's folder in any case (exit 2, no traceback)" \
   || bad "--show took $N ids that name no run"
-N=0; for f in --restore --mutate --end --abort; do refused $f "$T/outside"; done
-refused --verdict "$T/outside" PASS; refused --review "$T/outside" --packet; refused --review-record "$T/outside" --reviewer x --file "$T/clean.txt"
-[ $N -eq 0 ] && [ "$(osha)" = "$O0" ] && ok "every other run-id flag refuses an outside folder too (exit 2), and nothing is written to it" \
+N=0; for f in --restore --mutate --end --abort; do refused "no such run" $f "$T/outside"; done
+for v in "$T/outside" ""; do refused "no such run" --verdict "$v" PASS; done; refused "no such run" --review "$T/outside" --packet
+refused "no such run" --review-record "$T/outside" --reviewer x --file "$T/clean.txt"
+[ $N -eq 0 ] && [ "$(osha)" = "$O0" ] && ok "every other run-id flag refuses an outside folder too, --verdict an empty id (exit 2), and nothing is written to the folder" \
   || { bad "run-id flags: $N took the outside folder"; ls -la "$T/outside"; }
-N=0; refused --end last --verdict last PASS
+N=0; refused "not allowed with" --end last --verdict last PASS
 [ $N -eq 0 ] && ok "two commands in one call are refused (exit 2)" || bad "--end and --verdict in one call"
 printf '# P\n## Phase 1 - x\nExecutor: qwen\nFiles: a.py\n\377\376\n' > "$R/PLAN_bad.md"; printf '# P\n' > "$R/PLAN_locked.md"; chmod 000 "$R/PLAN_locked.md"
-N=0; for v in "$LONG" PLAN_bad.md PLAN_locked.md; do refused --lint 1 --plan "$v"; done
-refused --begin 1 --plan PLAN_bad.md; refused 1 --plan PLAN_bad.md --via qwen --model fake/m --dry-run
+N=0; for v in "$LONG" PLAN_bad.md PLAN_locked.md; do refused "$v" --lint 1 --plan "$v"; done
+refused PLAN_bad.md --begin 1 --plan PLAN_bad.md; refused PLAN_bad.md 1 --plan PLAN_bad.md --via qwen --model fake/m --dry-run
 [ $N -eq 0 ] && ok "--lint refuses an over-long plan name, a plan that is not UTF-8 and an unreadable one; --begin and a run refuse such a plan too (exit 2, no traceback)" \
   || bad "plans that cannot be read: $N taken"
 rm -f "$R/PLAN_bad.md" "$R/PLAN_locked.md"

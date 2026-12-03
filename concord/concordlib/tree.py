@@ -624,6 +624,13 @@ def state_problems(repo, st, meta, graded=False):
     return out
 
 
+def package_files():
+    """The files below concordlib/, also those behind a symlinked folder of it."""
+    root = HERE / "concordlib"
+    links = [os.path.join(d, n) for d, dirs, _files in os.walk(root) for n in dirs if os.path.islink(os.path.join(d, n))]
+    return [p for top in (root, *links) for p in _rel_files(top).values()]
+
+
 def outside_files(repo):
     """{display path: hash} for Concord's own files, this repository's notes, the Claude/OpenCode config and (from a
     worktree) the main checkout's rule files: what an executor could change to loosen its rules. Files other
@@ -651,8 +658,7 @@ def outside_files(repo):
 
     home = Path.home()
     for pat in (HERE.glob("*.py"), HERE.glob("*.md"), HERE.glob("*.conf"), HERE.glob("__pycache__/*"),
-                _rel_files(HERE / "concordlib").values(),
-                HERE.glob("concordlib/**/*/*"),                        # also the files behind a symlinked folder of it
+                package_files(),
                 [NOTES_DIR / f"{repo_name(repo)}.md", home / ".claude" / "CLAUDE.md", home / ".claude" / "settings.json"],
                 (home / ".claude").glob("agents/*"), (home / ".claude").glob("commands/*"),
                 (home / ".claude").glob("hooks/*"), (home / ".config" / "opencode").glob("*.json"),

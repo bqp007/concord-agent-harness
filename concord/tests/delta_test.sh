@@ -126,7 +126,7 @@ printf '%s\n' "open('big.py', 'w').write(''.join('v_%04d = %r\\n' % (i, 'x' * 30
 newpr 9 "python3 $T/gen.py; printf 's = 1\\n' > s.py"; full 9
 pushpr 9 "sed -i.bak 's/^v_1999 = .*/v_1999 = 0/' big.py && rm big.py.bak"
 flash 9 fake/m --delta --dry-run --tier medium; RC=$?; P=$(after "DRY RUN PR REVIEW"); P="$RUNS/${P%:}/prompt.txt"
-[ $RC -eq 0 ] && grep -q "^+v_1999 = 0$" "$P" && grep -qE '^H1 big.py @@' "$P" && [ "$(grep -c '^diff --git a/big.py' "$P")" = 1 ] && [ "$(grep -c '^[+ ]v_' "$P")" -lt 100 ] \
+[ $RC -eq 0 ] && grep -q "^+v_1999 = 0$" "$P" && grep -q "^ v_1998 = " "$P" && grep -qE '^H1 big.py @@' "$P" && [ "$(grep -c '^diff --git a/big.py' "$P")" = 1 ] && [ "$(grep -c '^[+ ]v_' "$P")" -lt 100 ] \
   && ok "big PR file: one prompt, the fix block alone with its numbered hunk and a few lines of context, not the file's whole change" \
   || { bad "fix block rc=$RC, $(grep -c '^[+ ]v_' "$P") lines of big.py"; tail -3 "$T/out.txt"; }
 pushpr 9 "sed -i.bak 's/x/y/g' big.py && rm big.py.bak"; C0=$(calls); flash 9 fake/m --delta --tier medium; RC=$?

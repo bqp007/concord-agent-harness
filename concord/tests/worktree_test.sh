@@ -150,10 +150,11 @@ mkdir -p "$W2/build" "$W2/results" && printf 'o\n' > "$W2/build/out.o" && printf
 $WT done T2 --repo "$M" > "$T/d3.txt" 2>&1; D3=$?
 [ $D3 -ne 0 ] && grep -q "results/" "$T/d3.txt" && grep -q "build/" "$T/d3.txt" && [ -L "$W2/data" ] && [ -f "$W2/results/r.json" ] && [ -f "$W2/build/out.o" ] \
   && ok "refused: lists the ignored results/ and build/ (build output is no longer disposable), worktree intact" || { bad "ignored-data check rc=$D3"; cat "$T/d3.txt"; }
-rm -rf "$W2/results" "$W2/build"; chmod 444 "$W2/.claude/settings.local.json"     # stands in for the sandbox's write protection
-$WT done T2 --repo "$M" > "$T/d4.txt" 2>&1; D4=$?
+# chmod 444 stands in for the sandbox's write protection; the changed mode also makes the file an edited copy, which --force drops
+rm -rf "$W2/results" "$W2/build"; chmod 444 "$W2/.claude/settings.local.json"
+$WT done T2 --force --repo "$M" > "$T/d4.txt" 2>&1; D4=$?
 [ $D4 -ne 0 ] && grep -q "settings.local.json" "$T/d4.txt" && [ -L "$W2/data" ] && [ -f "$W2/PLAN_T.md" ] && [ ! -e "$M/.git/concord/plans/T2/PLAN_T.md" ] \
-  && ok "refused: the protected file named, nothing touched, nothing archived" || { bad "protected check rc=$D4"; cat "$T/d4.txt"; }
+  && ok "refused, also with --force: the protected file named, nothing touched, nothing archived" || { bad "protected check rc=$D4"; cat "$T/d4.txt"; }
 chmod 644 "$W2/.claude/settings.local.json"
 $WT done T2 --repo "$M" > "$T/d5.txt" 2>&1 && [ ! -e "$W2" ] && ok "T2 removed (its copies of .claude files unchanged, no ignored output left)" || { bad "T2 remove"; cat "$T/d5.txt"; }
 # one worktree holds two kinds of user work: an untracked file (done's check of uncommitted work) and an edited copy of
@@ -264,7 +265,7 @@ JT=$(cd "$WJ" && cp "$(git rev-parse --path-format=absolute --git-path index)" "
   || { bad "graded join rc=$RG tree=$JT candidate=$CAND"; cat "$T/jg.txt"; }
 rm -rf "$WJ/__pycache__"
 $WT fork TJ 1 --repo "$WJ" > /dev/null 2>&1; $WT join TJ 1 --repo "$WJ" > "$T/jn.txt" 2>&1; RN=$?
-[ $RN -ne 0 ] && [ -d "$FJ" ] && grep -qF -- "--ungraded" "$T/jn.txt" \
+[ $RN -ne 0 ] && [ -d "$FJ" ] && grep -qF "no Concord run graded this fork" "$T/jn.txt" && grep -qF -- "--ungraded" "$T/jn.txt" \
   && ok "a fork made again at a joined fork's path counts only its own runs (none here), not the old fork's PASS: refused and kept, naming --ungraded" \
   || { bad "re-made fork join rc=$RN"; cat "$T/jn.txt"; }
 $WT join TJ 1 --repo "$WJ" --ungraded > /dev/null 2>&1

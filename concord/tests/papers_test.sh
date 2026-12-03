@@ -315,7 +315,7 @@ yrun
 line "acceptance after run:" "1/1 pass" && [ "$(meta "$RID" acceptance_after_rc)" = "[0]" ] \
   && ok "post-run acceptance: 1/1 pass, rc stored" || { bad "post-run acceptance: $(grep -i 'after run' "$T/out.txt") rc=$(meta "$RID" acceptance_after_rc)"; }
 $DP --verdict "$RID" FAIL --repo "$R" > "$T/v.txt" 2>&1
-grep -q "TEST_DEFECT" "$T/v.txt" \
+grep -v -e --cause "$T/v.txt" | grep -q TEST_DEFECT \
   && ok "FAIL without cause after green acceptance hints TEST_DEFECT" || { bad "no TEST_DEFECT hint"; cat "$T/v.txt"; }
 fi
 
