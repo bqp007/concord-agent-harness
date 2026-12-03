@@ -199,7 +199,8 @@ if [ -d "$DEST/concord" ]; then
   [ -d "$DEST/concord/concordlib" ] && backup_into "$DEST/concord/concordlib" concordlib
 fi
 for f in "$SRC"/concord/*.py "$SRC"/concord/*.md "$SRC"/concord/*.sb "$SRC"/concord/*.sh; do [ -e "$f" ] && put "$f" "$DEST/concord/$(basename "$f")"; done
-for f in "$SRC"/concord/concordlib/*.py; do [ -e "$f" ] && put "$f" "$DEST/concord/concordlib/$(basename "$f")"; done
+while IFS= read -r f; do put "$f" "$DEST/${f#"$SRC"/}"; done \
+  < <(find "$SRC/concord/concordlib" -type f ! -path '*/__pycache__/*' | LC_ALL=C sort)   # modules, style sheets, scripts
 put "$SRC/LICENSE" "$DEST/concord/LICENSE"   # the MIT notice travels with the installed copy
 for f in "$SRC"/concord/tests/*.sh; do put "$f" "$DEST/concord/tests/$(basename "$f")"; done
 RETIRED_SUITES="card lessons map reuse slim"   # suites Concord shipped and retired; any other suite in tests/ is the user's
