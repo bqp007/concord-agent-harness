@@ -508,7 +508,7 @@ def write_pr_packet(repo, root, pr, task):
     packet, _sha = write_packet(run_dir, task)
     print(f"PACKET {packet}\nrun {run_dir.name}, head {pr.head[:8]}, tier {pr.tier}, "
           f"files {', '.join(pr.files)}, {len(packet.read_text()):,} chars")
-    print(f"next: spawn the reviewer-opus55 agent, by the name the Concord rules in CLAUDE.md give it, with prompt "
+    print(f"next: spawn the reviewer-opus55 agent, by the name the session's agent list gives it, with prompt "
           f"\"Review packet: {packet}\" (Claude subscription), then: concord.py --review-record {run_dir.name} "
           f"--reviewer <name> --file <its output saved to a file>")
     if pr.tier == "high" and not pr.since:

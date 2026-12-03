@@ -80,7 +80,7 @@ bash install.sh --dry-run   # previews; writes nothing
 bash install.sh
 ```
 
-The install backs up and edits `~/.claude/CLAUDE.md` and `~/.claude/settings.json`; a default install runs nothing outside Claude Code's sandbox, and `--allow-git-network` lets `gh`, `git push`, `git fetch`, `git pull` and `git clone` run outside it in every project. It needs bash, git, Python 3.9+ and Claude Code; `--plugin` uses the marketplace instead. To update: `git pull`, then `bash install.sh` (or `bash install.sh --plugin` and the two `claude plugin` update commands for a marketplace install), then restart Claude Code ([setup](docs/SETUP.md#upgrade)).
+The install backs up and edits `~/.claude/settings.json` and never touches `~/.claude/CLAUDE.md`; a default install runs nothing outside Claude Code's sandbox, and `--allow-git-network` lets `gh`, `git push`, `git fetch`, `git pull` and `git clone` run outside it in every project. It needs bash, git, Python 3.9+ and Claude Code; `--plugin` uses the marketplace instead. To update: `git pull`, then `bash install.sh` (or `bash install.sh --plugin` and the two `claude plugin` update commands for a marketplace install), then restart Claude Code ([setup](docs/SETUP.md#upgrade)).
 
 ## Try it without credentials
 
