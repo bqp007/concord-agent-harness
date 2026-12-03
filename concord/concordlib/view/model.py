@@ -548,15 +548,19 @@ def _phases_at(at: RecordsAtCutoff, d: Draft, text: str, rev_n: Optional[int], v
     return phases
 
 
+def later_pass(rv: RunView, views: List[RunView]) -> str:
+    """The id of the first run in `views` of rv's phase that started later and passed; "" when none did."""
+    return next((o.run_id for o in views if o.phase == rv.phase and o.phase_run is True and o.verdict == "PASS"
+                 and o.started is not None and rv.started is not None and o.started > rv.started), "")
+
+
 def _fail_item(rv: RunView, views: List[RunView]) -> Item:
     """A FAIL, which a later PASS of the same phase resolves."""
     by_name = {f.name: f for f in rv.facts}
-    verdict = by_name.get("verdict")
-    resolver = next((o for o in views if o.phase == rv.phase and o.phase_run is True and o.verdict == "PASS"
-                     and o.started is not None and rv.started is not None and o.started > rv.started), None)
+    verdict, resolved_by = by_name.get("verdict"), later_pass(rv, views)
     return Item(item_id="fail-" + rv.run_id, kind="fail",
                 title="Phase %s: %s" % (rv.phase or "unknown", verdict.value if verdict else rv.verdict),
-                open=resolver is None, resolved_by=resolver.run_id if resolver else "", run_id=rv.run_id,
+                open=not resolved_by, resolved_by=resolved_by, run_id=rv.run_id,
                 facts=[by_name[n] for n in ("verdict", "verdict_note", "state")
                        if n in by_name and os.path.isfile(by_name[n].source)])
 
