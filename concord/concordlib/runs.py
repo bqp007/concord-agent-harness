@@ -286,14 +286,19 @@ def measure_change(st, repo, end):
 
 def measure_usage(run_dir, st, end):
     """Tokens and cost, exact from OpenCode's store or pi's session files, else a heuristic read of the harness output;
-    and the tool calls and denied webfetch hosts, from the same store (OpenCode runs only)."""
+    and the tool calls and denied webfetch hosts, from the same store (OpenCode runs only). An uncertain total (pi_usage)
+    is no number: the run's tokens and cost stay None."""
     opencode = st.get("executor") == "opencode"
     end.usage = opencode_usage(st["run_id"]) if opencode else pi_usage(run_dir)
     end.tool_calls = opencode_tool_calls(st["run_id"]) if opencode else None
     # fresh tokens (input + cache writes + output + reasoning); cache reads are stored separately so the figure is
     # comparable to the planner's own `frontier_tokens`
-    end.tokens = sum(end.usage[k] for k in ("input", "cache_write", "output", "reasoning")) if end.usage \
-        else executor_tokens(run_dir / "output.log")
+    if not end.usage:
+        end.tokens = executor_tokens(run_dir / "output.log")
+    elif end.usage["total"] is None:
+        end.tokens = None
+    else:
+        end.tokens = sum(end.usage[k] for k in ("input", "cache_write", "output", "reasoning"))
 
 
 def log_lines(run_dir, st, end):

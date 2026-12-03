@@ -149,7 +149,10 @@ def record_tokens(repo, meta, tokens):
         meta["frontier_tokens"] = sums["fresh"]    # Claude-session fresh tokens since the previous verdict
         meta["frontier_cache_read"] = sums["cache_read"]
         meta["frontier_subagent_tokens"] = sums["subagent_fresh"]   # fresh tokens of this session's subagents
-        meta["frontier_tokens_mode"] = "auto"
+        meta["frontier_tokens_mode"] = "auto" if sums["own"] else "estimated"
+        if not sums["own"]:
+            print("note: --tokens auto found no transcript of this session; it read the newest one of this checkout's "
+                  "project folder, which may be another session's: the frontier tokens are estimated")
     elif tokens.strip().isdigit():
         meta["frontier_tokens"] = int(tokens)
         meta["frontier_tokens_mode"] = "manual"
@@ -203,7 +206,7 @@ def record_verdict(repo, run_dir, meta_path, meta, verdict, cause=None, note=Non
     index_append({k: meta.get(k) for k in ("run_id", "repo", "executor", "model", "name", "mode", "rc",
                                            "seconds", "plan", "phase", "plan_modified", "started", "verdict",
                                            "cause", "risk", "executor_tokens", "executor_cost",
-                                           "frontier_tokens", "diff_lines")}
+                                           "frontier_tokens", "frontier_tokens_mode", "diff_lines")}
                  | {"out_of_scope_n": len(meta.get("out_of_scope", [])), "generated_n": len(meta.get("generated", [])),
                     "deleted_n": len(meta.get("deleted", [])), "staged_n": len(meta.get("staged", [])),
                     "git_internals_n": len(meta.get("git_internals_changed", [])),
@@ -538,13 +541,15 @@ def last_verdict_time(root, meta):
 def frontier_tokens_since(repo, since):
     """Token sums recorded since `since` (epoch seconds) in this session's transcript (by CLAUDE_CODE_SESSION_ID),
     else the newest transcript of the repository's project directory; None without a transcript.
-    Returns {input, cache_write, cache_read, output, fresh, subagent_fresh}; fresh = input + cache writes + output;
+    Returns {own, input, cache_write, cache_read, output, fresh, subagent_fresh}; own: whether it is this session's own
+    transcript (the newest one may be another session's); fresh = input + cache writes + output;
     subagent_fresh = the same fresh sum over this session's subagent transcripts (<projects>/*/<sid>/subagents/*.jsonl)."""
     projects = Path("~/.claude/projects").expanduser()
     # This session's own transcript when Claude Code tells us the id (CLAUDE_CODE_SESSION_ID is set for Bash runs);
     # otherwise the newest transcript of the repository's project directory (a concurrent session may own it).
     sid = os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip()
     files = sorted(projects.glob(f"*/{sid}.jsonl"), key=lambda p: p.stat().st_mtime) if sid else []
+    own = bool(files)
     if not files:
         proj = projects / re.sub(r"[^A-Za-z0-9]", "-", str(repo))
         files = sorted(proj.glob("*.jsonl"), key=lambda p: p.stat().st_mtime) if proj.is_dir() else []
@@ -576,4 +581,4 @@ def frontier_tokens_since(repo, since):
     for sp in (sorted(projects.glob(f"*/{sid}/subagents/*.jsonl")) if sid else []):
         accumulate(sp, sub)
     sums["subagent_fresh"] = sub["input"] + sub["cache_write"] + sub["output"]
-    return sums
+    return {**sums, "own": own}

@@ -272,6 +272,17 @@ printf 'x = 1\n' > "$R/a.py"; $DP --grade "$I2" --repo "$R" > "$T/out.txt" 2>&1;
 [ $RC1 -eq 0 ] && [ $RC2 -eq 0 ] && [ "$(meta "$I2" acceptance_after_rc)" = "[1]" ] && row 1 | grep -qE '^\| 1 \| [^|]+ \| 1 \| PASS \| 1/1 pass \|' \
   && ok "I after a regrade, the report row of a PASS shows the acceptance results that PASS judged" \
   || { bad "I regrade paired with an older verdict: rc=$RC1/$RC2"; row 1; }
+# --tokens auto reads the transcript that CLAUDE_CODE_SESSION_ID names, else the newest one of the checkout's project folder
+TR="$HOME/.claude/projects"; OTHER="$TR/$(printf '%s' "$R" | sed 's/[^A-Za-z0-9]/-/g')"; mkdir -p "$TR/own" "$OTHER"
+for f in "$TR/own/me.jsonl" "$OTHER/another.jsonl"; do printf '{"timestamp":"2099-01-01T00:00:00Z","message":{"usage":{"input_tokens":7}}}\n' > "$f"; done
+CLAUDE_CODE_SESSION_ID=me verdict "$I2" FAIL --cause EXECUTOR --tokens auto; OWN=$(meta "$I2" frontier_tokens_mode); line "note:" estimated && OWN="$OWN noted"
+CLAUDE_CODE_SESSION_ID=gone verdict "$I2" FAIL --cause EXECUTOR --tokens auto
+MODES=$(python3 -I -c 'import json,sys
+rows = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+print([r.get("frontier_tokens_mode") for r in rows if r.get("run_id") == sys.argv[2] and r.get("verdict")][-2:])' "$T/concord/runs.jsonl" "$I2")
+[ "$OWN/$(meta "$I2" frontier_tokens_mode)" = auto/estimated ] && line "note:" estimated && [ "$MODES" = "['auto', 'estimated']" ] \
+  && ok "I --tokens auto: this session's own transcript is auto; another session's is estimated, the verdict says why and the run index keeps the mode" \
+  || { bad "I --tokens auto: modes $OWN/$(meta "$I2" frontier_tokens_mode), index $MODES"; cat "$T/out.txt"; }
 fi
 
 if sel J; then echo "== J. --grade runs the static checks a finish runs"

@@ -3,6 +3,7 @@ path, the command, environment and sandbox of a run, the process and its limits,
 and the tokens it reports."""
 import contextlib
 import json
+import math
 import os
 import re
 import shutil
@@ -530,17 +531,36 @@ def opencode_usage(run_id):
 
 
 def pi_usage(run_dir):
-    """opencode_usage's dict, summed over the usage records in pi's session files (<run>/pi), or None without any."""
-    t, n = dict.fromkeys(("cost_usd", "input", "output", "cache_read", "cache_write"), 0), 0
+    """opencode_usage's dict, summed over the usage records in pi's session files (<run>/pi), or None without any: those of
+    the messages, and those of the `compaction` and `branch_summary` entries, which pi's own totals include. A record counts
+    whole or not at all. `events` counts the usable records, `incomplete` the invalid ones and the lines that are no JSON,
+    `missing` the assistant messages without one. When a record is incomplete or missing, the cost and the total are unknown
+    (None), the sums hold the usable part, and `cost_at_least` is its cost."""
+    t = dict.fromkeys(("cost_usd", "input", "output", "cache_read", "cache_write"), 0)
+    n = dict.fromkeys(("events", "incomplete", "missing"), 0)
     for f in (Path(run_dir) / "pi").glob("*.jsonl"):
-        for line in f.read_text(errors="replace").splitlines():
-            with contextlib.suppress(ValueError, KeyError, TypeError, AttributeError):
-                u = json.loads(line)["message"]["usage"]
-                for k, v in zip(t, (u["cost"]["total"], u["input"], u["output"], u["cacheRead"], u["cacheWrite"])):
-                    t[k] += v
-                n += 1
-    tokens = t["input"] + t["output"] + t["cache_read"] + t["cache_write"]
-    return {**t, "cost_usd": round(t["cost_usd"], 6), "reasoning": 0, "total": tokens} if n else None
+        for line in filter(None, f.read_text(errors="replace").split("\n")):      # a JSON text may hold U+2028 as it is
+            try:
+                entry = json.loads(line)
+                holder = entry if entry.get("type") in ("compaction", "branch_summary") else entry.get("message") or {}
+                u = holder.get("usage")
+                if u is None:
+                    n["missing"] += holder.get("role") == "assistant"
+                    continue
+                record = (u["cost"]["total"], u["input"], u["output"], u["cacheRead"], u["cacheWrite"])
+                if not all(type(v) in (int, float) and 0 <= v < math.inf for v in record):
+                    raise ValueError(record)
+            except (ValueError, KeyError, TypeError, AttributeError):
+                n["incomplete"] += 1
+                continue
+            t = {k: t[k] + v for k, v in zip(t, record)}
+            n["events"] += 1
+    if not any(n.values()):
+        return None
+    cost, tokens = round(t["cost_usd"], 6), t["input"] + t["output"] + t["cache_read"] + t["cache_write"]
+    if n["incomplete"] or n["missing"]:
+        return {**t, **n, "cost_usd": None, "reasoning": 0, "total": None, "cost_at_least": cost}
+    return {**t, **n, "cost_usd": cost, "reasoning": 0, "total": tokens}
 
 
 def tool_calls_from_messages(rows):
@@ -601,10 +621,20 @@ def fmt_k(n):
 
 
 def usage_line(usage, model="", tool_calls=None):
-    cost = (f"${usage['cost_usd']:.4f} of Go allowance at official prices (not charged to credits)"
-            if model.startswith("opencode-go/") else f"cost ${usage['cost_usd']:.4f} (OpenCode's own accounting)")
-    line = (f"usage: {fmt_k(usage['total'])} tokens (in {fmt_k(usage['input'])}, out {fmt_k(usage['output'])}, "
-            f"reasoning {fmt_k(usage['reasoning'])}, cache read {fmt_k(usage['cache_read'])}), {cost}")
+    """The report's line for a usage record. An uncertain one (pi_usage) says `at least` with its counts, or `unknown` when
+    none of its records was usable."""
+    at_least, counts, total, usd = "", "", usage["total"], usage["cost_usd"]
+    if total is None:
+        counts = (f"usage records: {usage['events']} usable, {usage['incomplete']} incomplete, "
+                  f"{usage['missing']} missing")
+        if not usage["events"]:
+            return f"usage: unknown ({counts})"
+        at_least, counts, usd = "at least ", f"; {counts}", usage["cost_at_least"]
+        total = sum(usage[k] for k in ("input", "output", "cache_read", "cache_write"))
+    cost = (f"{at_least}${usd:.4f} of Go allowance at official prices (not charged to credits)"
+            if model.startswith("opencode-go/") else f"cost {at_least}${usd:.4f} (OpenCode's own accounting)")
+    line = (f"usage: {at_least}{fmt_k(total)} tokens (in {fmt_k(usage['input'])}, out {fmt_k(usage['output'])}, "
+            f"reasoning {fmt_k(usage['reasoning'])}, cache read {fmt_k(usage['cache_read'])}), {cost}{counts}")
     return line + (f", tool calls {tool_calls}" if tool_calls is not None else "")
 
 
