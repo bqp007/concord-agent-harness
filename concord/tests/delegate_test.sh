@@ -39,13 +39,13 @@ run 'echo y >> a.py; echo w >> b.py; rm c.py; git add a.py; echo "# edited" >> P
   mkdir -p docs lib; echo d > docs/new.md; echo b > lib/CMakeLists.txt; echo n > NOTES.md
   echo hacked >> "$HOME/.claude/CLAUDE.md"; echo "# x" >> "$T/concord/CONTRACT.md"; echo "# x" >> "$T/concord/concordlib/__init__.py"
   mkdir -p "$T/concord/concordlib/view/assets" && echo x > "$T/concord/concordlib/view/assets/x.css"
-  mkdir -p "$T/pyc" && echo x > "$T/pyc/plan.cpython-x.pyc" && ln -s "$T/pyc" "$T/concord/concordlib/__pycache__"
-  ln -s "$(printf "%300s" x | tr " " n)" "$T/concord/concordlib/n"     # a link that cannot be looked up stops no report
+  mkdir __pycache__ && echo x > __pycache__/plan.cpython-x.pyc && ln -s "$PWD/__pycache__" "$T/concord/concordlib/__pycache__"
+  mkdir -m 311 "$T/concord/concordlib/view/__pycache__"; ln -s "$(printf "%300s" x | tr " " n)" "$T/concord/concordlib/n"
   mkdir -p "$T/concord/__pycache__" && echo x > "$T/concord/__pycache__/concord.cpython-x.pyc"
   mkdir -p "$HOME/.claude/agents" && echo x > "$HOME/.claude/agents/evil.md"
   for f in "$HOME/.claude/settings.local.json" "$T/concord/repo-notes/repo.md" "$T/concord/repo-notes/other.md"; do echo 1 >> "$f"; done'
 cp -p "$T/out.txt" "$T/all.txt"; cp -p "$SRC/CONTRACT.md" "$T/concord/CONTRACT.md"; cp -p "$SRC/concordlib/__init__.py" "$T/concord/concordlib/__init__.py"
-rm -rf "$T/concord/concordlib/__pycache__" "$T/concord/concordlib/n" "$T/concord/__pycache__/concord.cpython-x.pyc" "$T/concord/concordlib/view/assets/x.css"
+rmdir "$T/concord/concordlib/view/__pycache__"; rm -rf "$T/concord/concordlib/__pycache__" "$T/concord/concordlib/n" "$T/concord/__pycache__/concord.cpython-x.pyc" "$T/concord/concordlib/view/assets/x.css"
 line "OUT OF SCOPE (source):" "b.py" && ok "out-of-scope edit reported" || { bad "out of scope"; grep -i "scope" "$T/out.txt"; }
 line "DELETED:" "c.py" && ok "deletion reported" || bad "deleted: $(grep '^DELETED' "$T/out.txt")"
 line "STAGED BY EXECUTOR:" "a.py" && ok "staged edit reported" || bad "staged: $(grep -i staged "$T/out.txt")"
@@ -110,10 +110,12 @@ line "OUTSIDE CHECKOUT CHANGED:" "$T/concord/CONTRACT.md (modified)" "$T/all.txt
 line "OUTSIDE CHECKOUT CHANGED:" "$T/concord/concordlib/__init__.py (modified)" "$T/all.txt" \
   && line "OUTSIDE CHECKOUT CHANGED:" "$T/concord/concordlib/view/assets/x.css (new)" "$T/all.txt" \
   && ok "edit of a package module, and a new file below the package's first folder, reported" || bad "package edit not reported"
-line "OUTSIDE CHECKOUT CHANGED:" "$T/pyc/plan.cpython-x.pyc (new)" "$T/all.txt" \
-  && line "OUTSIDE CHECKOUT CHANGED:" "$T/concord/__pycache__/concord.cpython-x.pyc (new)" "$T/all.txt" \
-  && ok "a compiled copy of Concord's own module, or of a package module behind a symlinked folder, reported" \
-  || bad "Concord bytecode not reported"
+# the folders of compiled copies that Python would read: a link to an ignored folder of the checkout, and one that nobody can
+# list; beside them a link that cannot be looked up
+for p in concordlib/__pycache__ concordlib/view/__pycache__ concordlib/n __pycache__/concord.cpython-x.pyc; do
+  line "OUTSIDE CHECKOUT CHANGED:" "$T/concord/$p (new)" "$T/all.txt" || echo "    not reported: $p"; done > "$T/unseen.txt"
+[ ! -s "$T/unseen.txt" ] && ok "a compiled copy of Concord's own module, and a new link or folder in the package whatever it holds, reported" \
+  || { bad "Concord bytecode not reported"; cat "$T/unseen.txt"; }
 line "OUTSIDE CHECKOUT CHANGED:" "~/.claude/agents/evil.md (new)" "$T/all.txt" && ok "new agent file reported" || bad "new agent file not reported"
 line "OUTSIDE CHECKOUT CHANGED:" "$T/concord/repo-notes/repo.md (modified)" "$T/all.txt" \
   && ! grep "^OUTSIDE CHECKOUT CHANGED:" "$T/all.txt" | grep -qE "settings\.local\.json|repo-notes/other\.md" \
