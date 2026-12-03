@@ -223,7 +223,7 @@ echo "== 8 resume: a PASS holds for the requirements it graded; a revision that 
 H8="$T/h8"; mkdir -p "$H8"
 ( set -e; cd "$H8"; git init -q
   printf 'x = 1\n' > a.py; printf 'y = 1\n' > b.py; printf 'z = 1\n' > c.py; printf '.claude/\n' > .gitignore; git add -A; git commit -qm init
-  printf '# Plan\nTier: M\nSize: ~40 lines\nETA: 30 min\n\n## Phase 1 - change a\nExecutor: planner\nFiles: a.py\nAcceptance:\n- `grep -q 2 a.py`\n\n## Phase 2 - change b\nExecutor: planner\nFiles: b.py\nAcceptance:\n- `grep -q 2 b.py`\n\n## Phase 3 - change c\nExecutor: planner\nFiles: c.py\nAcceptance:\n- `grep -q 2 c.py`\n\n## Phase 4 - add d\nExecutor: planner\nFiles: d.py\nAcceptance:\n- `test -f d.py`\n\n## Phase 5 - add e\nExecutor: planner\nKeep e.py to one line.\nFiles: e.py\nAcceptance:\n- `test -f e.py`\n\n## Phase 6 - add f\nExecutor: planner\nFiles: f.py\nSteps:\n1. Write the settings:\n```yaml\nsize: 512\n```\nAcceptance:\n- `test -f f.py`\n\n## Phase 7 - add g\nExecutor: planner\nFiles: g.py\nSteps:\n1. Write g.py.\n   - Size: under 3 lines\nAcceptance:\n- `test -f g.py`\n\n## Phase 8 - add h\nExecutor: planner\nFiles: h.py\nNotes:\n- a.py:1-1 - the style to follow\nKeep h.py short.\nAcceptance:\n- `test -f h.py`\n\n## Phase 9 - add i\nExecutor: planner\nFiles: i.py\nNotes:\n- a.py:1-1 - the style to follow\n- Decisions: one assignment\nAcceptance:\n- `test -f i.py`\n' > PLAN_r.md ) || setup_failed "repo 8"
+  printf '# Plan\nTier: M\nSize: ~40 lines\nETA: 30 min\n\n## Phase 1 - change a\nExecutor: planner\nFiles: a.py\nAcceptance:\n- `grep -q 2 a.py`\n\n## Phase 2 - change b\nExecutor: planner\nFiles: b.py\nAcceptance:\n- `grep -q 2 b.py`\n\n## Phase 3 - change c\nExecutor: planner\nFiles: c.py\nAcceptance:\n- `grep -q 2 c.py`\n\n## Phase 4 - add d\nExecutor: planner\nFiles: d.py\nAcceptance:\n- `test -f d.py`\n\n## Phase 5 - add e\nExecutor: planner\nKeep e.py to one line.\nFiles: e.py\nAcceptance:\n- `test -f e.py`\n' > PLAN_r.md ) || setup_failed "repo 8"
 $DP --phases --plan PLAN_r.md --repo "$H8" > "$T/ph8.txt" 2>&1; RC=$?
 [ $RC -eq 11 ] && grep -qxF "phase 1: NOT RUN" "$T/ph8.txt" && grep -q "^NOTE: the plan on disk has no recorded APPROVE" "$T/ph8.txt" \
   && ok "8.1 --phases on a plan nobody approved says so and exits 11" || { bad "8.1 unapproved plan rc=$RC"; cat "$T/ph8.txt"; }
@@ -235,12 +235,11 @@ p8(){ RID8=""   # a planner run of phase $1 that writes $3 into $2 and passes
   { $DP --end "$RID8" --repo "$H8" > "$T/e8.txt" 2>&1 && $DP --verdict "$RID8" PASS --repo "$H8" > "$T/v8.txt" 2>&1; } \
     || { echo "setup failed: planner run of phase $1"; cat "$T/e8.txt" "$T/v8.txt"; exit 1; }; }
 p8 1 a.py "x = 2"; P81=$RID8; p8 2 b.py "y = 2"; P82=$RID8; p8 3 c.py "z = 2"; p8 5 e.py "w = 1"; P85=$RID8
-cp -p "$H8/PLAN_r.md" "$T/plan_r1.md"     # revision 1, for 8.6 to 8.9
-perl -0pi -e 's/Executor: planner\nFiles: a\.py/Executor: implementer\nSize: ~1 lines\nNotes:\n- a.py:1-1 - the line to change\nFiles: a.py/; s/grep -q 2 b\.py/grep -q 3 b.py/; s/grep -q 2 c\.py/grep -q 3 c.py/; s/one line\./two lines./; s/size: 512/size: 1024/; s/under 3 lines/under 4 lines/; s/h\.py short\./h.py shorter./; s/one assignment/two assignments/' "$H8/PLAN_r.md"
+perl -0pi -e 's/Executor: planner\nFiles: a\.py/Executor: implementer\nSize: ~1 lines\nNotes:\n- a.py:1-1 - the line to change\nFiles: a.py/; s/grep -q 2 b\.py/grep -q 3 b.py/; s/grep -q 2 c\.py/grep -q 3 c.py/; s/one line\./two lines./' "$H8/PLAN_r.md"
 $DP --phases --plan PLAN_r.md --repo "$H8" > "$T/ph8.txt" 2>&1; RC=$?
 [ $RC -eq 11 ] && grep -qxF "phase 2: PASS (run $P82, revision 1)" "$T/ph8.txt" && grep -q "^NOTE: the plan on disk has no recorded APPROVE.* revision 1" "$T/ph8.txt" \
   && ok "8.2 before its APPROVE, a revision is not read: --phases gives revision 1's states, says so and exits 11" || { bad "8.2 unapproved revision rc=$RC"; cat "$T/ph8.txt"; }
-approve PLAN_r.md "$H8"   # revision 2: phase 1 gets another executor, a size and notes; phases 2, 3 and 5 to 9 other requirements
+approve PLAN_r.md "$H8"   # revision 2: phase 1 gets another executor, a size and notes; phases 2, 3 and 5 other requirements
 $DP --begin 1 --label planner --plan PLAN_r.md --repo "$H8" > "$T/b8.txt" 2>&1; A81=$(bid "$T/b8.txt")
 { [ -n "$A81" ] && $DP --abort "$A81" --repo "$H8" > "$T/a8.txt" 2>&1; } || { echo "setup failed: aborted run of phase 1"; cat "$T/b8.txt" "$T/a8.txt"; exit 1; }
 p8 3 c.py "z = 3"; P83=$RID8
@@ -251,25 +250,6 @@ grep -qxF "phase 2: CHANGED (run $P82 passed revision 1; revision 2 changed the 
   && ok "8.4 a phase whose acceptance changed after its PASS reads CHANGED, not PASS" || { bad "8.4 changed acceptance"; cat "$T/ph8.txt"; }
 grep -qxF "phase 5: CHANGED (run $P85 passed revision 1; revision 2 changed the phase)" "$T/ph8.txt" \
   && ok "8.5 a requirement line below the Executor: line is part of what the PASS graded" || { bad "8.5 line after Executor:"; cat "$T/ph8.txt"; }
-# 8.6 to 8.9 are rules of phase_requirements(), the text a PASS stands for, which --phases compares (8.4 and 8.5 above
-# run it there): the requirements of phases 6 to 9 in revision 1 (a run's phase.md) and in revision 2 differ.
-pkg "$T/plan_r1.md" "$H8/PLAN_r.md" > "$T/req8.txt" 2>&1 <<'PY'
-import sys
-from concordlib.base import extract_phase
-from concordlib.plan import approval_text, phase_requirements
-r1, r2 = (approval_text(open(p).read()) for p in sys.argv[1:3])
-for n in (6, 7, 8, 9):
-    same = phase_requirements(extract_phase(r1, n)) == phase_requirements(extract_phase(r2, n))
-    print(f"phase {n}: {'SAME' if same else 'CHANGED'}")
-PY
-grep -qxF "phase 6: CHANGED" "$T/req8.txt" \
-  && ok "8.6 a line in a code fence that reads like a Size: field is part of what the PASS graded" || { bad "8.6 fenced line"; cat "$T/req8.txt"; }
-grep -qxF "phase 7: CHANGED" "$T/req8.txt" \
-  && ok "8.7 an indented line that reads like a Size: field is part of what the PASS graded" || { bad "8.7 indented line"; cat "$T/req8.txt"; }
-grep -qxF "phase 8: CHANGED" "$T/req8.txt" \
-  && ok "8.8 a line below a Notes: list that is no list item is part of what the PASS graded" || { bad "8.8 line after Notes:"; cat "$T/req8.txt"; }
-grep -qxF "phase 9: CHANGED" "$T/req8.txt" \
-  && ok "8.9 a field written as a list item ends a Notes: list" || { bad "8.9 field after Notes:"; cat "$T/req8.txt"; }
 grep -qxF "phase 3: PASS (run $P83, revision 2)" "$T/ph8.txt" && grep -qxF "phase 4: NOT RUN" "$T/ph8.txt" \
   && ok "8.10 a run under the new revision restores the PASS; a phase that never ran reads NOT RUN" || { bad "8.10 rerun"; cat "$T/ph8.txt"; }
 p8 5 e.py "w = 1"; P85B=$RID8
