@@ -237,7 +237,7 @@ def ticket_entry(data, repo, plan_rel, create=False):
     """(ticket id, entry) of the plan's ticket in `data` (drift.json loaded under its lock). The entry is None for a
     ticket not recorded yet unless `create`. A new ticket adopts, once, the 3.0.x entry this checkout kept for the
     same plan (the drift clock) and the plan's 3.0.x estimate, and is marked `migrated`."""
-    tid, key = ticket_id(repo, plan_rel)
+    tid, key = ticket_id(repo, plan_rel, make=create)
     entry = (data.get("tickets") or {}).get(tid)
     if entry is None and create:
         checkout, adopted = str(ticket_checkout(repo)), {}
@@ -339,7 +339,9 @@ def drift_check(repo, plan_rel, text, approval="", register=False):
     changes outside the approval. Silent (level None) for a plan with no Tier: line, or with no clock yet unless
     `register`: a gated run is about to start, and the checkout's HEAD and uncommitted files become the base. With an
     approval at BLOCK, the block lifts until a measure grows 50% more or another file outside Files changes."""
-    root = runs_root(repo)
+    root = runs_root(repo, make=register)
+    if not root.is_dir():
+        return None, "", None
     with drift_update(root) as data:      # held from the load to the save: a concurrent approval survives
         tid, entry = ticket_entry(data, repo, plan_rel)
         basis = revision_text(current_revision(root, entry, text), text)
@@ -474,8 +476,8 @@ def cmd_drift_hook():
         if res.returncode != 0:
             return 0
         repo = Path(res.stdout.strip())
-        tickets = list((load_drift(runs_root(repo)).get("tickets") or {}).values())
-        prefix, lines = f"{checkout_id(repo)}::" if tickets else "", []
+        tickets = list((load_drift(runs_root(repo, make=False)).get("tickets") or {}).values())
+        prefix, lines = f"{checkout_id(repo, make=False)}::", []
         for entry in tickets:
             if not (entry["key"].startswith(prefix) and "base" in entry):
                 continue

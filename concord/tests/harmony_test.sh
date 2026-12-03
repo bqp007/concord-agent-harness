@@ -122,6 +122,8 @@ done
   || bad "1 ledger case variants ($n of 2)"
 fc --verdict "" PASS && has "no such run" && ok "1 --verdict with an empty run id: exit 2 'no such run'" \
   || bad "1 --verdict '': rc=$RC $(tail -1 "$T/out.txt" | cut -c1-100)"
+fc --end last --verdict last PASS && has "not allowed with argument" && ok "1 two commands in one call (--end and --verdict): exit 2, neither runs" \
+  || bad "1 two commands in one call: rc=$RC $(tail -1 "$T/out.txt" | cut -c1-100)"
 [ "$(tree_sha "$T/outside")" = "$OUT_SHA" ] && ok "1 a folder outside the runs root is never written through a run id" \
   || { bad "1 the outside folder was changed"; ls -la "$T/outside"; }
 printf '# P\n## Phase 1 - x (P1 <- S1)\nExecutor: qwen\nFiles: a.py\n\377\376\n' > "$R/PLAN_bad.md"
