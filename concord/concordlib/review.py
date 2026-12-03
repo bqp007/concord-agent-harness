@@ -215,23 +215,23 @@ def review_files(repo, meta, cand=None):
             if f not in gen and (in_scope(f, files) or not in_scope(f, concurrent))]
 
 
-def phase_review_gaps(repo, meta):
-    """The review coverage of a phase run's graded candidate, per file, as report lines ("" prefix: the caller names the
-    phase and run): each file of the graded change needs a review whose reviewer ranks at the phase's tier and that read
-    it, and at high also a review from another model family that read it. A review covers the files it recorded
-    (`files`) less the ones it saw by name only (`binary`) or past the packet's cap (`truncated`); a review recorded by
-    3.3.0 or earlier, which holds no `files`, covers the whole graded change as that version credited it. Only answers
-    that count (review_counts) of the graded candidate are read."""
+def phase_coverage(repo, meta):
+    """The review coverage of a phase run's graded candidate, per file: each file of the graded change needs a review whose
+    reviewer ranks at the phase's tier and that read it, and at high also a review from another model family that read
+    it. A review covers the files it recorded (`files`) less the ones it saw by name only (`binary`) or past the packet's
+    cap (`truncated`); a review recorded by 3.3.0 or earlier, which holds no `files`, covers the whole graded change as
+    that version credited it. Only answers that count (review_counts) of the graded candidate are read. Returns need (the
+    tier's rank), files, best ({file: the highest rank that read it}), other (the files that another family read), unread
+    ({file: why a review did not read it}), short (the files that need more), first (the files the run recorded when it
+    ended), current (the reviews that were read) and earlier (a note when others saw an earlier candidate)."""
     need, graded = required_tier_rank(repo, meta), meta.get("verdict_candidate") or meta.get("candidate")
     reviews = [r for r in meta.get("reviews") or [] if review_counts(r)]
     current = [r for r in reviews if r.get("candidate", graded) == graded]
     earlier = " (its other reviews saw an earlier candidate)" if len(current) < len(reviews) else ""
-    start = meta.get("start_tree")
-    if start and graded and trees_stored(repo, start, graded):
+    start, gen = meta.get("start_tree"), set(meta.get("generated") or [])
+    first = files = sorted({f for key in ("changed", "created", "deleted") for f in meta.get(key) or []} - gen)
+    if start and graded and trees_stored(repo, start, graded):      # else the trees are pruned: the files the run recorded
         files = review_files(repo, meta, cand=graded)
-    else:                                       # the trees are pruned: the files the run recorded
-        gen = set(meta.get("generated") or [])
-        files = sorted({f for key in ("changed", "created", "deleted") for f in meta.get(key) or []} - gen)
     best, other, unread = {}, set(), {}
     for r in current:
         for f in r.get("truncated") or []:
@@ -242,15 +242,27 @@ def phase_review_gaps(repo, meta):
             best[f] = max(best.get(f, 0), reviewer_rank(r.get("reviewer")))
             if other_family(r):
                 other.add(f)
-    if not any(best.get(f) for f in files) and (files or not current):
-        return [f"not reviewed (needs {TIER_NAME[need]})" + earlier
+    short = [f for f in files if best.get(f, 0) < need or (need == TIER_RANK["high"] and f not in other)]
+    return SimpleNamespace(need=need, files=files, best=best, other=other, unread=unread, short=short, first=first,
+                           current=current, earlier=earlier)
+
+
+def phase_review_gaps(repo, meta, settled=()):
+    """What phase_coverage leaves short, as report lines ("" prefix: the caller names the phase and run). `settled`: the
+    files that a pull request accounts for; they need no phase review, and a `not reviewed` line then names the others."""
+    c = phase_coverage(repo, meta)
+    need, best, unread, files = c.need, c.best, c.unread, [f for f in c.files if f not in settled]
+    if settled and not files:
+        return []
+    if not any(best.get(f) for f in files) and (files or not c.current):
+        return [f"not reviewed (needs {TIER_NAME[need]})" + (f": {', '.join(files)}" if settled else "") + c.earlier
                 + "".join(f"; {f} {why}" for f, why in sorted(unread.items()) if f in files)]
     below = [f for f in files if best.get(f, 0) < need]
     if below:
         return [f"reviewed below its tier: needs {TIER_NAME[need]}: "
                 + ", ".join((f"{f} counts at {TIER_NAME[best[f]]}" if best.get(f) else f"{f} not reviewed")
-                            + (f" ({unread[f]})" if f in unread else "") for f in below) + earlier]
-    missing = [f for f in files if f not in other]
+                            + (f" ({unread[f]})" if f in unread else "") for f in below) + c.earlier]
+    missing = [f for f in files if f not in c.other]
     if need == TIER_RANK["high"] and missing:
         return ["high tier: no review from another model family (a flash review beside reviewer-opus55) read "
                 + ", ".join(missing)]

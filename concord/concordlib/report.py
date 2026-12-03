@@ -14,13 +14,14 @@ from .rules import (_flat, acceptance_expect, acceptance_tally, counted_run, pha
                     verdict_word)
 from .base import (INDEX, PR_TIMEOUT, TEST_PATH, _trim, die, extract_phase, read_plan, repo_root, run_git, runs_root,
                    ticket_id)
+from .tree import TreeError, tree_states, trees_stored
 from .store import decision_lock, drift_update, files_overlap, ledger_key, load_drift, load_ledger
 from .tiers import review_counts
 from .gates import mark_reported, plan_run_records, ticket_approved, ticket_entry
 from .decisions import GOVERN_REFUSED, derive, report_governance, ticket_governed
 from .schema import GATE_SEVERITIES, REVIEW_SEVERITIES
-from .prgate import pr_entries, pr_finding_resolution, pr_with_origin
-from .review import phase_review_gaps
+from .prgate import pr_blob_state, pr_entries, pr_finding_resolution, pr_range_states, pr_with_origin, reached
+from .review import phase_coverage, phase_review_gaps
 from .prreview import head_sources, judge_pr
 from .verdicts import unreadable_runs
 
@@ -311,23 +312,20 @@ def _reason(note):
     return _flat(note) if (note or "").strip() else "not recorded"
 
 
-def report_overrides(repo, root, runs, changed, covered):
+def report_overrides(repo, root, runs, changed, accounts):
     """The places where the gate was passed on someone's word: each forced PASS with its failed commands beside its
     reason, each PASS with no acceptance command or (a session run) no change, each verdict that replaced an earlier
     verdict of the same run (verdict_history), each --user-approved text and what it was used for, each exclusion
     waiver, each red run skipped (--no-baseline, `Baseline: skip` unless every command is expected red, `baseline = no`)
     or forced over (--force), each unsandboxed executor run, each PASS over out-of-scope changes, each phase whose PASS a
-    later revision changed (`changed`: {phase: detail}), and each phase reviewed below its Risk: or not reviewed, unless a
-    PR that holds its run's work is REVIEWED (`covered`: those run ids)."""
+    later revision changed (`changed`: {phase: detail}), and each phase reviewed below its Risk: or not reviewed, less the
+    files that a PR settles (`accounts`, phase_accounts)."""
     out = []
-    last_by_phase = {}
 
     plan_runs = {meta.get("run_id") or state.get("run_id") for state, meta in runs}
     for state, meta in runs:
         run = _flat(meta.get("run_id") or state.get("run_id"))
         phase = meta.get("phase", state.get("phase"))
-        if counted_run(root, state, meta):
-            last_by_phase[phase] = (run, phase, meta)
         forced = meta.get("verdict_forced") if meta.get("verdict") == "PASS" else None
         if forced:
             out.append(f"- forced PASS, run {run} (phase {phase}): failed or missing: {_flat('; '.join(forced))}; "
@@ -361,10 +359,9 @@ def report_overrides(repo, root, runs, changed, covered):
             out.append(f"- PASS over changes outside Files: {_flat(', '.join(meta['out_of_scope']))}: run {run} "
                        f"(phase {phase})")
     out += [f"- phase {number}: {detail}, so that PASS does not cover it" for number, detail in changed.items()]
-    for run, phase, meta in last_by_phase.values():
-        if meta.get("executor") in (None, "") or run in covered:
-            continue
-        out += [f"- phase {phase} (run {run}) {_flat(gap)}" for gap in phase_review_gaps(repo, meta)]
+    for phase, (run, meta) in last_runs(root, runs).items():
+        settled = {f for f, (word, _why) in accounts.get(run, (phase, {}))[1].items() if word != "unresolved"}
+        out += [f"- phase {phase} (run {_flat(run)}) {_flat(gap)}" for gap in phase_review_gaps(repo, meta, settled)]
     for _run, m in run_records(root, pattern="pr*-*"):
         if m.get("kind") != "pr-review" or not plan_runs.intersection(m.get("runs") or []):
             continue
@@ -402,14 +399,106 @@ def judged_prs(repo, root, base):
             for n, s in report_prs(repo, root, base)}
 
 
-def coverage_section(judged):
-    """What the PR gate says about each PR of the ticket (`judged`, judged_prs), under the diff identity it speaks of."""
+def last_runs(root, runs):
+    """{phase: (run id, meta)}: the last run of each phase (counted_run), left out when it names no executor."""
+    last = {meta.get("phase", state.get("phase")): (meta.get("run_id") or state.get("run_id"), meta)
+            for state, meta in runs if counted_run(root, state, meta)}
+    return {phase: (run, meta) for phase, (run, meta) in last.items() if meta.get("executor") not in (None, "")}
+
+
+def run_change(repo, meta):
+    """{path: (start state, end state)} of the candidate that the run's verdict judged, against its start tree: the content
+    hash and the Git mode at both ends (tree_states). No other grade of the run counts. Raises TreeError when git no
+    longer stores a tree, or the run recorded none."""
+    graded = meta.get("verdict_candidate") or meta.get("candidate")
+    return {f: (tuple(s[:2]), tuple(s[2:]))
+            for f, s in tree_states(repo, meta.get("start_tree") or "", graded or "").items()}
+
+
+def file_account(repo, f, run, changes, pr, moves):
+    """(rank, word, reason): what the judgment `pr` of a pull request (an evaluation record) says about file `f` of `run`,
+    by the exact change that the run's verdict judged (`changes`: {run id: run_change} of the ticket's runs). That change
+    is in the pull request when links lead from the file's merge-base state to the run's start state, and from the run's
+    end state to the file's head state. A link is a transition that a commit of the pull request (`moves`,
+    pr_range_states; None when git no longer stores the commits) or another run of the ticket made. Of several pull
+    requests the lowest rank applies."""
+    name, held = f"PR {pr['pr']}", f in pr["files"]
+    start, end = changes[run][f]
+
+    def unresolved(why):
+        return (3 if held else 5), "unresolved", why
+    if moves is None:
+        return unresolved(f"git no longer stores the commits of {name}")
+    if "other" in start + end:
+        return unresolved("a submodule's state names no commit")
+    links = {}                                  # {state: {the state right after it: what made that transition}}
+    for (was, now), commit in moves.get(f, {}).items():
+        links.setdefault(was, {})[now] = f"commit {commit[:8]}"
+    for other, change in changes.items():
+        if other != run and f in change:
+            was, now = change[f]
+            links.setdefault(was, {})[now] = f"run {other}"
+    head = pr_blob_state(repo, pr["head"], f)
+    if start not in reached(links, pr_blob_state(repo, pr["merge_base"], f)):
+        return unresolved(f"the run started from another version than {name} does")
+    if head not in reached(links, end):
+        return unresolved(f"{name} holds another version than the judged one (--grade {run} ties the run to it)")
+    if not held:
+        return 4, "dropped", f"the diff of {name} no longer holds it"
+    if pr["word"] != "REVIEWED":
+        return unresolved(f"{name} is {pr['word']}")
+    if "file_runs" not in pr:
+        return unresolved(f"the saved judgment of {name} names no runs for its files")
+    if run not in pr["file_runs"].get(f, ()):
+        return unresolved(f"the judgment of {name} does not count the run for it")
+    if f in pr["waived"]:
+        return 2, "waived", f"{name}, by the owner"
+    if head == end:
+        return 0, "reviewed", f"{name}: {pr['files'][f]}"
+    by = next(link for now, link in links[end].items() if head in reached(links, now))
+    return 1, "superseded", f"{by} replaced it in {name}"
+
+
+def phase_accounts(repo, root, runs, judged):
+    """{run id: (phase, {file: (word, reason)})} of the last run of each phase whose reviews fall short: what became of each
+    file that they leave short, by the judgments that may stand for them (`judged`, judged_prs; file_account), and of each
+    file that the run first changed and the candidate its verdict judged does not."""
+    prs = [(pr, pr_range_states(repo, pr["merge_base"], pr["head"])[2]
+            if trees_stored(repo, pr["merge_base"], pr["head"]) else None)
+           for _evaluation, _lines, _tip, pr in judged.values() if pr]
+    changes, out = {}, {}
+    for state, meta in runs:
+        if counted_run(root, state, meta):
+            with contextlib.suppress(TreeError):
+                changes[meta.get("run_id") or state.get("run_id")] = run_change(repo, meta)
+    none = 5, "unresolved", "no judged pull request of the ticket holds it"
+    for phase, (run, meta) in last_runs(root, runs).items():
+        if not phase_review_gaps(repo, meta):
+            continue
+        c = phase_coverage(repo, meta)
+        if run in changes:
+            files = {f: min([none, *(file_account(repo, f, run, changes, pr, moves) for pr, moves in prs)],
+                            key=lambda account: account[0])[1:] for f in c.short}
+            files.update({f: ("dropped", "the judged candidate does not change it")
+                          for f in c.first if f not in changes[run]})
+        else:
+            files = {f: ("unresolved", "git no longer stores the run's trees") for f in c.short}
+        out[run] = phase, files
+    return out
+
+
+def coverage_section(judged, accounts):
+    """What the PR gate says about each PR of the ticket (`judged`, judged_prs), under the diff identity it speaks of, and
+    the account of each file of a phase run whose reviews fell short (`accounts`, phase_accounts)."""
     lines = ["", "## Review coverage", ""]
     for (n, s), (evaluation, said, _tip, _covers) in judged.items():
         e = evaluation or {}
         lines.append(f"- PR {n}" + (f" ({_flat(s)})" if s else "") + f": head {(e.get('head') or 'not settled')[:12]}, base "
                      f"{_flat(e.get('base') or 'unknown')}, merge base {(e.get('merge_base') or 'not computed')[:12]}")
         lines += [f"  - {_flat(line.strip())}" for line in said]
+    lines += [f"- phase {phase} (run {_flat(run)}): "
+              + ", ".join(f"{_flat(f)} {word} ({_flat(why)})" for f, (word, why) in sorted(files.items()))
+              for run, (phase, files) in accounts.items() if files]
     return lines if judged else []
 
 
@@ -569,11 +658,10 @@ def cmd_report(args):
     changed = {n: detail for n, (word, detail) in phase_states(root, approved, rev and rev["n"], runs, gov=der).items()
                if word == "CHANGED"}
     judged = judged_prs(repo, root, entry.get("base"))
-    covered = {run for _e, _l, _t, covers in judged.values() if covers and covers["word"] == "REVIEWED"
-               for run in covers["runs"]}
+    accounts = phase_accounts(repo, root, runs, judged) if judged else {}
     lines = [f"# Test report: {ticket}", ""]
-    lines += ["## Overrides", ""] + report_overrides(repo, root, runs, changed, covered) + [""]
-    lines += phases_section(root, approved, runs, changed, der) + coverage_section(judged)
+    lines += ["## Overrides", ""] + report_overrides(repo, root, runs, changed, accounts) + [""]
+    lines += phases_section(root, approved, runs, changed, der) + coverage_section(judged, accounts)
     lines += ["", "## Test plan", ""] + (plan_section(approved, "Test plan") or ["none in the plan"])
     lines += test_lines_section(repo, entry.get("base") or "HEAD", plan_rel, approved)
 
