@@ -11,11 +11,12 @@ import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 from .plan import PHASE_HEAD, approval_text, current_revision, fenced_lines, plan_section
 from .records import run_records
 from .rules import RESOURCE_RC
-from .base import HERE, die, extract_phase, load_models, read_kv_lines, repo_root, runs_root, test_pause
+from .base import HERE, die, extract_phase, load_conf, load_models, read_kv_lines, repo_root, runs_root, test_pause
 from .executors import (ANSI, MODE_ENFORCED, SESSION_EXECUTORS, TRANSPORT_RETRIES, TRANSPORT_WAIT_S, billing,
                         build_command, guard, norm, opencode_usage, parse_wall, pi_usage, resolve_bin, resolve_target,
                         review_refusals, run_process, tail, transport_error, try_resolve, usage_line)
@@ -540,10 +541,10 @@ def cmd_review_record(args):
     return 0
 
 
-def resolve_review_model(args, conf, target):
+def resolve_review_model(args, conf):
     """(res, executor, model, binary) for a read-only review, with the same guards cmd_review used."""
     entries, settings = load_models()
-    target = target or settings.get("lint") or settings.get("default") or ""
+    target = " ".join(args.words).strip() or settings.get("lint") or settings.get("default") or ""
     if not target:
         die("no review model: name one, or set `lint =` / `default =` in models.conf")
     res = resolve_target(target, entries)
@@ -571,6 +572,22 @@ def refusal_report(run_dir, result, refusals):
         print(line)
 
 
+def review_entry(run_dir, meta, who, call, usage):
+    """The record of one model review on its run. D2: it stands under the model that ran (`who.reviewer`)."""
+    result, counts = call.result, call.result["counts"]
+    entry = {"reviewer": who.reviewer, "name": who.name, "model": who.model,
+             "billing": billing(who.executor, who.model), "verdict": result["verdict"],
+             "blockers": counts["blockers"], "highs": counts["highs"], "mediums": counts["mediums"],
+             "clause_fails": counts["clause_fails"], "report": str(run_dir / "report.md"),
+             "downgraded": result["downgraded"], "finding_ids": result.get("finding_ids", []), "retried": call.retried,
+             "transport_retries": call.transport_retries, "rc": call.rc}
+    if usage and isinstance(usage.get("total"), int):
+        entry["tokens"] = usage["total"]
+    if meta.get("candidate"):
+        entry["candidate"] = meta["candidate"]
+    return entry
+
+
 def run_model_review(args, repo, conf, res, executor, model, binary, task, run_dir, meta, meta_path,
                      dry_line, result_line, entry_extra=None, set_meta_review=False, diff_text=None,
                      approve_only=False, work_dir=None):
@@ -592,7 +609,8 @@ def run_model_review(args, repo, conf, res, executor, model, binary, task, run_d
     timeout_s = parse_wall(wall) + 60
     # D2: a model review is recorded under the model that ran (its models.conf name when neither --model nor --via
     # changed the model, else the model id).
-    reviewer = res["name"] if (executor == res["executor"] and model == res["model"]) else model
+    who = SimpleNamespace(name=res["name"], executor=executor, model=model,
+                          reviewer=res["name"] if (executor == res["executor"] and model == res["model"]) else model)
     cmd, env, combined = build_command(executor, binary, task, styled_review_task(), model, "readonly", wall,
                                        run_dir, conf, repo=repo, args=args)
     (run_dir / "prompt.txt").write_text(combined)
@@ -601,105 +619,83 @@ def run_model_review(args, repo, conf, res, executor, model, binary, task, run_d
         return 0
     pre = snapshot(repo)
     held = contextlib.ExitStack()           # the ledger lock, from the answer that parses until its entry is recorded
+    call = SimpleNamespace(cmd=cmd, env=env, transport_retries=0, retried=False)
 
     def process(text, rc):                   # the model calls stay outside the lock; the recording of one answer is inside
         if rc != 0:                          # a failed process gave no review, whatever its output holds
             return unusable_review([f"the review process exited {rc}"], "FAILED")
         if parse_review_json(text)[0] is not None:
             held.enter_context(ledger_lock(run_dir.parent, ledger_key(meta)))
-        return process_review(text, meta, run_dir.parent, reviewer, run_dir.name, diff_text, approve_only,
-                              extra=pr_ledger_extra(meta, reviewer))
-    log = run_dir / "output.log"
-    rc, secs = run_process(cmd, env, work_dir, log, timeout_s)
-    out = ANSI.sub("", log.read_bytes().decode("utf-8", "replace"))
-    result = process(out, rc)
-    if not result["ok"]:
-        refusals = review_refusals(tail(log, 60), executor, rc)
+        return process_review(text, meta, run_dir.parent, who.reviewer, run_dir.name, diff_text, approve_only,
+                              extra=pr_ledger_extra(meta, who.reviewer))
+
+    def refused(log_name):
+        """Call the model once into that log and process its answer; whether the provider refused, which is reported."""
+        call.log = run_dir / log_name
+        call.rc, call.secs = run_process(call.cmd, call.env, work_dir, call.log, timeout_s)
+        call.out = ANSI.sub("", call.log.read_bytes().decode("utf-8", "replace"))
+        call.result = process(call.out, call.rc)
+        refusals = [] if call.result["ok"] else review_refusals(tail(call.log, 60), executor, call.rc)
         if refusals:
-            refusal_report(run_dir, result, refusals)
-            return 9
-    transport_retries = 0
-    while not result["ok"] and rc not in (124, RESOURCE_RC) and transport_error(out, executor, rc) and transport_retries < TRANSPORT_RETRIES:
-        transport_retries += 1
+            refusal_report(run_dir, call.result, refusals)
+        return bool(refusals)
+
+    def dropped():
+        return transport_error(call.out, executor, call.rc)
+
+    if refused("output.log"):
+        return 9
+    while not call.result["ok"] and call.rc not in (124, RESOURCE_RC) and dropped() \
+            and call.transport_retries < TRANSPORT_RETRIES:
+        call.transport_retries += 1
         print(f"note: connection dropped during the review; rerunning the same prompt "
-              f"({transport_retries}/{TRANSPORT_RETRIES})", file=sys.stderr)
-        time.sleep(TRANSPORT_WAIT_S * transport_retries)
-        log = run_dir / f"output-transport{transport_retries}.log"
-        rc, secs = run_process(cmd, env, work_dir, log, timeout_s)
-        out = ANSI.sub("", log.read_bytes().decode("utf-8", "replace"))
-        result = process(out, rc)
-        if not result["ok"]:
-            refusals = review_refusals(tail(log, 60), executor, rc)
-            if refusals:
-                refusal_report(run_dir, result, refusals)
-                return 9
-    retried = False
-    if not result["ok"] and rc not in (124, RESOURCE_RC) and not transport_error(out, executor, rc):
-        retried = True
-        retry_task = task + (f"\n\nYour previous answer could not be used: {'; '.join(result['errors'])}. "
+              f"({call.transport_retries}/{TRANSPORT_RETRIES})", file=sys.stderr)
+        time.sleep(TRANSPORT_WAIT_S * call.transport_retries)
+        if refused(f"output-transport{call.transport_retries}.log"):
+            return 9
+    if not call.result["ok"] and call.rc not in (124, RESOURCE_RC) and not dropped():
+        call.retried = True
+        retry_task = task + (f"\n\nYour previous answer could not be used: {'; '.join(call.result['errors'])}. "
                              f"Answer again with only the REVIEW-JSON block.")
-        cmd, env, combined = build_command(executor, binary, retry_task, styled_review_task(), model, "readonly",
-                                           wall, run_dir, conf, repo=repo, args=args)
+        call.cmd, call.env, combined = build_command(executor, binary, retry_task, styled_review_task(), model,
+                                                     "readonly", wall, run_dir, conf, repo=repo, args=args)
         (run_dir / "prompt-retry.txt").write_text(combined)            # the prompt artifact of the retry
-        log = run_dir / "output-retry.log"
-        rc, secs = run_process(cmd, env, work_dir, log, timeout_s)
-        out = ANSI.sub("", log.read_bytes().decode("utf-8", "replace"))
-        result = process(out, rc)
-        if not result["ok"]:
-            refusals = review_refusals(tail(log, 60), executor, rc)
-            if refusals:
-                refusal_report(run_dir, result, refusals)
-                return 9
+        if refused("output-retry.log"):
+            return 9
+    result, verdict, blockers = call.result, call.result["verdict"], call.result["counts"]["blockers"]
     changed, created, deleted = compare(pre, snapshot(repo), repo)
-    verdict = result["verdict"]
     (run_dir / "report.md").write_text(result["report"])
-    if result["ok"]:
-        (run_dir / "review.json").write_text(json.dumps(result["json"], indent=1))
-    else:
-        (run_dir / "review.json").write_text(json.dumps({"ok": False, "errors": result["errors"]}, indent=1))
-    counts = result["counts"]
-    fields = ({"review": {"run": run_dir.name, "model": model, "verdict": verdict, "blockers": counts["blockers"]}}
-              if set_meta_review else None)
-    # D2: a model review is recorded under the model that ran (its models.conf name when neither --model nor --via
-    # changed the model, else the model id).
+    (run_dir / "review.json").write_text(json.dumps(
+        result["json"] if result["ok"] else {"ok": False, "errors": result["errors"]}, indent=1))
     usage = opencode_usage(run_dir.name) if executor == "opencode" else pi_usage(run_dir)
-    entry = {"reviewer": reviewer, "name": res["name"], "model": model, "billing": billing(executor, model),
-             "verdict": verdict,
-             "blockers": counts["blockers"], "highs": counts["highs"], "mediums": counts["mediums"],
-             "clause_fails": counts["clause_fails"], "report": str(run_dir / "report.md"),
-             "downgraded": result["downgraded"], "finding_ids": result.get("finding_ids", []), "retried": retried,
-             "transport_retries": transport_retries, "rc": rc}
-    if usage and isinstance(usage.get("total"), int):
-        entry["tokens"] = usage["total"]
-    if meta.get("candidate"):
-        entry["candidate"] = meta["candidate"]
-    if entry_extra:
-        entry.update(entry_extra)
+    entry = {**review_entry(run_dir, meta, who, call, usage), **(entry_extra or {})}
     if result["ok"] and meta.get("kind") == "pr-review":
-        pr_apply_answer(repo, run_dir.parent, meta, run_dir.name, reviewer, result, entry)
-    record_review(meta_path, meta, entry, fields, repo=repo)
+        pr_apply_answer(repo, run_dir.parent, meta, run_dir.name, who.reviewer, result, entry)
+    record_review(meta_path, meta, entry, {"review": {"run": run_dir.name, "model": model, "verdict": verdict,
+                                                      "blockers": blockers}} if set_meta_review else None, repo=repo)
     held.close()
     print(result_line({"run": run_dir.name, "name": res["name"], "executor": executor, "model": model,
-                       "rc": rc, "secs": int(secs), "verdict": verdict, "blockers": counts["blockers"],
-                       "retried": retried}))
+                       "rc": call.rc, "secs": int(call.secs), "verdict": verdict, "blockers": blockers,
+                       "retried": call.retried}))
     if changed or created or deleted:
         print(f"WARNING: review run touched files: changed={changed} created={created} deleted={deleted}")
     print(result["report"].strip())
     if usage:
         print(usage_line(usage, model))
     if not result["ok"]:
-        print(f"NO REVIEW: {'; '.join(result['errors'])}; nothing is covered by this attempt (its output: {log})")
-        return rc if rc in (124, RESOURCE_RC) else 3
+        print(f"NO REVIEW: {'; '.join(result['errors'])}; nothing is covered by this attempt (its output: {call.log})")
+        return call.rc if call.rc in (124, RESOURCE_RC) else 3
     print("note: confirm every BLOCKER and HIGH against the diff before failing the phase; a cheap reviewer can be wrong")
     return 0
 
 
-def cmd_review(args, target, conf):
+def cmd_review(args):
     """Read-only review of a reported run's diff by a cheap model against REVIEW.md's prompt.
     The planner confirms every finding against the diff before acting on it."""
     repo = repo_root(args.repo or os.getcwd())
     root = runs_root(repo)
-    res, executor, model, binary = resolve_review_model(args, conf, target)
+    conf = load_conf()
+    res, executor, model, binary = resolve_review_model(args, conf)
     run_dir, meta_path, meta, files, header, _ = review_context(args, repo, root, with_diff=False)
     raw_diff, unread, _ = review_input(repo, meta, files, cap=None)
     if files and not raw_diff.strip():

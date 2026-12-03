@@ -102,46 +102,36 @@ def est_shared(files_a, files_b):
                   | {g for g in files_b if any(files_overlap(f, g) for f in files_a)})
 
 
-def cmd_estimate(args):
-    """--estimate: minutes per phase from the run ledger, the lanes, the critical path, the session lane and the ETA
-    (stored on the plan's ticket in drift.json for the drift gate), with ESTIMATE LINT lines."""
-    repo = repo_root(args.repo or os.getcwd())
-    _plan, plan_rel, text = read_plan(repo, args.plan)
-    print(f"ESTIMATE {plan_rel}")
-    index, lints, phases, no_ledger = est_index(), [], [], []
-    approved = approval_text(text)                                     # the reading the approval and the run use
-    for n in dict.fromkeys(key for key, _, _ in phase_spans(approved)):
-        phase_text = extract_phase(approved, n)
-        name = parse_executor(phase_text) or "planner"
-        key = "planner" if name in ("planner", "session", "implementer") else name   # the session's own phases
-        median, p75, med_lines, runs, has_ledger = est_stats(key, index)
-        med_lines = med_lines or EST_REF_LINES
-        size = plan_number(phase_text, "Size")
-        rate = p75 if parse_word(phase_text, "Risk", ("low", "medium", "high"), "medium") == "high" else median
-        minutes = math.ceil(rate * max(1.0, (size or med_lines) / med_lines) / 60
-                            + (0 if key == "planner" else EST_CHECK_MIN))
-        note = (f"{key}: {runs} runs, median {median / 60:.1f} min, p75 {p75 / 60:.1f} min, {med_lines:.0f} lines"
-                if has_ledger else f"{key}: no ledger, EST_DEFAULT_S {EST_DEFAULT_S} s, EST_REF_LINES "
-                                   f"{EST_REF_LINES} lines")
-        print(f"Phase {n}  {name}  ~{size if size else '?'} lines  {minutes} min  ({note})")
-        waits, unknown = est_after(phase_text)
-        lints += [f"Phase {n} After: {item!r} names no phase; that wait is ignored" for item in unknown]
-        phases.append({"n": n, "name": name, "key": key, "size": size, "lines": med_lines, "minutes": minutes,
-                       "waits": waits, "files": parse_files(phase_text), "start": None, "finish": None})
-        if not has_ledger and key not in no_ledger:
-            no_ledger.append(key)
-        if size is None:
-            lints.append(f"Phase {n} has no Size: line; the estimate assumes {med_lines:.0f} lines")
-        elif size > 3 * med_lines:
-            lints.append(f"Phase {n} (~{size} lines) is over 3x the median {med_lines:.0f} lines; split it")
-        elif key != "planner" and size <= 60:
-            lints.append(f"Phase {n} (~{size} lines) is tier S: 60 lines or fewer in one executor phase; merge it")
-    if not phases:
-        print("ESTIMATE LINT: the plan has no `## Phase` heading")
-        return 2
-    lints += [f"no ledger reference for {key}: EST_DEFAULT_S and EST_REF_LINES assumed" for key in no_ledger]
-    lints += [f"Phase {p['n']} waits for Phase {w} with no reason" for p in phases for w, why in p["waits"] if not why]
-    by_num = {p["n"]: p for p in phases}
+def phase_estimate(n, phase_text, index):
+    """(row, lints) of one phase, its line printed: its minutes are the ledger's figure for its executor, scaled by its
+    Size: line."""
+    name = parse_executor(phase_text) or "planner"
+    key = "planner" if name in ("planner", "session", "implementer") else name   # the session's own phases
+    median, p75, med_lines, runs, has_ledger = est_stats(key, index)
+    med_lines = med_lines or EST_REF_LINES
+    size = plan_number(phase_text, "Size")
+    rate = p75 if parse_word(phase_text, "Risk", ("low", "medium", "high"), "medium") == "high" else median
+    minutes = math.ceil(rate * max(1.0, (size or med_lines) / med_lines) / 60
+                        + (0 if key == "planner" else EST_CHECK_MIN))
+    note = (f"{key}: {runs} runs, median {median / 60:.1f} min, p75 {p75 / 60:.1f} min, {med_lines:.0f} lines"
+            if has_ledger else f"{key}: no ledger, EST_DEFAULT_S {EST_DEFAULT_S} s, EST_REF_LINES "
+                               f"{EST_REF_LINES} lines")
+    print(f"Phase {n}  {name}  ~{size if size else '?'} lines  {minutes} min  ({note})")
+    waits, unknown = est_after(phase_text)
+    lints = [f"Phase {n} After: {item!r} names no phase; that wait is ignored" for item in unknown]
+    if size is None:
+        lints.append(f"Phase {n} has no Size: line; the estimate assumes {med_lines:.0f} lines")
+    elif size > 3 * med_lines:
+        lints.append(f"Phase {n} (~{size} lines) is over 3x the median {med_lines:.0f} lines; split it")
+    elif key != "planner" and size <= 60:
+        lints.append(f"Phase {n} (~{size} lines) is tier S: 60 lines or fewer in one executor phase; merge it")
+    return {"n": n, "name": name, "key": key, "ledger": has_ledger, "minutes": minutes, "waits": waits,
+            "files": parse_files(phase_text), "start": None, "finish": None}, lints
+
+
+def wait_lints(phases, by_num):
+    """What is wrong with the plan's After: lines: a wait with no reason, on no phase, on itself or in a cycle."""
+    lints = [f"Phase {p['n']} waits for Phase {w} with no reason" for p in phases for w, why in p["waits"] if not why]
     lints += [f"Phase {p['n']} After: Phase {w} is not a phase of this plan; that wait is ignored"
               for p in phases for w, _ in p["waits"] if w not in by_num]
     lints += [f"Phase {p['n']} After: waits for itself; that wait is ignored"
@@ -160,16 +150,25 @@ def cmd_estimate(args):
     for p in phases:
         if p["n"] not in seen:
             walk(p["n"], [p["n"]])
-    lints += [f"Phases {' → '.join(str(n) for n in c)} wait on each other in a cycle; the estimate ignores the "
-              "wait that closes it" for c in cycles]
+    return lints + [f"Phases {' → '.join(str(n) for n in c)} wait on each other in a cycle; the estimate ignores the "
+                    "wait that closes it" for c in cycles]
 
-    def finish(p, stack=()):                     # start = the latest finish of its waits; a cycle counts as 0
+
+def set_times(phases, by_num):
+    """Give each phase its start, the latest finish of its waits (a cycle counts as 0), and its finish."""
+    def finish(p, stack=()):
         if p["finish"] is None:
             waits = [by_num[w] for w, _ in p["waits"] if w in by_num and w != p["n"] and w not in stack]
             p["start"] = max([finish(q, stack + (p["n"],)) for q in waits], default=0)
             p["finish"] = p["start"] + p["minutes"]
         return p["finish"]
 
+    for p in phases:
+        finish(p)
+
+
+def shared_file_lints(phases, by_num):
+    """The pairs of phases that can run at once and both list a file."""
     def before(p, stack=()):                     # every phase this one waits for, directly or through others
         out = set()
         for w, _ in p["waits"]:
@@ -177,35 +176,27 @@ def cmd_estimate(args):
                 out |= {w} | before(by_num[w], stack + (p["n"],))
         return out
 
-    for p in phases:
-        finish(p)
-    order = {p["n"]: before(p) for p in phases}
+    order, lints = {p["n"]: before(p) for p in phases}, []
     for i, a in enumerate(phases):
         for b in phases[i + 1:]:
             shared = est_shared(a["files"], b["files"])
             if shared and a["n"] not in order[b["n"]] and b["n"] not in order[a["n"]]:   # no After: orders them
                 lints.append(f"Phases {a['n']} and {b['n']} can run at once and both list {', '.join(shared)}")
-    session = math.ceil(sum(p["minutes"] for p in phases if p["key"] == "planner")
-                        + EST_CHECK_MIN * sum(1 for p in phases if p["key"] != "planner"))
-    end = min(phases, key=lambda p: (-p["finish"], est_order(p["n"])))            # ties: the lower phase number
-    chain = [end]
-    while True:                                                                  # the chain to the latest finish
+    return lints
+
+
+def critical_path(phases, by_num):
+    """The chain of phases, each waiting for the one before it, that ends at the latest finish."""
+    chain = [min(phases, key=lambda p: (-p["finish"], est_order(p["n"])))]       # ties: the lower phase number
+    while True:
         waits = [by_num[w] for w, _ in chain[-1]["waits"] if w in by_num]
         nxt = min(waits, key=lambda q: (-q["finish"], est_order(q["n"]))) if waits else None
         if nxt is None or nxt in chain or nxt["finish"] != chain[-1]["start"]:
-            break
+            return chain[::-1]
         chain.append(nxt)
-    chain.reverse()
-    path = sum(p["minutes"] for p in chain)
-    tier = re.search(r"^Tier:\s*([SML])\b", text, re.M | re.I)
-    final = EST_FINAL_MIN[tier.group(1).upper()] if tier else EST_FINAL_MIN["M"]
-    eta = max(path, session) + final
-    plan_eta = plan_number(text, "ETA")
-    if plan_eta and abs(plan_eta - eta) > 0.25 * eta:
-        lints.append(f"the plan says ETA {plan_eta} min; computed {eta} min")
-    for line in lints:
-        print(f"ESTIMATE LINT: {line}")
-    print("PASSES")
+
+
+def print_lanes(phases, by_num):
     lanes = []
     for p in sorted(phases, key=lambda p: (p["start"], est_order(p["n"]))):
         waits = [by_num[w] for w, _ in p["waits"] if w in by_num and w != p["n"]]
@@ -217,6 +208,43 @@ def cmd_estimate(args):
             lane.append(p)
     for lane in lanes:
         print(" ──> ".join(f"Phase {p['n']} {p['name']} {p['minutes']} min" for p in lane))
+
+
+def cmd_estimate(args):
+    """--estimate: minutes per phase from the run ledger, the lanes, the critical path, the session lane and the ETA
+    (stored on the plan's ticket in drift.json for the drift gate), with ESTIMATE LINT lines."""
+    repo = repo_root(args.repo or os.getcwd())
+    _plan, plan_rel, text = read_plan(repo, args.plan)
+    print(f"ESTIMATE {plan_rel}")
+    index, lints, phases = est_index(), [], []
+    approved = approval_text(text)                                     # the reading the approval and the run use
+    for n in dict.fromkeys(key for key, _, _ in phase_spans(approved)):
+        row, found = phase_estimate(n, extract_phase(approved, n), index)
+        phases.append(row)
+        lints += found
+    if not phases:
+        print("ESTIMATE LINT: the plan has no `## Phase` heading")
+        return 2
+    lints += [f"no ledger reference for {key}: EST_DEFAULT_S and EST_REF_LINES assumed"
+              for key in dict.fromkeys(p["key"] for p in phases if not p["ledger"])]
+    by_num = {p["n"]: p for p in phases}
+    lints += wait_lints(phases, by_num)
+    set_times(phases, by_num)
+    lints += shared_file_lints(phases, by_num)
+    session = math.ceil(sum(p["minutes"] for p in phases if p["key"] == "planner")
+                        + EST_CHECK_MIN * sum(1 for p in phases if p["key"] != "planner"))
+    chain = critical_path(phases, by_num)
+    path = sum(p["minutes"] for p in chain)
+    tier = re.search(r"^Tier:\s*([SML])\b", text, re.M | re.I)
+    final = EST_FINAL_MIN[tier.group(1).upper()] if tier else EST_FINAL_MIN["M"]
+    eta = max(path, session) + final
+    plan_eta = plan_number(text, "ETA")
+    if plan_eta and abs(plan_eta - eta) > 0.25 * eta:
+        lints.append(f"the plan says ETA {plan_eta} min; computed {eta} min")
+    for line in lints:
+        print(f"ESTIMATE LINT: {line}")
+    print("PASSES")
+    print_lanes(phases, by_num)
     print(f"CRITICAL PATH: {' → '.join(str(p['n']) for p in chain)} = {path} min; session lane {session} min; "
           f"final revision {final} min")
     print(f"ETA: {eta} min, lands at {time.strftime('%H:%M', time.localtime(time.time() + 60 * eta))} local")
@@ -339,6 +367,170 @@ def report_overrides(repo, root, runs, changed, covered):
     return out or ["none"]
 
 
+def waiting_runs(root, records, der):
+    """The runs that keep the report waiting. The report is the final record of every run of the plan: a run still open,
+    or ended with no verdict, blocks it until a verdict or --abort clears the run. On a governed ticket a superseded run
+    that ended without a verdict is history (listed under Superseded attempts), not a wait."""
+    out = []
+    for state, meta in records:
+        rid = _flat(meta.get("run_id") or state.get("run_id") or "?")
+        if not counted_run(root, state, meta):
+            continue
+        if der is not None and meta and not meta.get("verdict") and superseded(state, der):
+            continue
+        if run_open(root / rid):
+            out.append(f"{rid} is open (no --end yet)")
+        elif not meta.get("verdict"):
+            out.append(f"{rid} has no verdict")
+    return out + [(f"{rid} has an unreadable state.json (still starting, or damaged: "
+                   f"--abort {rid} once no executor runs it)") for rid in unreadable_runs(root)]
+
+
+def settled_prs(repo, root, base):
+    """(prs, tips, covered): the PRs that hold the plan's commits, each one's current head, settled as --pr-status
+    settles it (a finding is open there or not), and the runs whose reviews the newest judgment of a PR stands for,
+    while it says REVIEWED for that head."""
+    prs, tips, covered = report_prs(repo, root, base), {}, set()
+    for n, s in prs:
+        tips[n, s] = settle_pr_head(repo, n, s or None, "headRefOid", lambda _i: pr_current_head(repo, n, s, "report"),
+                                    fatal=False)
+        judged = [e for e in pr_evaluations(root, n, s) if e.get("word") in ("REVIEWED", "UNREVIEWED", "FINDINGS OPEN")]
+        if judged and judged[-1]["word"] == "REVIEWED" and judged[-1].get("head") == tips[n, s][0]:
+            covered |= set(judged[-1].get("runs") or [])
+    return prs, tips, covered
+
+
+def phase_row(number, records, changed, der):
+    """The table cells of a phase with runs: its latest run that is not superseded (a governed ticket's superseded
+    attempts are listed below the table)."""
+    current = [meta for state, meta in records if der is None or not superseded(state, der)]
+    last = (current or [meta for _, meta in records])[-1]
+    # a verdict's row shows the acceptance results it judged (a later --grade does not replace them)
+    judged = bool(last.get("verdict") and "verdict_after_rc" in last)
+    after = (last["verdict_after_rc"] if judged
+             else last.get("acceptance_after_rc")) or []
+    after_nothing = (last.get("verdict_after_nothing_ran") if judged
+                     else last.get("acceptance_after_nothing_ran")) or []
+    graded = last.get("verdict_candidate") or last.get("candidate")
+    seen = [r for r in last.get("reviews") or []
+            if review_counts(r) and graded and r.get("candidate", graded) == graded]
+    return [str(number), _flat(last.get("name") or last.get("executor") or "-"), str(len(records)),
+            "PASS (phase changed since)" if number in changed else _flat(last.get("verdict") or "-"),
+            acceptance_tally(last, after, after_nothing)[1] if after else "-",
+            _flat(last.get("revision") or "-"), (graded or "-")[:12],
+            _flat(f"{seen[-1]['verdict']} ({seen[-1].get('reviewer') or '?'})") if seen else "none"]
+
+
+def phases_section(root, approved, runs, changed, der):
+    lines = ["## Phases", "",
+             "| Phase | Executor | Runs | Last verdict | Acceptance re-run | Revision | Candidate | Phase review |",
+             "|---|---|---|---|---|---|---|---|"]
+    numbers = list(dict.fromkeys(key for key, _, _ in phase_spans(approved)))
+    by_phase = {}
+    for state, meta in runs:
+        if counted_run(root, state, meta):
+            by_phase.setdefault(state.get("phase"), []).append((state, meta))
+    for number in numbers + [p for p in by_phase if p not in numbers]:
+        row = (phase_row(number, by_phase[number], changed, der) if by_phase.get(number) else
+               [str(number), parse_executor(extract_phase(approved, number)) or "-", "0", "-", "-", "-", "-", "-"])
+        lines.append("| " + " | ".join(row) + " |")
+    if not numbers and not by_phase:
+        lines.append("| - | - | 0 | - | - | - | - | - |")
+    if der is not None:
+        lines += ["", "## Superseded attempts", ""]
+        lines += [f"- phase {_flat(state.get('phase'))}: run {_flat(meta.get('run_id') or state.get('run_id'))} "
+                  f"(assignment {_flat(state.get('assignment'))} at instruction revision "
+                  f"{state.get('instruction_rev') or 0}, superseded by "
+                  f"{', '.join(der[state['assignment']]['decisions'][state.get('instruction_rev') or 0:])}): "
+                  f"{_flat(meta.get('verdict') or 'no verdict')}"
+                  for state, meta in runs if counted_run(root, state, meta) and superseded(state, der)] or ["none"]
+    return lines
+
+
+def test_lines_section(repo, base, plan_rel, approved):
+    stats = test_line_deltas(repo, base, plan_rel)
+    added, deleted = sum(a for a, _ in stats.values()), sum(d for _, d in stats.values())
+    tests_line = next((line.strip()[len("Tests:"):].strip() for line in approved.splitlines()
+                       if re.match(r"^tests:", line.strip(), re.I)), "")
+    lines = ["", "## Test lines", ""]
+    if stats:
+        lines += ["| Test file | + | - |", "|---|---|---|"] + \
+                 [f"| {_flat(p)} | {a} | {d} |" for p, (a, d) in sorted(stats.items())]
+        lines.append("")
+    return lines + [f"Total: +{added} -{deleted} lines; plan Tests: {tests_line or 'none'}"]
+
+
+def review_section(by_key):
+    """The findings of the plan's ledgers (`by_key`: {ledger key: findings}), counted per run and reviewer."""
+    counts = {}
+    for f in (f for findings in by_key.values() for f in findings):
+        group = counts.setdefault((_flat(f.get("run") or "-"), _flat(f.get("reviewer") or "-")),
+                                  dict.fromkeys(REVIEW_SEVERITIES, 0))
+        if str(f.get("severity") or "").upper() in group:
+            group[str(f.get("severity")).upper()] += 1
+    lines = ["", "## Review", "", f"Ledgers: {', '.join(by_key)}", ""]
+    if not counts:
+        return lines + ["none recorded"]
+    return lines + ["| Run | Reviewer | BLOCKER | HIGH | MEDIUM | NOTE |", "|---|---|---|---|---|---|"] + \
+        ["| " + " | ".join([run, reviewer] + [str(c[s]) for s in REVIEW_SEVERITIES]) + " |"
+         for (run, reviewer), c in counts.items()]
+
+
+def finding_outcomes(repo, root, prs, tips, by_key):
+    """(a line per BLOCKER, HIGH and clause finding of the PRs, the id() of each finding that is fixed at its PR's
+    head): the same rule as the status and the packets."""
+    outcomes, fixed_ids = [], set()
+    for n, s in prs:
+        heads = list(dict.fromkeys(e["head"] for e in pr_entries(root, n, s)))
+        tip, why, _info, gh_head, fetched = tips[n, s]
+        rnd = lambda h: heads.index(h) + 1 if h in heads else "?"
+        for f in by_key[pr_key(n, s)]:
+            g = pr_with_origin(root, f)             # a copy: the ledger entry `f` stays the key of fixed_ids
+            found = f"round {rnd(g.get('head'))}, head {str(g.get('head'))[:8]}, {_flat(f.get('reviewer'))}"
+            c = pr_finding_resolution(repo, g, tip) if tip else None
+            if c:
+                fixed_ids.add(id(f))
+            if str(f.get("severity") or "").upper() not in GATE_SEVERITIES:
+                continue
+            outcomes.append(f"- PR {n} {_flat(f.get('id'))} {_flat(f.get('severity'))}: {_trim(f.get('problem'))}. Found in "
+                            + found + (f"; closed in round {rnd(c.get('head'))}, head {str(c.get('head'))[:8]}, by review "
+                                       f"{_flat(c.get('run'))} ({_flat(c.get('reviewer'))}): {_trim(c.get('evidence'))}"
+                                       if c else "; still open" if tip else
+                                       f"; not judged: the PR's current head is {why} ({head_sources(n, gh_head, fetched)}); "
+                                       "listed as open"))
+    return outcomes, fixed_ids
+
+
+def open_items_section(open_items, text):
+    lines = ["", "## Open items for the DAT", ""]
+    lines += [f"- {_flat(f.get('id'))} {str(f.get('severity') or '').upper()} "
+              f"{_flat(f.get('path') or '')}:{f.get('line') if f.get('line') is not None else '-'}: "
+              f"{_trim(f.get('problem'))} (status {f.get('status')})" for f in open_items]
+    questions = [line for line in plan_section(text, "Open questions") if line.strip()]
+    if questions:
+        lines += ["", "Plan open questions:", ""] + questions
+    if not open_items and not questions:
+        lines.append("none recorded")
+    return lines
+
+
+def time_section(runs, entry, text):
+    wall = 0.0
+    timed = [(s.get("started") or 0, m.get("seconds") or 0) for s, m in runs]
+    if timed:
+        wall = max(t + secs for t, secs in timed) - min(t for t, _ in timed)
+    total = sum(secs for _, secs in timed)      # a duration that rounds to 0.0 leaves no overlap to measure
+    elapsed = entry.get("elapsed") if isinstance(entry.get("elapsed"), (int, float)) else wall
+    estimate = entry.get("estimate")
+    eta = estimate if isinstance(estimate, (int, float)) else plan_number(text, "ETA")
+    source = "computed" if isinstance(estimate, (int, float)) else "plan"
+    return ["", "## Time", "",
+            f"Elapsed {int(round(elapsed / 60))} min against ETA {eta:g} min ({source})" if eta
+            else f"Elapsed {int(round(elapsed / 60))} min; the plan has no ETA: line",
+            f"Concurrency: {total / wall:.2f}" if wall > 0 else
+            "Concurrency: 1.00" if timed else "Concurrency: none (no run of the plan)"]
+
+
 def cmd_report(args):
     """--report: write <runs root>/reports/REPORT_<ticket>-<ticket id>.md from recorded data (phases, the plan's Test
     plan, test lines, reviews, open items, time against the ETA, concurrency) and close the ticket: the drift clock
@@ -353,24 +545,7 @@ def cmd_report(args):
     runs = plan_run_records(root, tid, plan_rel)
     approved, rev = ticket_approved(root, tid, text)
     der = derive(root, tid) if governed(approved) or ticket_governed(root, tid, text) else None
-    # The report is the final record of every run of the plan: a run still open, or ended with no verdict, blocks it
-    # until a verdict or --abort clears the run. On a governed ticket a superseded run that ended without a verdict is
-    # history (listed under Superseded attempts), not a wait.
-    def waiting_runs(records, der):
-        out = []
-        for state, meta in records:
-            rid = _flat(meta.get("run_id") or state.get("run_id") or "?")
-            if not counted_run(root, state, meta):
-                continue
-            if der is not None and meta and not meta.get("verdict") and superseded(state, der):
-                continue
-            if run_open(root / rid):
-                out.append(f"{rid} is open (no --end yet)")
-            elif not meta.get("verdict"):
-                out.append(f"{rid} has no verdict")
-        return out + [(f"{rid} has an unreadable state.json (still starting, or damaged: "
-                       f"--abort {rid} once no executor runs it)") for rid in unreadable_runs(root)]
-    waiting = waiting_runs(runs, der)
+    waiting = waiting_runs(root, runs, der)
     if waiting:
         die("REFUSED: --report needs every run of the plan closed: " + "; ".join(waiting)
             + ". Record --verdict PASS|FAIL for it, or --abort an open run; nothing was written.")
@@ -380,147 +555,30 @@ def cmd_report(args):
     entry = (load_drift(root).get("tickets") or {}).get(tid) or {}
     changed = {n: detail for n, (word, detail) in phase_states(root, approved, rev and rev["n"], runs, gov=der).items()
                if word == "CHANGED"}
-    # each PR's current head, settled as --pr-status settles it: a finding is open there or not, and the newest judgment
-    # of the PR stands for the reviews of its runs while it says REVIEWED for that head
-    prs, tips, covered = report_prs(repo, root, entry.get("base")), {}, set()
-    for n, s in prs:
-        tips[n, s] = settle_pr_head(repo, n, s or None, "headRefOid", lambda _i: pr_current_head(repo, n, s, "report"),
-                                    fatal=False)
-        judged = [e for e in pr_evaluations(root, n, s) if e.get("word") in ("REVIEWED", "UNREVIEWED", "FINDINGS OPEN")]
-        if judged and judged[-1]["word"] == "REVIEWED" and judged[-1].get("head") == tips[n, s][0]:
-            covered |= set(judged[-1].get("runs") or [])
+    prs, tips, covered = settled_prs(repo, root, entry.get("base"))
     lines = [f"# Test report: {ticket}", ""]
     lines += ["## Overrides", ""] + report_overrides(repo, root, runs, changed, covered) + [""]
-
-    lines += ["## Phases", "", "| Phase | Executor | Runs | Last verdict | Acceptance re-run | Revision | Candidate | Phase review |",
-              "|---|---|---|---|---|---|---|---|"]
-    numbers = list(dict.fromkeys(key for key, _, _ in phase_spans(approved)))
-    by_phase = {}
-    for state, meta in runs:
-        if counted_run(root, state, meta):
-            by_phase.setdefault(state.get("phase"), []).append((state, meta))
-    for number in numbers + [p for p in by_phase if p not in numbers]:
-        metas = [meta for _, meta in by_phase.get(number) or []]
-        if metas:
-            # the row is the phase's latest run that is not superseded (a governed ticket's superseded attempts are
-            # listed below the table)
-            current = [meta for state, meta in by_phase[number] if der is None or not superseded(state, der)]
-            last = (current or metas)[-1]
-            # a verdict's row shows the acceptance results it judged (a later --grade does not replace them)
-            judged = bool(last.get("verdict") and "verdict_after_rc" in last)
-            after = (last["verdict_after_rc"] if judged
-                     else last.get("acceptance_after_rc")) or []
-            after_nothing = (last.get("verdict_after_nothing_ran") if judged
-                             else last.get("acceptance_after_nothing_ran")) or []
-            graded = last.get("verdict_candidate") or last.get("candidate")
-            seen = [r for r in last.get("reviews") or []
-                    if review_counts(r) and graded and r.get("candidate", graded) == graded]
-            row = [str(number), _flat(last.get("name") or last.get("executor") or "-"), str(len(metas)),
-                   "PASS (phase changed since)" if number in changed else _flat(last.get("verdict") or "-"),
-                   acceptance_tally(last, after, after_nothing)[1] if after else "-",
-                   _flat(last.get("revision") or "-"), (graded or "-")[:12],
-                   _flat(f"{seen[-1]['verdict']} ({seen[-1].get('reviewer') or '?'})") if seen else "none"]
-        else:
-            row = [str(number), parse_executor(extract_phase(approved, number)) or "-", "0", "-", "-", "-", "-", "-"]
-        lines.append("| " + " | ".join(row) + " |")
-    if not numbers and not by_phase:
-        lines.append("| - | - | 0 | - | - | - | - | - |")
-    if der is not None:
-        lines += ["", "## Superseded attempts", ""]
-        lines += [f"- phase {_flat(state.get('phase'))}: run {_flat(meta.get('run_id') or state.get('run_id'))} "
-                  f"(assignment {_flat(state.get('assignment'))} at instruction revision "
-                  f"{state.get('instruction_rev') or 0}, superseded by "
-                  f"{', '.join(der[state['assignment']]['decisions'][state.get('instruction_rev') or 0:])}): "
-                  f"{_flat(meta.get('verdict') or 'no verdict')}"
-                  for state, meta in runs if counted_run(root, state, meta) and superseded(state, der)] or ["none"]
-
+    lines += phases_section(root, approved, runs, changed, der)
     lines += ["", "## Test plan", ""] + (plan_section(approved, "Test plan") or ["none in the plan"])
-
-    stats = test_line_deltas(repo, entry.get("base") or "HEAD", plan_rel)
-    added, deleted = sum(a for a, _ in stats.values()), sum(d for _, d in stats.values())
-    tests_line = next((line.strip()[len("Tests:"):].strip() for line in approved.splitlines()
-                       if re.match(r"^tests:", line.strip(), re.I)), "")
-    lines += ["", "## Test lines", ""]
-    if stats:
-        lines += ["| Test file | + | - |", "|---|---|---|"] + \
-                 [f"| {_flat(p)} | {a} | {d} |" for p, (a, d) in sorted(stats.items())]
-        lines.append("")
-    lines.append(f"Total: +{added} -{deleted} lines; plan Tests: {tests_line or 'none'}")
+    lines += test_lines_section(repo, entry.get("base") or "HEAD", plan_rel, approved)
 
     legacy = [ledger_key({"plan": plan_rel})] if any(not st.get("ticket") for st, _ in runs) else []   # 3.0.x runs' ledger
-    keys = [ledger_key({"plan": plan_rel, "ticket": tid})] + legacy + [pr_key(n, s) for n, s in prs]
-    by_key = {key: [f for f in load_ledger(root, key)["findings"] if isinstance(f, dict)] for key in keys}
-    findings = [f for key in keys for f in by_key[key]]
-    counts = {}
-    for f in findings:
-        group = counts.setdefault((_flat(f.get("run") or "-"), _flat(f.get("reviewer") or "-")),
-                                  dict.fromkeys(REVIEW_SEVERITIES, 0))
-        if str(f.get("severity") or "").upper() in group:
-            group[str(f.get("severity")).upper()] += 1
-    lines += ["", "## Review", "", f"Ledgers: {', '.join(keys)}", ""]
-    if counts:
-        lines += ["| Run | Reviewer | BLOCKER | HIGH | MEDIUM | NOTE |", "|---|---|---|---|---|---|"] + \
-                 ["| " + " | ".join([run, reviewer] + [str(c[s]) for s in REVIEW_SEVERITIES]) + " |"
-                  for (run, reviewer), c in counts.items()]
-    else:
-        lines.append("none recorded")
-
-    outcomes, fixed_ids = [], set()
-    for n, s in prs:
-        heads, pr_ents = [], pr_entries(root, n, s)
-        for e in pr_ents:
-            if e["head"] not in heads:
-                heads.append(e["head"])
-        tip, why, _info, gh_head, fetched = tips[n, s]
-        rnd = lambda h: heads.index(h) + 1 if h in heads else "?"
-        for f in by_key[pr_key(n, s)]:
-            g = pr_with_origin(root, f)             # a copy: the ledger entry `f` stays the key of fixed_ids
-            found = f"round {rnd(g.get('head'))}, head {str(g.get('head'))[:8]}, {_flat(f.get('reviewer'))}"
-            c = pr_finding_resolution(repo, g, tip) if tip else None   # the same rule as the status and the packets
-            if c:
-                fixed_ids.add(id(f))
-            if str(f.get("severity") or "").upper() not in GATE_SEVERITIES:
-                continue
-            outcomes.append(f"- PR {n} {_flat(f.get('id'))} {_flat(f.get('severity'))}: {_trim(f.get('problem'))}. Found in "
-                            + found + (f"; closed in round {rnd(c.get('head'))}, head {str(c.get('head'))[:8]}, by review "
-                                       f"{_flat(c.get('run'))} ({_flat(c.get('reviewer'))}): {_trim(c.get('evidence'))}"
-                                       if c else "; still open" if tip else
-                                       f"; not judged: the PR's current head is {why} ({head_sources(n, gh_head, fetched)}); "
-                                       "listed as open"))
+    by_key = {key: [f for f in load_ledger(root, key)["findings"] if isinstance(f, dict)]
+              for key in [ledger_key({"plan": plan_rel, "ticket": tid})] + legacy + [pr_key(n, s) for n, s in prs]}
+    lines += review_section(by_key)
+    outcomes, fixed_ids = finding_outcomes(repo, root, prs, tips, by_key)
     if outcomes:
         lines += ["", "## Finding outcomes", ""] + outcomes
-    open_items = [f for f in findings if f.get("status") in ("open", "note") and id(f) not in fixed_ids]
-    lines += ["", "## Open items for the DAT", ""]
-    lines += [f"- {_flat(f.get('id'))} {str(f.get('severity') or '').upper()} "
-              f"{_flat(f.get('path') or '')}:{f.get('line') if f.get('line') is not None else '-'}: "
-              f"{_trim(f.get('problem'))} (status {f.get('status')})" for f in open_items]
-    questions = [line for line in plan_section(text, "Open questions") if line.strip()]
-    if questions:
-        lines += ["", "Plan open questions:", ""] + questions
-    if not open_items and not questions:
-        lines.append("none recorded")
-
-    wall = 0.0
-    timed = [(s.get("started") or 0, m.get("seconds") or 0) for s, m in runs]
-    if timed:
-        wall = max(t + secs for t, secs in timed) - min(t for t, _ in timed)
-    total = sum(secs for _, secs in timed)      # a duration that rounds to 0.0 leaves no overlap to measure
-    elapsed = entry.get("elapsed") if isinstance(entry.get("elapsed"), (int, float)) else wall
-    estimate = entry.get("estimate")
-    eta = estimate if isinstance(estimate, (int, float)) else plan_number(text, "ETA")
-    source = "computed" if isinstance(estimate, (int, float)) else "plan"
-    lines += ["", "## Time", ""]
-    lines.append(f"Elapsed {int(round(elapsed / 60))} min against ETA {eta:g} min ({source})" if eta
-                 else f"Elapsed {int(round(elapsed / 60))} min; the plan has no ETA: line")
-    lines.append(f"Concurrency: {total / wall:.2f}" if wall > 0 else
-                 "Concurrency: 1.00" if timed else "Concurrency: none (no run of the plan)")
+    lines += open_items_section([f for findings in by_key.values() for f in findings
+                                 if f.get("status") in ("open", "note") and id(f) not in fixed_ids], text)
+    lines += time_section(runs, entry, text)
 
     out = root / "reports" / f"REPORT_{ticket}-{tid[:8]}.md"
     out.parent.mkdir(parents=True, exist_ok=True)
     with decision_lock(root):     # run registration and decisions take this lock: the final check and the close are one step
         now = plan_run_records(root, tid, plan_rel)
         der_now = derive(root, tid) if der is not None else None
-        late = waiting_runs(now, der_now) or (
+        late = waiting_runs(root, now, der_now) or (
             [f"{len(now) - len(runs)} run(s) started since the scan"] if len(now) != len(runs) else [])
         if late:
             die("REFUSED: --report needs every run of the plan closed: " + "; ".join(late)

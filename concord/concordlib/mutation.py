@@ -1,5 +1,6 @@
 """Opt-in mutation testing of a run's changed lines (Python, C and C++) in a grading copy of its candidate."""
 import ast
+import contextlib
 import hashlib
 import json
 import os
@@ -347,206 +348,191 @@ def mutant_outcome(rc, expect):
     return None if rc == 0 else "killed"
 
 
+def change_mutants(repo, meta, limit):
+    """C/C++ text operators and Python AST mutants on the lines the run changed from its start tree to its candidate,
+    sampled with seed 0. Returns (the sample, how many there are)."""
+    candidates = []
+    start_tree, cand = stored_trees(repo, meta)
+    for f in review_files(repo, meta):
+        is_cpp, is_py = os.path.splitext(f)[1].lower() in C_SOURCE_EXTS, f.endswith(".py")
+        if not (is_cpp or is_py) or TEST_PATH.search(f) or _mutant_left_out(repo, f):
+            continue
+        blob = run_git(["cat-file", "blob", f"{cand}:{f}"], repo, text=False)
+        try:
+            text = blob.stdout.decode("utf-8") if blob.returncode == 0 else None
+        except UnicodeDecodeError:
+            text = None
+        if text is None:
+            continue
+        diff = run_git(["--literal-pathspecs", "diff", "-U0", *OPAQUE_DIFF, start_tree, cand, "--", f], repo,
+                       text=False)
+        ranges = diff_hunks(diff.stdout.decode("utf-8", errors="backslashreplace")).get(f, [])
+        candidates += [{**c, "path": f} for c in
+                       (c_mutation_candidates(text, ranges) if is_cpp else mutation_candidates(text, ranges))]
+    total = len(candidates)
+    return [candidates[i] for i in sorted(random.Random(0).sample(range(total), min(limit, total)))], total
+
+
+class MutantCopy:
+    """The grading copy that each mutant is written to, graded in and taken back from."""
+
+    def __init__(self, work, build, timeout):
+        self.work, self.build, self.timeout = work, build, timeout
+        self.originals, self.last_end = {}, time.time()
+
+    def run(self, cmd):
+        rc = run_check(cmd, self.work, self.timeout)[0]
+        self.last_end = time.time()
+        return rc
+
+    def prove(self, checks):
+        """Each check must give its expected result on the unmutated copy, or grading is meaningless. The build goes
+        first: the acceptance may need the build's output, which a clean copy lacks. The build command owns
+        configuration and build, so it must succeed on a clean copy before any acceptance runs."""
+        if self.build and (rc := self.run(self.build)) != 0:
+            die(f"the build command fails on the unmutated copy (exit {rc}): {self.build}; it must "
+                "configure and build from a clean copy", code=2)
+        for cmd, expect in checks:
+            rc = self.run(cmd)
+            if mutant_outcome(rc, expect) is None:
+                continue
+            if expect == "green":
+                die(f"the unmutated copy fails {cmd} (exit {rc})", code=2)
+            die(f"the unmutated copy does not give the expected red result for {cmd} (exit {rc}): a command marked "
+                "(fails until must fail as a test does, not exit 0, 124, 126 or 127, or end by a signal other "
+                "than an abort", code=2)
+
+    def grade(self, checks):
+        """stillborn (build fails), else the outcome of the first check whose exit code is not its expected result
+        (invalid, timeout or killed), else survived."""
+        if self.build and self.run(self.build) != 0:
+            return "stillborn"
+        return next(filter(None, (mutant_outcome(self.run(c), expect) for c, expect in checks)), "survived")
+
+    def original(self, f):
+        if f not in self.originals:
+            self.originals[f] = (self.work / f).read_bytes()
+        return self.originals[f]
+
+    def write(self, f, data):
+        (self.work / f).write_bytes(data)
+        with contextlib.suppress(OSError):
+            os.utime(self.work / f, (time.time() + 2,) * 2)
+
+    def mutate(self, f, mutated, checks):
+        """Write the mutant to the copy, grade, then restore the original bytes and hash-check (exit 3)."""
+        if os.path.realpath(str(self.work / f)) != os.path.join(os.path.realpath(str(self.work)), *Path(f).parts):
+            die(f"--mutate: {f} resolves outside the isolated copy", code=2)
+        original = self.original(f)
+        # Leave the whole second the previous command in the copy ended in, so the build dates its output in a
+        # later second than the previous build's (make compares mtimes to the second).
+        while int(time.time()) <= int(self.last_end):
+            time.sleep(0.05)
+        try:
+            self.write(f, mutated)
+            return self.grade(checks)
+        finally:
+            with contextlib.suppress(OSError):
+                self.write(f, original)
+            if file_hash(self.work / f) != hashlib.sha256(original).hexdigest():
+                die(f"{f} in the isolated copy was not restored to its original bytes", code=3)
+
+
+def locate(data, m):
+    """Where a listed mutant's old text stands in the file's bytes, as (offset, None), or (None, why it is skipped)."""
+    old, positions, start = m["old"].encode("utf-8"), [], 0
+    while (idx := data.find(old, start)) >= 0:
+        positions.append(idx)
+        start = idx + len(old)
+    n, occ = len(positions), m.get("occ")
+    if n == 0:
+        return None, "old text not found"
+    if occ is None and n > 1:
+        return None, f"old text occurs {n} times (give occ)"
+    if occ is not None and n < occ:
+        return None, f"occ {occ} but the text occurs {n} times"
+    return positions[(occ or 1) - 1], None
+
+
+def grade_listed(copy, mutants, acceptance):
+    """Grade the planner-listed mutants, each by its own check or by the acceptance commands: (results, skipped)."""
+    results, skipped = [], []
+    for m in mutants:
+        f, at, why = m["file"], None, "the file is not in the run's graded candidate"
+        if (copy.work / f).is_file():
+            data = copy.original(f)
+            at, why = locate(data, m)
+        if why:
+            skipped.append({"id": m["id"], "reason": why})
+            continue
+        mutated = data[:at] + m["new"].encode("utf-8") + data[at + len(m["old"].encode("utf-8")):]
+        result = copy.mutate(f, mutated, [(m["check"], "green")] if m.get("check") else acceptance)
+        results.append({"id": m["id"], "path": f, "line": data[:at].count(b"\n") + 1,
+                        "what": m.get("what", ""), "result": result})
+    return results, skipped
+
+
+def grade_sampled(copy, candidates, acceptance):
+    """Grade the sampled mutants of the change by the acceptance commands: (results, none skipped)."""
+    return [{**{k: c[k] for k in ("path", "line", "operator", "original", "mutated")},
+             "result": copy.mutate(c["path"], c["source"].encode("utf-8"), acceptance)} for c in candidates], []
+
+
+def print_mutation(run_id, args, results, skipped, total, count):
+    """The header, the notes, each mutant that tells something and each skipped one."""
+    listed = args.mutants is not None
+    counts = ", ".join(f"{k} {count[k]}" for k in ("killed", "survived", "stillborn", "invalid")
+                       if k != "invalid" or count[k])
+    print(f"MUTATION {run_id}: {len(results)} mutants "
+          + (f"(listed in {args.mutants}), {counts}" if listed else f"(sampled from {total}, seed 0), {counts}")
+          + (f", skipped {len(skipped)}" if skipped else ""))
+    if not args.build:
+        print("note: without --build a mutant that does not compile counts as killed, not stillborn")
+    if count["invalid"]:
+        print("note: an invalid mutant's check could not run (exit 126 or 127), or a check expected red neither failed "
+              "as a test does nor passed; it tells nothing")
+    for r in results:
+        if r["result"] in ("survived", "stillborn", "invalid"):
+            what = f"{r['id']}: {r['what']}" if listed else f"{r['operator']}: {r['original']} -> {r['mutated']}"
+            print(f"{r['result'].upper()} {r['path']}:L{r['line']}: {what}")
+    for s in skipped:
+        print(f"SKIP {s['id']}: {s['reason']}")
+
+
 def mutate_isolated(args, repo, run_dir, run_id, meta, meta_path, acceptance, check_timeout):
     """Grade mutants in a grading copy of the run's recorded candidate (grading_copy, with the run's pinned grading
     inputs): the live files and the run lock are untouched, so other work goes on meanwhile. --mutants grades
-    planner-listed mutants; otherwise C/C++ text operators and Python AST mutants on the lines the run changed from its
-    start tree to its candidate, sampled with seed 0. `acceptance` is [(command, expected result)]: each mutant runs
-    the commands in order and stops at the first whose exit code is not its expected result (mutant_outcome)."""
+    planner-listed mutants, else the change's own (change_mutants). `acceptance` is [(command, expected result)]: each
+    mutant runs the commands in order and stops at the first whose exit code is not its expected result
+    (mutant_outcome)."""
     if (repo / "CMakeCache.txt").exists():
         die("--mutate cannot isolate an in-source CMake build (CMakeCache.txt at the repository root); configure "
             "it out of source (cmake -B build)", code=2)
-    listed = args.mutants is not None
-    build_cmd = args.build
-    total = 0
-
+    listed, total = args.mutants is not None, 0
     if listed:
         mutants = _load_mutants(args.mutants, repo)[:args.max]
-        candidates = None
     else:
-        candidates = []
-        start_tree, cand = stored_trees(repo, meta)
-        for f in review_files(repo, meta):
-            ext = os.path.splitext(f)[1].lower()
-            is_cpp = ext in C_SOURCE_EXTS
-            is_py = f.endswith(".py")
-            if (not is_cpp and not is_py) or TEST_PATH.search(f):
-                continue
-            if _mutant_left_out(repo, f):
-                continue
-            blob = run_git(["cat-file", "blob", f"{cand}:{f}"], repo, text=False)
-            try:
-                text = blob.stdout.decode("utf-8") if blob.returncode == 0 else None
-            except UnicodeDecodeError:
-                text = None
-            if text is None:
-                continue
-            diff = run_git(["--literal-pathspecs", "diff", "-U0", *OPAQUE_DIFF, start_tree, cand, "--", f], repo,
-                           text=False)
-            ranges = diff_hunks(diff.stdout.decode("utf-8", errors="backslashreplace")).get(f, [])
-            gen = c_mutation_candidates(text, ranges) if is_cpp else mutation_candidates(text, ranges)
-            for c in gen:
-                c["path"] = f
-                candidates.append(c)
-        total = len(candidates)
-        if not candidates:
+        mutants, total = change_mutants(repo, meta, args.max)
+        if not mutants:
             print(f"MUTATION {run_id}: no mutable Python lines in the change")
             _write_meta_mutation(meta_path, {"seed": 0, "max": args.max, "mode": "isolated",
                                  "candidates": 0, "sampled": [], "killed": 0, "survived": 0, "stillborn": 0,
                                  "skipped": []}, meta)
             return 0
-        k = min(args.max, total)
-        candidates = [candidates[i] for i in sorted(random.Random(0).sample(range(total), k))]
-
-    def bump(p):
-        t = time.time() + 2
-        try:
-            os.utime(p, (t, t))
-        except OSError:
-            pass
 
     def on_term(signum, frame):
         raise KeyboardInterrupt
 
-    work = realwork = None
-    old_term = signal.signal(signal.SIGTERM, on_term)
-    old_hup = signal.signal(signal.SIGHUP, on_term)
-    killed = survived = stillborn = invalid = 0
-    results, skipped = [], []
-    clock = {"last_end": time.time()}
-
-    def checked(cmd):
-        rc = run_check(cmd, work, check_timeout)[0]
-        clock["last_end"] = time.time()
-        return rc
-
-    def wait_next_second():
-        # Leave the whole second the previous command in the copy ended in, so the build dates its output in a
-        # later second than the previous build's (make compares mtimes to the second).
-        while int(time.time()) <= int(clock["last_end"]):
-            time.sleep(0.05)
-
-    def grade(checks):
-        """stillborn (build fails), else the outcome of the first check whose exit code is not its expected result
-        (invalid, timeout or killed), else survived."""
-        if build_cmd and checked(build_cmd) != 0:
-            return "stillborn"
-        for c, expect in checks:
-            result = mutant_outcome(checked(c), expect)
-            if result:
-                return result
-        return "survived"
-
-    def tally(result):
-        nonlocal killed, survived, stillborn, invalid
-        if result == "survived":
-            survived += 1
-        elif result == "stillborn":
-            stillborn += 1
-        elif result == "invalid":
-            invalid += 1
-        else:
-            killed += 1
-
+    old_term, old_hup = signal.signal(signal.SIGTERM, on_term), signal.signal(signal.SIGHUP, on_term)
     try:
         with grading_copy(repo, meta["candidate"], run_dir, meta.get("grading_inputs") or {}) as work:
-            realwork = os.path.realpath(str(work))
             print(f"note: mutating an isolated copy of the checkout ({work}); the live files are not touched")
             print(f"note: the copy holds the run's graded candidate {meta['candidate'][:12]} and its pinned grading "
                   "inputs, not the checkout's later edits")
-            clock["last_end"] = time.time()
-
-            # Setup on the unmutated copy: each check must give its expected result here or grading is meaningless.
-            # The build goes first: the acceptance may need the build's output, which a clean copy lacks. The build
-            # command owns configuration and build, so it must succeed on a clean copy before any acceptance runs.
-            if build_cmd:
-                build_rc = checked(build_cmd)
-                if build_rc != 0:
-                    die(f"the build command fails on the unmutated copy (exit {build_rc}): {build_cmd}; it must "
-                        "configure and build from a clean copy", code=2)
-            setup = list(acceptance)
-            if listed:
-                seen = set()
-                for m in mutants:
-                    c = m.get("check")
-                    if c and c not in seen:
-                        seen.add(c)
-                        setup.append((c, "green"))
-            for cmd, expect in setup:
-                rc = checked(cmd)
-                if mutant_outcome(rc, expect) is None:
-                    continue
-                if expect == "green":
-                    die(f"the unmutated copy fails {cmd} (exit {rc})", code=2)
-                die(f"the unmutated copy does not give the expected red result for {cmd} (exit {rc}): a command marked "
-                    "(fails until must fail as a test does, not exit 0, 124, 126 or 127, or end by a signal other "
-                    "than an abort", code=2)
-
-            originals = {}
-
-            def apply_and_grade(f, mutated_bytes, check_cmds):
-                """Write the mutant to the copy, grade, then restore the original bytes and hash-check (exit 3)."""
-                target = work / f
-                if os.path.realpath(str(target)) != os.path.join(realwork, *Path(f).parts):
-                    die(f"--mutate: {f} resolves outside the isolated copy", code=2)
-                if f not in originals:
-                    originals[f] = target.read_bytes()
-                orig_sha = hashlib.sha256(originals[f]).hexdigest()
-                wait_next_second()
-                try:
-                    target.write_bytes(mutated_bytes)
-                    bump(target)
-                    return grade(check_cmds)
-                finally:
-                    try:
-                        target.write_bytes(originals[f])
-                        bump(target)
-                    except OSError:
-                        pass
-                    if file_hash(target) != orig_sha:
-                        die(f"{f} in the isolated copy was not restored to its original bytes", code=3)
-
-            if listed:
-                for m in mutants:
-                    f = m["file"]
-                    if f not in originals and not (work / f).is_file():
-                        skipped.append({"id": m["id"], "reason": "the file is not in the run's graded candidate"})
-                        continue
-                    if f not in originals:
-                        originals[f] = (work / f).read_bytes()
-                    orig_bytes = originals[f]
-                    old_b, new_b = m["old"].encode("utf-8"), m["new"].encode("utf-8")
-                    positions, start = [], 0
-                    while True:
-                        idx = orig_bytes.find(old_b, start)
-                        if idx < 0:
-                            break
-                        positions.append(idx)
-                        start = idx + len(old_b)
-                    n, occ = len(positions), m.get("occ")
-                    if n == 0:
-                        skipped.append({"id": m["id"], "reason": "old text not found"})
-                        continue
-                    if occ is None and n > 1:
-                        skipped.append({"id": m["id"], "reason": f"old text occurs {n} times (give occ)"})
-                        continue
-                    if occ is not None and n < occ:
-                        skipped.append({"id": m["id"], "reason": f"occ {occ} but the text occurs {n} times"})
-                        continue
-                    at = positions[(occ or 1) - 1]
-                    line = orig_bytes[:at].count(b"\n") + 1
-                    mutated_bytes = orig_bytes[:at] + new_b + orig_bytes[at + len(old_b):]
-                    check_cmds = [(m["check"], "green")] if m.get("check") else acceptance
-                    result = apply_and_grade(f, mutated_bytes, check_cmds)
-                    tally(result)
-                    results.append({"id": m["id"], "path": f, "line": line,
-                                    "what": m.get("what", ""), "result": result})
-            else:
-                for cand in candidates:
-                    result = apply_and_grade(cand["path"], cand["source"].encode("utf-8"), acceptance)
-                    tally(result)
-                    results.append({"path": cand["path"], "line": cand["line"], "operator": cand["operator"],
-                                    "original": cand["original"], "mutated": cand["mutated"], "result": result})
+            copy = MutantCopy(work, args.build, check_timeout)
+            own = dict.fromkeys(m["check"] for m in mutants if m.get("check"))        # each listed mutant's own check
+            copy.prove([*acceptance, *((c, "green") for c in own)])
+            results, skipped = (grade_listed if listed else grade_sampled)(copy, mutants, acceptance)
     except KeyboardInterrupt:
         print(f"MUTATION {run_id}: interrupted; the isolated copy was removed")
         return 130
@@ -555,38 +541,12 @@ def mutate_isolated(args, repo, run_dir, run_id, meta, meta_path, acceptance, ch
     finally:
         signal.signal(signal.SIGTERM, old_term)
         signal.signal(signal.SIGHUP, old_hup)
-
-    counts = f"killed {killed}, survived {survived}, stillborn {stillborn}" + (f", invalid {invalid}" if invalid else "")
-    if listed:
-        run_count = killed + survived + stillborn + invalid
-        header = f"MUTATION {run_id}: {run_count} mutants (listed in {args.mutants}), {counts}"
-        if skipped:
-            header += f", skipped {len(skipped)}"
-        print(header)
-    else:
-        print(f"MUTATION {run_id}: {len(candidates)} mutants (sampled from {total}, seed 0), {counts}")
-    if not build_cmd:
-        print("note: without --build a mutant that does not compile counts as killed, not stillborn")
-    if invalid:
-        print("note: an invalid mutant's check could not run (exit 126 or 127), or a check expected red neither failed "
-              "as a test does nor passed; it tells nothing")
-    for r in results:
-        if r["result"] not in ("survived", "stillborn", "invalid"):
-            continue
-        tag = r["result"].upper()
-        if listed:
-            print(f"{tag} {r['path']}:L{r['line']}: {r['id']}: {r['what']}")
-        else:
-            print(f"{tag} {r['path']}:L{r['line']}: {r['operator']}: {r['original']} -> {r['mutated']}")
-    for s in skipped:
-        print(f"SKIP {s['id']}: {s['reason']}")
-
-    mutation = {"seed": 0, "max": args.max, "mode": "isolated", "killed": killed, "survived": survived,
-                "stillborn": stillborn, "invalid": invalid, "skipped": skipped, "sampled": results}
-    mutation["candidates"] = (killed + survived + stillborn + invalid) if listed else total
-    if listed:
-        mutation["listed"] = args.mutants
-    _write_meta_mutation(meta_path, mutation, meta)
+    words = [r["result"] if r["result"] in ("survived", "stillborn", "invalid") else "killed" for r in results]
+    count = {k: words.count(k) for k in ("killed", "survived", "stillborn", "invalid")}
+    print_mutation(run_id, args, results, skipped, total, count)
+    _write_meta_mutation(meta_path, {"seed": 0, "max": args.max, "mode": "isolated", **count, "skipped": skipped,
+                                     "sampled": results, "candidates": len(results) if listed else total,
+                                     **({"listed": args.mutants} if listed else {})}, meta)
     return 0
 
 
