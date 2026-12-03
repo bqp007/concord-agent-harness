@@ -3,7 +3,7 @@ import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 from .. import plan, rules
 from .load import (DRIFT_KEYS, HEADING, STATE_TONE, TICKET_ID, _read_text, anchor_id, counted_at, cutoff_of, exists_at,
@@ -50,6 +50,85 @@ class RunView:
     acceptance: Optional[Tuple[dict, list, list]] = None  # (record, results, nothing-ran flags) for loop_of
 
 
+def _start_facts(add: Callable[..., None], f: RunAtCutoff, state: dict, phase: Optional[str]) -> None:
+    start = ("state.json",)
+    add("started", "Started", fmt_time(f.started) if f.started is not None else
+        "unknown: the start state records no start time", start, "started")
+    add("session", "Session", "unknown: Concord 3.3.0 records no session for a run", start, "session")
+    add("parent", "Parent", "unknown: no parent run or session is recorded", start, "parent")
+    add("phase", "Phase", phase or "unknown: the start state records no phase", start, "phase")
+    name, model = state.get("name"), state.get("model")
+    executor = "unknown: the start state names no executor"
+    if isinstance(name, str) and name:
+        executor = name + (" (%s)" % model if isinstance(model, str) and model and model != name else "")
+    add("executor", "Executor", executor, start, "name")
+    repo = state.get("repo")
+    add("location", "Location", repo if isinstance(repo, str) and repo else
+        "unknown: the start state names no checkout", start, "repo")
+    rev, rev_hash = state.get("revision"), state.get("revision_hash")
+    revision = "unknown: the start state records no plan revision (Concord 3.0.x)"
+    if isinstance(rev_hash, str) and rev_hash:
+        revision = ("revision %s (%s)" % (int(num(rev)), rev_hash)) if num(rev) is not None else rev_hash
+    add("revision", "Plan revision", revision, start, "revision_hash")
+
+
+def _verdict_facts(add: Callable[..., None], f: RunAtCutoff, meta: dict) -> None:
+    when = ""
+    if f.verdict is True:
+        verdict = rules.verdict_word({"verdict": f.verdict_value, "forced": bool(meta.get("verdict_forced")),
+                                      "cause": f.cause})
+        given = num(meta.get("verdict_at"))
+        when = "given at %s" % fmt_time(given) if given is not None else ""
+    elif f.verdict is False:
+        verdict = "none recorded at the cutoff"
+    elif not f.meta_ok:
+        verdict = "unknown: meta.json cannot be read or names another run"
+    else:
+        verdict = "unknown at the cutoff: the verdict on record is not placed before it"
+    add("verdict", "Verdict", verdict, ("meta.json", "state.json"), "verdict", when)
+    note = meta.get("verdict_note") if f.verdict is True else None
+    if isinstance(note, str) and note.strip():
+        add("verdict_note", "Verdict note", note.strip(), ("meta.json",), "verdict_note")
+
+
+def _usage_facts(add: Callable[..., None], f: RunAtCutoff, meta: dict) -> None:
+    def value(key: str, shown: Callable[[float], str]) -> str:
+        if f.usage is True:
+            if key not in meta:
+                return "unknown: this closing record has no %s field (Concord 3.0.x)" % key
+            number = num(meta.get(key))
+            return shown(number) if number is not None else "unknown: not recorded"
+        if f.usage is None:
+            return "unknown at the cutoff: the close is not placed before it"
+        if f.meta_file is True:
+            return "unknown: meta.json cannot be read or names another run"
+        return "unknown: the run had not closed by the cutoff"
+
+    closing = ("meta.json", "state.json")
+    add("executor_cost", "Executor cost", value("executor_cost", lambda v: "$" + format(v, ".6g")), closing,
+        "executor_cost")
+    add("executor_tokens", "Executor tokens", value("executor_tokens", lambda v: str(int(v))), closing,
+        "executor_tokens")
+    frontier = ("unknown at the cutoff: frontier tokens are written with a verdict not placed before it"
+                if f.frontier is None else "none recorded at the cutoff")
+    if f.frontier is True:
+        frontier = str(int(num(meta.get("frontier_tokens"))))
+    add("frontier_tokens", "Frontier tokens", frontier, closing, "frontier_tokens")
+
+
+def _acceptance(run: RunFolder, f: RunAtCutoff) -> Optional[Tuple[dict, list, list]]:
+    """RunView.acceptance: the results that the verdict judged when it recorded its own, else the closing record's."""
+    if not f.meta_ok or not isinstance(run.meta, dict):
+        return None
+    if f.verdict is True and "verdict_after_rc" in run.meta:
+        codes, flags = run.meta["verdict_after_rc"], run.meta.get("verdict_after_nothing_ran")
+    elif f.meta_file is True:
+        codes, flags = run.meta.get("acceptance_after_rc"), run.meta.get("acceptance_after_nothing_ran")
+    else:
+        return None
+    return (run.meta, list(codes), list(flags or [])) if codes else None
+
+
 def run_view(run: RunFolder, f: RunAtCutoff) -> RunView:
     """The run as its session page shows it at the cutoff: its state and every fact the cutoff lets it show, each
     with its source record; a value that cannot be placed at or before the cutoff, or is not recorded, starts with
@@ -58,16 +137,15 @@ def run_view(run: RunFolder, f: RunAtCutoff) -> RunView:
     state = run.state if isinstance(run.state, dict) else {}
     meta = run.meta if f.meta_ok and isinstance(run.meta, dict) else {}
     kind = kind_of(run.run_id)
+    phase = state.get("phase")
+    phase = str(phase) if isinstance(phase, (int, str)) and not isinstance(phase, bool) and str(phase) else None
+    fallback = run.files[sorted(run.files)[0]] if run.files else run.path
     facts = []
 
-    def src(*names):
-        for name in names:
-            if name in run.files:
-                return run.files[name]
-        return run.files[sorted(run.files)[0]] if run.files else run.path
-
-    def add(name, label_, value, names, key="", when=""):
-        facts.append(Fact(name, label_, value, src(*names), key, when))
+    def add(name: str, label_: str, value: str, names: Tuple[str, ...], key: str = "", when: str = "") -> None:
+        """A fact from the first of the run's files `names` that exists, else from the run's first file."""
+        source = next((run.files[n] for n in names if n in run.files), fallback)
+        facts.append(Fact(name, label_, value, source, key, when))
 
     if slug == "not-launched":
         state_src = ("report.md",) if detail and detail == f.refusal else ("output.log",)
@@ -75,86 +153,17 @@ def run_view(run: RunFolder, f: RunAtCutoff) -> RunView:
         state_src = {"abort-recorded": ("aborted",), "open": ("state.json",),
                      "close-incomplete": ("meta.json", "report.md")}.get(slug, ("meta.json", "report.md", "state.json"))
     add("state", "State", label + (": " + detail if detail else ""), state_src, "", "; ".join(f.notes))
-    add("started", "Started", fmt_time(f.started) if f.started is not None else
-        "unknown: the start state records no start time", ("state.json",), "started")
-    add("session", "Session", "unknown: Concord 3.3.0 records no session for a run", ("state.json",), "session")
-    add("parent", "Parent", "unknown: no parent run or session is recorded", ("state.json",), "parent")
-    phase = state.get("phase")
-    phase = str(phase) if isinstance(phase, (int, str)) and not isinstance(phase, bool) and str(phase) else None
-    add("phase", "Phase", phase or "unknown: the start state records no phase", ("state.json",), "phase")
-    name, model = state.get("name"), state.get("model")
-    if isinstance(name, str) and name:
-        executor = name + (" (%s)" % model if isinstance(model, str) and model and model != name else "")
-    else:
-        executor = "unknown: the start state names no executor"
-    add("executor", "Executor", executor, ("state.json",), "name")
-    repo = state.get("repo")
-    add("location", "Location", repo if isinstance(repo, str) and repo else
-        "unknown: the start state names no checkout", ("state.json",), "repo")
-    rev, rev_hash = state.get("revision"), state.get("revision_hash")
-    if isinstance(rev_hash, str) and rev_hash:
-        revision = ("revision %s (%s)" % (int(num(rev)), rev_hash)) if num(rev) is not None else rev_hash
-    else:
-        revision = "unknown: the start state records no plan revision (Concord 3.0.x)"
-    add("revision", "Plan revision", revision, ("state.json",), "revision_hash")
-
-    if f.verdict is True:
-        verdict = rules.verdict_word({"verdict": f.verdict_value, "forced": bool(meta.get("verdict_forced")),
-                                      "cause": f.cause})
-        given = num(meta.get("verdict_at"))
-        verdict_when = "given at %s" % fmt_time(given) if given is not None else ""
-    elif f.verdict is False:
-        verdict, verdict_when = "none recorded at the cutoff", ""
-    elif not f.meta_ok:
-        verdict, verdict_when = "unknown: meta.json cannot be read or names another run", ""
-    else:
-        verdict, verdict_when = "unknown at the cutoff: the verdict on record is not placed before it", ""
-    add("verdict", "Verdict", verdict, ("meta.json", "state.json"), "verdict", verdict_when)
-    note = meta.get("verdict_note") if f.verdict is True else None
-    if isinstance(note, str) and note.strip():
-        add("verdict_note", "Verdict note", note.strip(), ("meta.json",), "verdict_note")
-
-    def usage_value(key, shown):
-        if f.usage is True:
-            if key not in meta:
-                return "unknown: this closing record has no %s field (Concord 3.0.x)" % key
-            value = num(meta.get(key))
-            return shown(value) if value is not None else "unknown: not recorded"
-        if f.usage is None:
-            return "unknown at the cutoff: the close is not placed before it"
-        if f.meta_file is True:
-            return "unknown: meta.json cannot be read or names another run"
-        return "unknown: the run had not closed by the cutoff"
-
-    add("executor_cost", "Executor cost", usage_value("executor_cost", lambda v: "$" + format(v, ".6g")),
-        ("meta.json", "state.json"), "executor_cost")
-    add("executor_tokens", "Executor tokens", usage_value("executor_tokens", lambda v: str(int(v))),
-        ("meta.json", "state.json"), "executor_tokens")
-    if f.frontier is True:
-        frontier = str(int(num(meta.get("frontier_tokens"))))
-    elif f.frontier is None:
-        frontier = "unknown at the cutoff: frontier tokens are written with a verdict not placed before it"
-    else:
-        frontier = "none recorded at the cutoff"
-    add("frontier_tokens", "Frontier tokens", frontier, ("meta.json", "state.json"), "frontier_tokens")
-
+    _start_facts(add, f, state, phase)
+    _verdict_facts(add, f, meta)
+    _usage_facts(add, f, meta)
     exists = f.exists is True or slug not in ("unknown", "absent")
     closed = f.report is True or f.meta_file is True
-    acceptance = None
-    if f.meta_ok and isinstance(run.meta, dict):
-        if f.verdict is True and "verdict_after_rc" in run.meta:     # the results the verdict judged, if any
-            if run.meta.get("verdict_after_rc"):
-                acceptance = (run.meta, list(run.meta.get("verdict_after_rc") or []),
-                              list(run.meta.get("verdict_after_nothing_ran") or []))
-        elif f.meta_file is True and run.meta.get("acceptance_after_rc"):
-            acceptance = (run.meta, list(run.meta.get("acceptance_after_rc") or []),
-                          list(run.meta.get("acceptance_after_nothing_ran") or []))
     return RunView(run_id=run.run_id, anchor=anchor_id("run-", run.run_id), kind=kind, phase_run=counted_at(kind, f),
                    phase=phase, slug=slug, label=label, detail=detail, tone=STATE_TONE.get(slug, "neutral"),
                    started=f.started, verdict=f.verdict_value if f.verdict is True else "", facts=facts,
                    report_excerpt=run.report_text if f.report is True else "",
                    prompt_excerpt=run.prompt_head if exists else "",
-                   output_excerpt=run.output_tail if closed or f.at_horizon else "", acceptance=acceptance)
+                   output_excerpt=run.output_tail if closed or f.at_horizon else "", acceptance=_acceptance(run, f))
 
 
 def _at_rev(state: dict) -> dict:
@@ -366,359 +375,315 @@ def parse_split(text: str) -> Optional[List[str]]:
     return children or None
 
 
-def project(records: Records, asked: float, now: float, cids: Optional[Dict[str, Optional[str]]] = None) -> Projection:
-    """The projection of `records` at the cutoff `asked` (epoch seconds); `now` is the time of the view, taken once.
-    cids: an optional {checkout path: checkout id or None} dict that keeps read_checkout_id results across calls (the
-    live view passes one per server, so a checkout id that appears while it runs is read after a restart); None
-    gives a new dict per call.
-    live = not records.snapshot: only live records may read a checkout (read_checkout_id, the plan file). Steps:
+class RecordsAtCutoff:
+    """The records of one projection, the cutoff that counts for it, and what a checkout may still be asked."""
 
-    1. horizon = horizon_of(records, now); cutoff, moved = cutoff_of(asked, horizon).
-    2. Tickets. Every drift["tickets"] entry (a dict, keyed by a TICKET_ID string) is a task: task_id the id, key
-       entry["key"], key_kind "ticket", plan entry["plan"], checkout entry["checkout"]. Every 3.0.x entry (a drift key
-       not in DRIFT_KEYS whose value is a dict with a str "plan"; the key is the checkout path) is a task too: when
-       live and read_checkout_id(path) gives an id, it is the ticket sha16(id + "::" + plan) (key id + "::" + plan,
-       key_kind "ticket"; when that ticket already exists, the 3.0.x entry is left out), else task_id sha16(legacy
-       key) with the legacy key path + "::" + plan and key_kind "3.0.x".
-    3. Runs. Each run's task: its start state's "ticket" when that is a TICKET_ID string; else, when the state holds
-       str "repo" and "plan": when live, the ticket sha16(read_checkout_id(repo) + "::" + plan) if that id can be read
-       (cache it per repo), else the 3.0.x task of the legacy key repo + "::" + plan; else the task "unmatched" (key
-       "", key_kind "unmatched", title "Runs whose start state names no ticket"). A run naming a task that step 2 did
-       not make creates it (plan and checkout from the state, title the plan path, key "" for a ticket id) with the
-       gap "drift.json holds no entry for this ticket (Concord removes a ticket whose checkout folder is gone)" for a
-       ticket id. f = place_run(run, cutoff, horizon); the run is left out when run_state(f) gives "absent", else
-       run_view(run, f) is its RunView.
-    4. A task exists at the cutoff when exists_at(times, cutoff, horizon) is True, where times are num() of its
-       revisions' "at", of the entry's "last" and "closed", of its closure times (step 5), and the "started" of each
-       of its runs (RunFolder state, kept or not). A task whose existence is unknown (None) is listed with the state
-       "unknown" and a gap saying why; only False would leave it out, and exists_at never proves absence. latest (the
-       last observation on the inbox) is the newest of those times, of its runs' verdict_at (verdict in force) and of
-       their abort markers' times (marker placed), at or before the cutoff (None when none is).
-    5. Closure: the values of entry["closed"], drift["reports"][checkout + "::" + plan] (for a ticket also with
-       os.path.realpath(checkout) when live), and drift["reports"][plan] (3.0.3 closed a plan in every checkout). The
-       task is "closed" when placed_at(num(value), cutoff, horizon) is True for any present value, else "open". A test
-       report file in records.reports whose name ends with "-" + task_id[:8] + ".md" is the fact "test_report" (its
-       file name, source that file) once placed_at(num(entry["closed"])) is True: --report writes it with the closure.
-    6. Mandate: the newest revision whose placed_at(num(at)) is True gives the plan text when its plan read exists in
-       records.plan_reads (fact "revision": "revision N (HASH), approved at TIME", source the plan read); an older
-       revision's text never stands in, and a missing plan read is named among the task's gaps. Else, when
-       placed_at(None) is True: the snapshot's plan file for the task (records.snapshot_plans[task_id]) or, when live,
-       os.path.join(checkout, plan) if that file exists (fact "mandate": "the plan file, read at the horizon", source
-       the file). Read it as UTF-8 text (errors="replace"); mandate_source is its path. title = plan_title(text) or
-       the plan path.
-    7. Phases: parse_phases(text); each phase's runs are the anchors of the task's RunViews with phase_run True and
-       phase == key, oldest first, and status the label of the newest of them. Split: parse_split(text) gives
-       "table" and its children; a text without a table gives "none"; no text gives "missing" (a child is never
-       invented).
-    8. Items. A FAIL: a RunView with phase_run True and verdict "FAIL" gives Item("fail-" + run_id, "fail", title
-       "Phase P: <its verdict fact's value>", run_id=run_id) with its verdict, verdict note and state facts; it is
-       resolved (open False, resolved_by) by a RunView of the same task and phase, started later, with phase_run True
-       and verdict "PASS". A DRIFT BLOCK: entry["level"] == "BLOCK" with placed_at(num(entry["last"])) True gives
-       Item("drift-block", "drift-block", "DRIFT BLOCK", True) with the fact "drift" (the level and the check time,
-       source drift.json); no record lifts it, so it stays open on a closed task, beside the closure. Items are
-       listed in the order of their runs (oldest first), the DRIFT BLOCK last.
-    9. Task facts, each with its source (drift.json for drift fields, else the newest run's state.json): "key",
-       "plan", "checkout", "state" (open, or closed with the closure time), "estimate" (entry["estimate"], for a
-       3.0.x task drift["estimates"][plan], in minutes, known only when placed_at(None) is True), "drift" (level and
-       check time when placed_at(num(last)) is True, else a value starting "unknown"), "test_report", and the
-       mandate's "revision" or "mandate" fact. A fact without a value starts with "unknown".
-    10. PR reviews: every PR-gate folder as pr_review_state gives it at the cutoff (a PR review is no run: no run
-       state, no phase credit; a folder with no time of its own is never shown as absent).
-    11. Gaps on the inbox: ("verifier-rejections", "Concord 3.3.0 records no verifier rejection: --plan-verdict
-       REVISE records nothing, so a rejected plan shows no item here."), ("sessions", "Concord 3.3.0 records no
-       session and no parent for a run, so each task's runs sit on one session page, unknown."), and
-       ("record-problems", the problems joined with "; ") when records.problems is not empty.
-    Order: tasks open first, then by latest (newest first, None last), then task_id; runs and PR reviews by
-    (started, run_id) with a missing start last. Every list and dict is built in a fixed order, so the same records
-    and cutoff give the same projection."""
-    live = not records.snapshot
-    horizon = horizon_of(records, now)
-    cutoff, moved = cutoff_of(asked, horizon)
-    drift = records.drift if isinstance(records.drift, dict) else {}
+    def __init__(self, records: Records, asked: float, now: float, cids: Optional[Dict[str, Optional[str]]]):
+        self.records = records
+        self.live = not records.snapshot            # only live records may read a checkout
+        self.horizon = horizon_of(records, now)
+        self.cutoff, self.moved = cutoff_of(asked, self.horizon)
+        self.drift = records.drift if isinstance(records.drift, dict) else {}
+        self.cids = {} if cids is None else cids
 
-    def drift_dict(key):
-        return drift[key] if isinstance(drift.get(key), dict) else {}
+    def placed(self, at: Optional[float]) -> Optional[bool]:
+        return placed_at(at, self.cutoff, self.horizon)
 
-    cids = {} if cids is None else cids
+    def section(self, name: str) -> dict:
+        """drift.json's object `name`; {} when it has none."""
+        return self.drift[name] if isinstance(self.drift.get(name), dict) else {}
 
-    def checkout_id(path):
-        if path not in cids:
-            cids[path] = read_checkout_id(path)
-        return cids[path]
+    def checkout_id(self, path: str) -> Optional[str]:
+        if not self.live:
+            return None
+        if path not in self.cids:
+            self.cids[path] = read_checkout_id(path)
+        return self.cids[path]
 
-    drafts = {}
 
-    def make(task_id, key, kind, plan, checkout, entry=None, legacy=False, gaps=()):
-        gaps = list(gaps)
-        if kind == "3.0.x":             # Q1: the page says when a task is grouped under the 3.0.x key
-            gaps.append("Grouped under the Concord 3.0.x key %s: its records name no ticket, and no checkout id can be "
-                        "read for %s (the checkout is gone, its concord-id is missing, or this is a records copy)."
-                        % (key, checkout or "its checkout"))
-        drafts[task_id] = {"id": task_id, "key": key, "kind": kind, "plan": plan, "checkout": checkout,
-                           "entry": entry if entry is not None else {}, "from_drift": entry is not None,
-                           "legacy": legacy, "gaps": gaps, "runs": [],
-                           "title": "Runs whose start state names no ticket" if kind == "unmatched" else plan}
+NO_ENTRY = "drift.json holds no entry for this ticket (Concord removes a ticket whose checkout folder is gone)"
 
-    # 2. Tickets
-    tickets = drift_dict("tickets")
+
+@dataclass
+class Draft:
+    """A task that drift.json or a start state names, before the cutoff decides what a page shows of it."""
+    task_id: str
+    key: str
+    kind: str                                       # TaskView.key_kind
+    plan: str
+    checkout: str
+    entry: dict = field(default_factory=dict)       # its drift.json entry
+    from_drift: bool = False
+    legacy: bool = False                            # a 3.0.x entry of drift.json names it
+    gaps: List[str] = field(default_factory=list)
+    runs: List[Tuple[RunFolder, RunAtCutoff]] = field(default_factory=list)
+
+
+def _plan_draft(at: RecordsAtCutoff, checkout: str, plan_rel: str) -> Draft:
+    """The task of a plan in a checkout: its ticket when the checkout's id can be read, else the task of its 3.0.x
+    key."""
+    cid = at.checkout_id(checkout)
+    key = (cid or checkout) + "::" + plan_rel
+    d = Draft(sha16(key), key, "ticket" if cid else "3.0.x", plan_rel, checkout)
+    if not cid:
+        d.gaps.append("Grouped under the Concord 3.0.x key %s: its records name no ticket, and no checkout id can be "
+                      "read for %s (the checkout is gone, its concord-id is missing, or this is a records copy)."
+                      % (key, checkout or "its checkout"))
+    return d
+
+
+def _drift_drafts(at: RecordsAtCutoff) -> Dict[str, Draft]:
+    """The tasks of drift.json: its tickets, then the 3.0.x entries (the key is the checkout path) of no ticket."""
+    drafts: Dict[str, Draft] = {}
+    tickets = at.section("tickets")
     for task_id in sorted(tickets):
         entry = tickets[task_id]
         if TICKET_ID.fullmatch(task_id) and isinstance(entry, dict):
-            def text_of(k):
-                return entry[k] if isinstance(entry.get(k), str) else ""
+            key, plan_rel, checkout = (entry[k] if isinstance(entry.get(k), str) else ""
+                                       for k in ("key", "plan", "checkout"))
+            drafts[task_id] = Draft(task_id, key, "ticket", plan_rel, checkout, entry, from_drift=True)
+    for path in sorted(k for k in at.drift if k not in DRIFT_KEYS):
+        entry = at.drift[path]
+        if isinstance(entry, dict) and isinstance(entry.get("plan"), str):
+            d = _plan_draft(at, path, entry["plan"])
+            d.entry, d.from_drift, d.legacy = entry, True, True
+            drafts.setdefault(d.task_id, d)
+    return drafts
 
-            make(task_id, text_of("key"), "ticket", text_of("plan"), text_of("checkout"), entry)
-    for path in sorted(k for k in drift if k not in DRIFT_KEYS):
-        entry = drift[path]
-        if not isinstance(entry, dict) or not isinstance(entry.get("plan"), str):
-            continue
-        plan = entry["plan"]
-        cid = checkout_id(path) if live else None
-        if cid:
-            task_id, key, kind = sha16(cid + "::" + plan), cid + "::" + plan, "ticket"
-        else:
-            task_id, key, kind = sha16(path + "::" + plan), path + "::" + plan, "3.0.x"
-        if task_id not in drafts:
-            make(task_id, key, kind, plan, path, entry, legacy=True)
 
-    # 3. Runs
-    no_entry = ("drift.json holds no entry for this ticket (Concord removes a ticket whose checkout folder is "
-                "gone)")
-    for run in records.runs:
-        state = run.state if isinstance(run.state, dict) else {}
-        ticket, repo, plan = state.get("ticket"), state.get("repo"), state.get("plan")
-        plan_s = plan if isinstance(plan, str) else ""
-        repo_s = repo if isinstance(repo, str) else ""
-        if isinstance(ticket, str) and TICKET_ID.fullmatch(ticket):
-            task_id = ticket
-            if task_id not in drafts:
-                make(task_id, "", "ticket", plan_s, repo_s, gaps=[no_entry])
-        elif isinstance(repo, str) and isinstance(plan, str):
-            cid = checkout_id(repo) if live else None
-            if cid:
-                task_id = sha16(cid + "::" + plan)
-                if task_id not in drafts:
-                    make(task_id, cid + "::" + plan, "ticket", plan, repo, gaps=[no_entry])
-            else:
-                task_id = sha16(repo + "::" + plan)
-                if task_id not in drafts:
-                    make(task_id, repo + "::" + plan, "3.0.x", plan, repo)
-        else:
-            task_id = "unmatched"
-            if task_id not in drafts:
-                make(task_id, "", "unmatched", "", "")
-        drafts[task_id]["runs"].append((run, place_run(run, cutoff, horizon)))
+def _run_draft(at: RecordsAtCutoff, state: dict) -> Draft:
+    """The task that a run's start state names: its ticket, else its plan in its checkout, else none."""
+    ticket, repo, plan_rel = state.get("ticket"), state.get("repo"), state.get("plan")
+    if isinstance(ticket, str) and TICKET_ID.fullmatch(ticket):
+        return Draft(ticket, "", "ticket", plan_rel if isinstance(plan_rel, str) else "",
+                     repo if isinstance(repo, str) else "", gaps=[NO_ENTRY])
+    if not isinstance(repo, str) or not isinstance(plan_rel, str):
+        return Draft("unmatched", "", "unmatched", "", "")
+    d = _plan_draft(at, repo, plan_rel)
+    if d.kind == "ticket":
+        d.gaps.append(NO_ENTRY)
+    return d
 
-    reports_drift = drift_dict("reports")
-    estimates = drift_dict("estimates")
-    placed_decisions = [x for x in read_decisions(records.root)
-                        if placed_at(num(x.get("at")), cutoff, horizon) is True]
-    built = []
-    for task_id in sorted(drafts):
-        d = drafts[task_id]
-        entry, plan, checkout = d["entry"], d["plan"], d["checkout"]
 
-        # 5. Closure (its times are part of step 4)
-        closures = []
-        if entry.get("closed") is not None:
-            closures.append(entry["closed"])
-        if d["kind"] != "unmatched":
-            lookups = [checkout + "::" + plan]
-            if d["kind"] == "ticket" and checkout and live:     # a snapshot never resolves a live path
-                lookups.append(os.path.realpath(checkout) + "::" + plan)
-            lookups.append(plan)
-            for look in dict.fromkeys(lookups):
-                if reports_drift.get(look) is not None:
-                    closures.append(reports_drift[look])
-        closure_times = [num(v) for v in closures]
-        placed_closures = [t for v, t in zip(closures, closure_times) if placed_at(t, cutoff, horizon) is True]
+def _closure_times(at: RecordsAtCutoff, d: Draft) -> List[Optional[float]]:
+    """The times of the task's closures on record: its entry's own, and the ones under its plan's names in
+    drift["reports"] (3.0.3 closed a plan in every checkout)."""
+    closures = [d.entry["closed"]] if d.entry.get("closed") is not None else []
+    if d.kind != "unmatched":
+        names = [d.checkout + "::" + d.plan]
+        if d.kind == "ticket" and d.checkout and at.live:       # a snapshot never resolves a live path
+            names.append(os.path.realpath(d.checkout) + "::" + d.plan)
+        reports = at.section("reports")
+        closures += [reports[name] for name in dict.fromkeys(names + [d.plan]) if reports.get(name) is not None]
+    return [num(value) for value in closures]
 
-        # 4. Existence at the cutoff
-        revisions = entry.get("revisions") if isinstance(entry.get("revisions"), list) else []
-        revisions = [r for r in revisions if isinstance(r, dict)]
-        times = [num(r.get("at")) for r in revisions] + [num(entry.get("last")), num(entry.get("closed"))]
-        times += closure_times + [f.started for _, f in d["runs"]]
-        existence = exists_at(times, cutoff, horizon)
-        if existence is False:
-            continue
-        if existence is None:
-            d["gaps"].append("No record places this task at or before the cutoff, and Concord records no time when it "
-                             "makes a ticket entry (an --estimate entry carries none), so whether the task existed "
-                             "then is unknown.")
-        observed = list(times)          # the last observation: also the verdicts and abort markers placed by then
-        for run, f in d["runs"]:
-            if f.verdict is True and isinstance(run.meta, dict):
-                observed.append(num(run.meta.get("verdict_at")))
-            if f.aborted is True:
-                observed.append(run.aborted_at)
-        latest = max((t for t in observed if t is not None and placed_at(t, cutoff, horizon) is True), default=None)
 
-        # runs shown at the cutoff
-        shown = []
-        for run, f in d["runs"]:
-            if run_state(f)[0] != "absent":
-                shown.append((run_view(run, f), run))
-        shown.sort(key=lambda p: _run_order(p[0].started, p[0].run_id))
-        views = [rv for rv, _ in shown]
-        newest = next((run for rv, run in reversed(shown) if rv.started is not None), None)
-        if newest is None and shown:
-            newest = shown[-1][1]
-        if newest is None and d["runs"]:
-            newest = sorted(d["runs"], key=lambda p: _run_order(p[1].started, p[0].run_id))[-1][0]
-        state_src = _file(newest.files.get("state.json", "")) if newest is not None else ""
-        entry_src = _file(records.drift_path if d["from_drift"] else "", state_src)
+def _latest(at: RecordsAtCutoff, d: Draft, times: List[Optional[float]]) -> Optional[float]:
+    """The task's last observation at or before the cutoff: the newest of `times`, its verdicts and its aborts."""
+    observed = list(times)
+    for run, f in d.runs:
+        if f.verdict is True and isinstance(run.meta, dict):
+            observed.append(num(run.meta.get("verdict_at")))
+        if f.aborted is True:
+            observed.append(run.aborted_at)
+    return max((t for t in observed if t is not None and at.placed(t) is True), default=None)
 
-        # 6. Mandate
-        text, mandate_source, mandate = None, "", None
-        rev_n = None
-        in_force = sorted(((i, r) for i, r in enumerate(revisions)
-                           if placed_at(num(r.get("at")), cutoff, horizon) is True), reverse=True,
-                          key=lambda p: (num(p[1].get("n")) if num(p[1].get("n")) is not None else float("-inf"),
-                                         p[0]))
-        if in_force:                    # the newest revision placed before the cutoff; no other revision stands in
-            rev = in_force[0][1]
-            digest, at, n = rev.get("hash"), num(rev.get("at")), num(rev.get("n"))
-            rev_n = int(n) if n is not None else None
-            named = "revision %s (%s), approved at %s" % (_whole(n) if n is not None else "unknown",
-                                                          digest if isinstance(digest, str) else "no hash",
-                                                          fmt_time(at))
-            path = records.plan_reads.get(digest, "") if isinstance(digest, str) else ""
-            got = _read_text(path) if path else None
-            if got is not None:
-                text, mandate_source = got, path
-                mandate = Fact("revision", "Plan revision", named, mandate_source, "revisions")
-            else:
-                d["gaps"].append("The newest plan revision in force at the cutoff, %s, has no plan read, so its text "
-                                 "is not on record." % named)
-        if text is None and placed_at(None, cutoff, horizon) is True:
-            path = records.snapshot_plans.get(task_id, "")
-            if not path and live and checkout and plan:
-                path = _file(os.path.join(checkout, plan))
-            got = _read_text(path) if path else None
-            if got is not None:
-                text, mandate_source = got, path
-                mandate = Fact("mandate", "Mandate", "the plan file, read at the horizon", path)
-        if mandate is None:
-            mandate = Fact("mandate", "Mandate", "unknown: no plan text is on record at the cutoff", entry_src)
-        title = (plan_title(text) if text is not None else "") or d["title"]
 
-        # 7. Phases and split
-        phases, split, children = [], "missing", []
+def _shown_runs(at: RecordsAtCutoff, d: Draft) -> Tuple[List[RunView], str]:
+    """The runs shown at the cutoff, oldest first, and the record that stands for the task's own fields: drift.json
+    when it holds the task, else the newest run's start state."""
+    shown = [(run_view(run, f), run) for run, f in d.runs if run_state(f)[0] != "absent"]
+    shown.sort(key=lambda p: _run_order(p[0].started, p[0].run_id))
+    newest = next((run for rv, run in reversed(shown) if rv.started is not None), None)
+    if newest is None and shown:
+        newest = shown[-1][1]
+    if newest is None and d.runs:
+        newest = sorted(d.runs, key=lambda p: _run_order(p[1].started, p[0].run_id))[-1][0]
+    state_src = _file(newest.files.get("state.json", "")) if newest is not None else ""
+    return [rv for rv, _ in shown], _file(at.records.drift_path if d.from_drift else "", state_src)
+
+
+def _mandate(at: RecordsAtCutoff, d: Draft, revisions: List[dict],
+             entry_src: str) -> Tuple[Optional[str], Optional[int], Fact]:
+    """(plan text or None, revision number or None, the fact that names the text). The newest revision in force at
+    the cutoff gives the text, and no older one stands in for it; at the horizon the plan file itself may."""
+    in_force = sorted(((i, r) for i, r in enumerate(revisions) if at.placed(num(r.get("at"))) is True), reverse=True,
+                      key=lambda p: (num(p[1].get("n")) if num(p[1].get("n")) is not None else float("-inf"), p[0]))
+    rev_n = None
+    if in_force:
+        rev = in_force[0][1]
+        digest, n = rev.get("hash"), num(rev.get("n"))
+        rev_n = int(n) if n is not None else None
+        named = "revision %s (%s), approved at %s" % (_whole(n) if n is not None else "unknown",
+                                                      digest if isinstance(digest, str) else "no hash",
+                                                      fmt_time(num(rev.get("at"))))
+        path = at.records.plan_reads.get(digest, "") if isinstance(digest, str) else ""
+        text = _read_text(path) if path else None
         if text is not None:
-            gov = _derived([x for x in placed_decisions if x.get("task") == task_id],
-                           {run.state.get("assignment") for run, _ in d["runs"] if isinstance(run.state, dict)})
-            phases = parse_phases(text)
-            for ph in phases:
-                mine = [rv for rv in views if rv.phase_run is True and rv.phase == ph.key]
-                ph.runs = [rv.anchor for rv in mine]
-                if mine:
-                    ph.status = mine[-1].label
-                ph.state = phase_state(records.root, ph.key, text, rev_n, d["runs"], gov)
-            table = parse_split(text)
-            split, children = ("none", []) if table is None else ("table", table)
+            return text, rev_n, Fact("revision", "Plan revision", named, path, "revisions")
+        d.gaps.append("The newest plan revision in force at the cutoff, %s, has no plan read, so its text is not on "
+                      "record." % named)
+    if at.placed(None) is True:
+        path = at.records.snapshot_plans.get(d.task_id, "")
+        if not path and at.live and d.checkout and d.plan:
+            path = _file(os.path.join(d.checkout, d.plan))
+        text = _read_text(path) if path else None
+        if text is not None:
+            return text, rev_n, Fact("mandate", "Mandate", "the plan file, read at the horizon", path)
+    return None, rev_n, Fact("mandate", "Mandate", "unknown: no plan text is on record at the cutoff", entry_src)
 
-        # 8. Items
-        items = []
-        for rv in views:
-            if rv.phase_run is True and rv.verdict == "FAIL":
-                by_name = {f.name: f for f in rv.facts}
-                verdict_fact = by_name.get("verdict")
-                resolver = next((o for o in views if o.phase == rv.phase and o.phase_run is True
-                                 and o.verdict == "PASS" and o.started is not None and rv.started is not None
-                                 and o.started > rv.started), None)
-                items.append(Item(item_id="fail-" + rv.run_id, kind="fail",
-                                  title="Phase %s: %s" % (rv.phase or "unknown",
-                                                          verdict_fact.value if verdict_fact else rv.verdict),
-                                  open=resolver is None, resolved_by=resolver.run_id if resolver else "",
-                                  run_id=rv.run_id,
-                                  facts=[by_name[n] for n in ("verdict", "verdict_note", "state")
-                                         if n in by_name and os.path.isfile(by_name[n].source)]))
-        level = entry.get("level")
-        if level == "BLOCK" and placed_at(num(entry.get("last")), cutoff, horizon) is True:
-            checked = num(entry.get("last"))
-            block = Fact("drift", "Drift", "level %s, checked at %s" % (level, fmt_time(checked)),
-                         _file(records.drift_path), "level")
-            items.append(Item(item_id="drift-block", kind="drift-block", title="DRIFT BLOCK", open=True,
-                              facts=[block] if block.source else []))
 
-        # 9. Task facts
-        facts = []
+def _phases_at(at: RecordsAtCutoff, d: Draft, text: str, rev_n: Optional[int], views: List[RunView],
+               decisions: List[dict]) -> List[PhaseView]:
+    """The plan text's phases with their counted runs and their state at the cutoff."""
+    gov = _derived([x for x in decisions if x.get("task") == d.task_id],
+                   {run.state.get("assignment") for run, _ in d.runs if isinstance(run.state, dict)})
+    phases = parse_phases(text)
+    for ph in phases:
+        mine = [rv for rv in views if rv.phase_run is True and rv.phase == ph.key]
+        ph.runs = [rv.anchor for rv in mine]
+        if mine:
+            ph.status = mine[-1].label
+        ph.state = phase_state(at.records.root, ph.key, text, rev_n, d.runs, gov)
+    return phases
 
-        def add(name, label, value, source, key="", when=""):
-            if source:
-                facts.append(Fact(name, label, value, source, key, when))
 
-        add("key", "Ticket key", d["key"] or "unknown: no ticket key is recorded", entry_src, "key")
-        add("plan", "Plan", plan or "unknown: no plan path is recorded", entry_src, "plan")
-        add("checkout", "Checkout", checkout or "unknown: no checkout is recorded", entry_src, "checkout")
-        if placed_closures:
-            known = [t for t in placed_closures if t is not None]
-            add("state", "State", "closed at %s" % fmt_time(min(known)) if known
-                else "closed (the closure time is not recorded)", _file(records.drift_path) or entry_src, "closed")
-        elif existence is None:
-            add("state", "State", "unknown at the cutoff: no record places the task at or before it", entry_src,
-                "closed")
-        else:
-            unplaced = any(placed_at(t, cutoff, horizon) is None for t in closure_times)
-            add("state", "State", "open", entry_src, "closed",
+def _fail_item(rv: RunView, views: List[RunView]) -> Item:
+    """A FAIL, which a later PASS of the same phase resolves."""
+    by_name = {f.name: f for f in rv.facts}
+    verdict = by_name.get("verdict")
+    resolver = next((o for o in views if o.phase == rv.phase and o.phase_run is True and o.verdict == "PASS"
+                     and o.started is not None and rv.started is not None and o.started > rv.started), None)
+    return Item(item_id="fail-" + rv.run_id, kind="fail",
+                title="Phase %s: %s" % (rv.phase or "unknown", verdict.value if verdict else rv.verdict),
+                open=resolver is None, resolved_by=resolver.run_id if resolver else "", run_id=rv.run_id,
+                facts=[by_name[n] for n in ("verdict", "verdict_note", "state")
+                       if n in by_name and os.path.isfile(by_name[n].source)])
+
+
+def _items(at: RecordsAtCutoff, d: Draft, views: List[RunView]) -> List[Item]:
+    """The FAILs, oldest first, then the DRIFT BLOCK (no record lifts it, so it stays open on a closed task)."""
+    items = [_fail_item(rv, views) for rv in views if rv.phase_run is True and rv.verdict == "FAIL"]
+    checked = num(d.entry.get("last"))
+    if d.entry.get("level") == "BLOCK" and at.placed(checked) is True:
+        block = Fact("drift", "Drift", "level BLOCK, checked at %s" % fmt_time(checked), _file(at.records.drift_path),
+                     "level")
+        items.append(Item(item_id="drift-block", kind="drift-block", title="DRIFT BLOCK", open=True,
+                          facts=[block] if block.source else []))
+    return items
+
+
+def _state_fact(at: RecordsAtCutoff, existence: Optional[bool], closures: List[Optional[float]],
+                entry_src: str) -> Fact:
+    """Open, closed with the closure time, or unknown."""
+    placed = [t for t in closures if at.placed(t) is True]
+    if placed:
+        known = [t for t in placed if t is not None]
+        return Fact("state", "State", "closed at %s" % fmt_time(min(known)) if known
+                    else "closed (the closure time is not recorded)", _file(at.records.drift_path) or entry_src,
+                    "closed")
+    if existence is None:
+        return Fact("state", "State", "unknown at the cutoff: no record places the task at or before it", entry_src,
+                    "closed")
+    unplaced = any(at.placed(t) is None for t in closures)
+    return Fact("state", "State", "open", entry_src, "closed",
                 "a closure on record is not placed at or before the cutoff" if unplaced else "")
-        est_key = "estimates" if d["kind"] == "3.0.x" or d["legacy"] else "estimate"
-        raw_est = estimates.get(plan) if est_key == "estimates" else entry.get("estimate")
-        est = num(raw_est)
-        if placed_at(None, cutoff, horizon) is not True:
-            est_value = "unknown at the cutoff: the estimate is not placed before it"
-        elif est is None:
-            est_value = "unknown: no estimate is recorded"
-        else:
-            est_value = format(est, ".6g") + " minutes"
-        add("estimate", "Estimate", est_value, _file(records.drift_path) if est_key == "estimates" else entry_src,
-            est_key)
-        last = num(entry.get("last"))
-        if not d["from_drift"]:
-            drift_value = "unknown: drift.json holds no entry for this task"
-        elif placed_at(last, cutoff, horizon) is not True:
-            drift_value = "unknown at the cutoff: the last drift check is not placed before it"
-        elif isinstance(level, str) and level:
-            drift_value = "level %s, checked at %s" % (level, fmt_time(last))
-        else:
-            drift_value = "unknown: no drift level is recorded"
-        add("drift", "Drift", drift_value, entry_src, "last")
-        report = next((n for n in records.reports if n.endswith("-" + task_id[:8] + ".md")), None)
-        if report is not None and placed_at(num(entry.get("closed")), cutoff, horizon) is True:
-            add("test_report", "Test report", report, records.reports[report])     # written with the closure
-        elif report is not None:
-            add("test_report", "Test report", "unknown at the cutoff: the test report on record is not placed before "
-                "it", records.reports[report])
-        else:
-            add("test_report", "Test report", "unknown: no test report is on record", entry_src)
-        if mandate.source:
-            facts.append(mandate)
 
-        built.append(TaskView(task_id=task_id, key=d["key"], key_kind=d["kind"], plan=plan, checkout=checkout,
-                              title=title, facts=facts,
-                              state="closed" if placed_closures else "unknown" if existence is None else "open",
-                              mandate_source=mandate_source, phases=phases, split=split, split_children=children,
-                              runs=views, items=items, gaps=d["gaps"], latest=latest))
-    built.sort(key=lambda t: (t.state == "closed", t.latest is None, -(t.latest or 0.0), t.task_id))
 
-    # 10. PR reviews
+def _estimate_fact(at: RecordsAtCutoff, d: Draft, entry_src: str) -> Fact:
+    old = d.kind == "3.0.x" or d.legacy             # 3.0.x keeps the estimates by plan
+    estimate = num(at.section("estimates").get(d.plan) if old else d.entry.get("estimate"))
+    value = ("unknown at the cutoff: the estimate is not placed before it" if at.placed(None) is not True
+             else "unknown: no estimate is recorded" if estimate is None else format(estimate, ".6g") + " minutes")
+    return Fact("estimate", "Estimate", value, _file(at.records.drift_path) if old else entry_src,
+                "estimates" if old else "estimate")
+
+
+def _drift_fact(at: RecordsAtCutoff, d: Draft, entry_src: str) -> Fact:
+    level, last = d.entry.get("level"), num(d.entry.get("last"))
+    value = ("unknown: drift.json holds no entry for this task" if not d.from_drift
+             else "unknown at the cutoff: the last drift check is not placed before it" if at.placed(last) is not True
+             else "level %s, checked at %s" % (level, fmt_time(last)) if isinstance(level, str) and level
+             else "unknown: no drift level is recorded")
+    return Fact("drift", "Drift", value, entry_src, "last")
+
+
+def _report_fact(at: RecordsAtCutoff, d: Draft, entry_src: str) -> Fact:
+    """The test report, which --report writes with the closure."""
+    report = next((n for n in at.records.reports if n.endswith("-" + d.task_id[:8] + ".md")), None)
+    if report is None:
+        return Fact("test_report", "Test report", "unknown: no test report is on record", entry_src)
+    return Fact("test_report", "Test report", report if at.placed(num(d.entry.get("closed"))) is True else
+                "unknown at the cutoff: the test report on record is not placed before it", at.records.reports[report])
+
+
+def _task_view(at: RecordsAtCutoff, d: Draft, decisions: List[dict]) -> Optional[TaskView]:
+    """The task as the cutoff shows it; None when it did not exist yet."""
+    revisions = d.entry.get("revisions") if isinstance(d.entry.get("revisions"), list) else []
+    revisions = [r for r in revisions if isinstance(r, dict)]
+    closures = _closure_times(at, d)
+    times = ([num(r.get("at")) for r in revisions] + [num(d.entry.get("last")), num(d.entry.get("closed"))] + closures
+             + [f.started for _, f in d.runs])
+    existence = exists_at(times, at.cutoff, at.horizon)
+    if existence is False:
+        return None
+    if existence is None:
+        d.gaps.append("No record places this task at or before the cutoff, and Concord records no time when it makes "
+                      "a ticket entry (an --estimate entry carries none), so whether the task existed then is unknown.")
+    latest = _latest(at, d, times)
+    views, entry_src = _shown_runs(at, d)
+    text, rev_n, mandate = _mandate(at, d, revisions, entry_src)
+    phases = [] if text is None else _phases_at(at, d, text, rev_n, views, decisions)
+    table = None if text is None else parse_split(text)
+    items = _items(at, d, views)
+    facts = [Fact("key", "Ticket key", d.key or "unknown: no ticket key is recorded", entry_src, "key"),
+             Fact("plan", "Plan", d.plan or "unknown: no plan path is recorded", entry_src, "plan"),
+             Fact("checkout", "Checkout", d.checkout or "unknown: no checkout is recorded", entry_src, "checkout"),
+             _state_fact(at, existence, closures, entry_src), _estimate_fact(at, d, entry_src),
+             _drift_fact(at, d, entry_src), _report_fact(at, d, entry_src), mandate]
+    closed = any(at.placed(t) is True for t in closures)
+    return TaskView(task_id=d.task_id, key=d.key, key_kind=d.kind, plan=d.plan, checkout=d.checkout,
+                    title=(plan_title(text) if text is not None else "")
+                    or ("Runs whose start state names no ticket" if d.kind == "unmatched" else d.plan),
+                    facts=[f for f in facts if f.source],
+                    state="closed" if closed else "unknown" if existence is None else "open",
+                    mandate_source=mandate.source if text is not None else "", phases=phases,
+                    split="missing" if text is None else "none" if table is None else "table",
+                    split_children=table or [], runs=views, items=items, gaps=d.gaps, latest=latest)
+
+
+def _pr_reviews(at: RecordsAtCutoff) -> List[RunView]:
+    """Every PR-gate folder as the cutoff shows it: a PR review is no run and earns no phase credit."""
     reviews = []
-    for folder in records.pr_folders:
-        slug, label, value = pr_evaluation_state(records, folder, cutoff, horizon)
+    for folder in at.records.pr_folders:
+        slug, label, value = pr_evaluation_state(at.records, folder, at.cutoff, at.horizon)
         reviews.append(RunView(run_id=folder.run_id, anchor=anchor_id("run-", folder.run_id), kind="pr-review",
                                phase_run=False, phase=None, slug=slug, label=label, detail="", tone="neutral",
                                started=None, verdict=value))
-    reviews.sort(key=lambda rv: _run_order(rv.started, rv.run_id))
+    return sorted(reviews, key=lambda rv: _run_order(rv.started, rv.run_id))
 
-    # 11. Gaps
+
+def project(records: Records, asked: float, now: float, cids: Optional[Dict[str, Optional[str]]] = None) -> Projection:
+    """The projection of `records` at the cutoff `asked` (epoch seconds); `now` is the time of the view, taken once.
+    `cids` keeps read_checkout_id's results across calls (the live view passes one per server, so a checkout id that
+    appears while it runs is read after a restart). Tasks: open first, then by their last observation, newest first.
+    The same records and cutoff give the same projection."""
+    at = RecordsAtCutoff(records, asked, now, cids)
+    drafts = _drift_drafts(at)
+    for run in records.runs:
+        d = _run_draft(at, run.state if isinstance(run.state, dict) else {})
+        drafts.setdefault(d.task_id, d).runs.append((run, place_run(run, at.cutoff, at.horizon)))
+    decisions = [x for x in read_decisions(records.root) if at.placed(num(x.get("at"))) is True]
+    tasks = [t for t in (_task_view(at, drafts[task_id], decisions) for task_id in sorted(drafts)) if t is not None]
+    tasks.sort(key=lambda t: (t.state == "closed", t.latest is None, -(t.latest or 0.0), t.task_id))
     gaps = [("verifier-rejections", "Concord 3.3.0 records no verifier rejection: --plan-verdict REVISE records "
                                     "nothing, so a rejected plan shows no item here."),
             ("sessions", "Concord 3.3.0 records no session and no parent for a run, so each task's runs sit on one "
                          "session page, unknown.")]
     if records.problems:
         gaps.append(("record-problems", "; ".join(records.problems)))
-    return Projection(asked=asked, cutoff=cutoff, horizon=horizon, moved=moved, records=records, tasks=built,
-                      pr_reviews=reviews, gaps=gaps)
+    return Projection(asked=asked, cutoff=at.cutoff, horizon=at.horizon, moved=at.moved, records=records, tasks=tasks,
+                      pr_reviews=_pr_reviews(at), gaps=gaps)
 
 
 def _count(n: int, word: str) -> str:
