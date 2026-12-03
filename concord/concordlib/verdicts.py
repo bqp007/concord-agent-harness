@@ -111,7 +111,8 @@ def replace_verdict(meta, verdict, cause, note, failed):
         meta.setdefault("verdict_history", []).append({
             "verdict": meta.get("verdict"), "cause": meta.get("cause"),
             "forced": bool(meta.get("verdict_forced")), "note": meta.get("verdict_note") or "",
-            "at": meta.get("verdict_at"), "candidate": meta.get("verdict_candidate")})
+            "at": meta.get("verdict_at"), "candidate": meta.get("verdict_candidate"),
+            "failed": meta.get("verdict_forced") or [], "unchecked": meta.get("verdict_unchecked") or []})
     meta["verdict"] = verdict
     meta["cause"] = cause
     for key in ("verdict_forced", "verdict_candidate", "verdict_unchecked"):

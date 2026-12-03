@@ -28,9 +28,11 @@ NO_CHECKER_HINT = {".c": "clang-tidy", ".cc": "clang-tidy", ".cpp": "clang-tidy"
 def run_check(cmd, cwd, timeout_s, full=False):
     """Run one plan command (acceptance or characterization) in the repo; returns (rc, output). The output goes to a
     temporary file, and only its last TAIL_BYTES bytes are read unless `full` asks for all of it, so a process outside
-    the command's group that keeps an output handle open does not delay the return."""
+    the command's group that keeps an output handle open does not delay the return. Python writes unbuffered: what a
+    test prints then stands before the runner's summary, which ends the output (rules.empty_summary)."""
     with tempfile.TemporaryFile() as out:
-        proc = subprocess.Popen(cmd, shell=True, cwd=str(cwd), env={**clean_env(), "PWD": str(cwd)}, stdout=out,
+        proc = subprocess.Popen(cmd, shell=True, cwd=str(cwd), stdout=out,
+                                env={**clean_env(), "PWD": str(cwd), "PYTHONUNBUFFERED": "1"},
                                 stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
         try:
             proc.wait(timeout=timeout_s)

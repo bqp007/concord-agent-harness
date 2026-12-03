@@ -307,6 +307,10 @@ def cmd_phases(args):
     return 0
 
 
+def _reason(note):
+    return _flat(note) if (note or "").strip() else "not recorded"
+
+
 def report_overrides(repo, root, runs, changed, covered):
     """The places where the gate was passed on someone's word: each forced PASS with its failed commands beside its
     reason, each PASS with no acceptance command or (a session run) no change, each verdict that replaced an earlier
@@ -327,7 +331,7 @@ def report_overrides(repo, root, runs, changed, covered):
         forced = meta.get("verdict_forced") if meta.get("verdict") == "PASS" else None
         if forced:
             out.append(f"- forced PASS, run {run} (phase {phase}): failed or missing: {_flat('; '.join(forced))}; "
-                       f"reason: {_flat(meta.get('verdict_note')) if (meta.get('verdict_note') or '').strip() else 'not recorded'}")
+                       f"reason: {_reason(meta.get('verdict_note'))}")
         for why in (meta.get("verdict_unchecked") or []) if meta.get("verdict") == "PASS" else []:
             out.append(f"- PASS with {_flat(why)}: run {run} (phase {phase})")
         history = meta.get("verdict_history") or []
@@ -335,7 +339,12 @@ def report_overrides(repo, root, runs, changed, covered):
             nxt = history[i + 1] if i + 1 < len(history) else {
                 "verdict": meta.get("verdict"), "cause": meta.get("cause"),
                 "forced": bool(meta.get("verdict_forced"))}
-            out.append(f"- replaced verdict: run {run} (phase {phase}): {verdict_word(old)} replaced by {verdict_word(nxt)}")
+            text = f"{verdict_word(old)} replaced by {verdict_word(nxt)}"
+            if old.get("failed"):              # an override keeps its explanation after the verdict that replaced it
+                text += (f"; the replaced PASS failed or missed: {_flat('; '.join(old['failed']))}; "
+                         f"reason: {_reason(old.get('note'))}")
+            text += "".join(f"; the replaced PASS had {_flat(why)}" for why in old.get("unchecked") or [])
+            out.append(f"- replaced verdict: run {run} (phase {phase}): {text}")
         for note in meta.get("user_approved") or []:
             out.append(f"- {_flat(note)} (run {run}: it lifted a DRIFT BLOCK, if one stood)")
         skipped = meta.get("red_run_skipped")         # absent before it was recorded: only --no-baseline is known
