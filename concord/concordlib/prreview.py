@@ -312,7 +312,7 @@ def settled_pr(repo, n, asked, remote, info, ref, base_ref):
 def review_scope(args, repo, root, pr):
     """What this review reads: the files left by --files and --exclude, those the owner's words waive, and the tier that
     each file of the PR needs."""
-    ranks, pr.runs = pr_attributable_runs(repo, root, pr.merge_base, pr.head)
+    ranks, pr.runs, _file_runs = pr_attributable_runs(repo, root, pr.merge_base, pr.head)
     pr.need = pr_needed_tiers(repo, pr.all_files, ranks)
     pr.files, pr.excluded = filter_pr_files(pr.all_files, args.files, args.exclude)
     pr.approval = " ".join((args.user_approved or "").split())
