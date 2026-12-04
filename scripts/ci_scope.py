@@ -27,7 +27,6 @@ FULL = (RUN_ALL, PACKAGE, DEMO)
 # superseded assignment in verdicts, report and wt.py are govern_steer's. The tier lint lives in
 # executors (plan_dispatch), the signature gate in checks and verdicts (guards section T).
 MODULE_SUITES = {
-    "rules": ("layer1", "plan_dispatch", "gaps"),
     "executors": ("delegate", "sandbox", "plan_dispatch"),
     "checks": ("testquality", "papers", "run_lifecycle", "guards"),
     "verdicts": ("papers", "grading_state", "run_lifecycle", "worktree", "govern_steer", "guards"),
@@ -44,8 +43,8 @@ MODULE_SUITES = {
 }
 VIEW_SUITES = ("govern_view", "govern_flow", "govern_live", "govern_steer")
 
-# A change to one of these feeds most suites: base, records, store, tree and the run state.
-SHARED_MODULES = {"base", "records", "store", "tree", "plan", "gates", "runs"}
+# A change to one of these feeds most suites: base, records, store, tree, the run state and the verdict rules.
+SHARED_MODULES = {"base", "records", "store", "tree", "plan", "gates", "runs", "rules"}
 
 # run_all.sh splits these suites into parts (run_all.sh:18-27), so a change to one of their files runs all.
 SPLIT_SUITES = {"cpptools", "prgate", "papers", "govern_live", "govern_steer", "worktree", "delta", "guards"}
