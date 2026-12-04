@@ -588,6 +588,10 @@ irun ti4 'def parse(text: str, strict):\n    def parse(raw: str, strict):\n     
 [ $RC -eq 7 ] && line "INTERFACE CHANGED" "parse" "$T/run.txt" \
   && ok "a nested helper of the promised signature never certifies the public definition: PASS is refused (exit 7)" \
   || { bad "nested helper rc=$RC"; grep -iE "interface|refus" "$T/run.txt" "$T/out.txt"; }
+irun ti5 'with open(__file__) as f:\n    pass\nimport sys\nif sys.version_info >= (3, 0):\n    def parse(text: str, strict):\n        return text.split()\n'
+[ $RC -eq 7 ] && line "INTERFACE CHANGED" "parse" "$T/run.txt" \
+  && ok "a definition under a guarded branch is checked, not reported as not found: PASS is refused (exit 7)" \
+  || { bad "guarded definition rc=$RC"; grep -iE "interface|refus" "$T/run.txt" "$T/out.txt"; }
 fi
 
 finish
