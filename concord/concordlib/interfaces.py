@@ -35,8 +35,7 @@ def interface_problems(work: Path, files: list[str], signatures: list[str]) -> l
     problems = []
     for signature in signatures:
         plan = ast.parse(signature + ": ...").body[0]
-        by_kind = definitions.get(plan.name) or {}
-        found = by_kind.get("module") or by_kind.get("method") or []
+        found = definitions.get(plan.name) or []
         if not found:
             problems.append(f"{plan.name}: not found")
         elif not any(_matches(plan, node) for _rel, node in found):
@@ -58,8 +57,8 @@ def _parses(text):
 
 
 def _definitions(work, paths):
-    """{name: {"module": [(file, definition)], "method": [(file, definition)]}} for the module-level functions and
-    the methods of classes of the `.py` paths under `work`; a function inside a function body is not one."""
+    """{name: [(file, definition)]} for the functions a caller can reach at module level and the methods of classes of
+    the `.py` paths under `work`; a function inside a function body is not one."""
     definitions = {}
     for rel in paths:
         if not rel.endswith(".py"):
@@ -68,29 +67,33 @@ def _definitions(work, paths):
             tree = ast.parse((work / rel).read_bytes())
         except (OSError, SyntaxError, ValueError):
             continue
-        for node, kind in _module_definitions(tree):
-            held = definitions.setdefault(node.name, {"module": [], "method": []})
-            held[kind].append((rel, node))
+        for node in _definitions_in(tree.body):
+            definitions.setdefault(node.name, []).append((rel, node))
     return definitions
 
 
-def _module_definitions(tree):
-    """(definition, kind) for each module-level function (`module`) and each method of a class (`method`) of `tree`."""
-    for node in tree.body:
+def _definitions_in(body):
+    """A definition for each function in the statements `body`, descending into every compound statement and into
+    class bodies but never into a function body."""
+    for node in body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            yield node, "module"
+            yield node
         elif isinstance(node, ast.ClassDef):
-            for method in _class_methods(node):
-                yield method, "method"
-
-
-def _class_methods(node):
-    """Each method in the body of class `node`, including classes nested in it."""
-    for item in node.body:
-        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            yield item
-        elif isinstance(item, ast.ClassDef):
-            yield from _class_methods(item)
+            yield from _definitions_in(node.body)
+        elif isinstance(node, (ast.If, ast.For, ast.AsyncFor, ast.While)):
+            yield from _definitions_in(node.body)
+            yield from _definitions_in(node.orelse)
+        elif isinstance(node, (ast.With, ast.AsyncWith)):
+            yield from _definitions_in(node.body)
+        elif isinstance(node, (ast.Try, getattr(ast, "TryStar", ()))):
+            yield from _definitions_in(node.body)
+            for handler in node.handlers:
+                yield from _definitions_in(handler.body)
+            yield from _definitions_in(node.orelse)
+            yield from _definitions_in(node.finalbody)
+        elif isinstance(node, getattr(ast, "Match", ())):
+            for case in node.cases:
+                yield from _definitions_in(case.body)
 
 
 def _matches(plan, code):
