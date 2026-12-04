@@ -592,6 +592,18 @@ irun ti5 'with open(__file__) as f:\n    pass\nimport sys\nif sys.version_info >
 [ $RC -eq 7 ] && line "INTERFACE CHANGED" "parse" "$T/run.txt" \
   && ok "a definition under a guarded branch is checked, not reported as not found: PASS is refused (exit 7)" \
   || { bad "guarded definition rc=$RC"; grep -iE "interface|refus" "$T/run.txt" "$T/out.txt"; }
+irun ti6 'def parse(text: str, strict):\n    return text.split()\nclass Legacy:\n    @staticmethod\n    def parse(raw: str, strict):\n        return raw\n'
+[ $RC -eq 7 ] && line "INTERFACE CHANGED" "parse" "$T/run.txt" \
+  && ok "an unrelated method never certifies a broken function: PASS is refused (exit 7)" \
+  || { bad "method cannot certify a function rc=$RC"; grep -iE "interface|refus" "$T/run.txt" "$T/out.txt"; }
+printf 'def parse(raw: str, strict):\n    return raw.split()\nclass Legacy:\n    @staticmethod\n    def parse(raw: str, strict):\n        return raw\n' > "$I/m.py"
+$DP --grade "$RUN" --repo "$I" > "$T/g.txt" 2>&1; $DP --verdict "$RUN" PASS --repo "$I" > "$T/out.txt" 2>&1; RC=$?
+[ $RC -eq 0 ] && ok "the correct public function plus the same class passes" \
+  || { bad "--grade after the ti6 fix rc=$RC"; cat "$T/g.txt" "$T/out.txt"; }
+irun ti7 'def parse(raw: str, strict):\n    return raw\ndef parse(text):\n    return text.split()\n'
+[ $RC -eq 7 ] && line "INTERFACE CHANGED" "parse" "$T/run.txt" \
+  && ok "a shadowed definition must match too: PASS is refused (exit 7)" \
+  || { bad "shadowed definition rc=$RC"; grep -iE "interface|refus" "$T/run.txt" "$T/out.txt"; }
 fi
 
 finish

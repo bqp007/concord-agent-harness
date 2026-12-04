@@ -94,9 +94,10 @@ IFS=, read -r CELL TASK ARM <<< "$(grep '^c01,' "$TRIAL/order.csv")"      # the 
 W="$TRIAL/work/$CELL"; P="$TRIAL/tasks/$TASK"; . "$P/task.env"
 case $ARM in current|diagnostics) PLAN=old;; *) PLAN=new;; esac
 D() { python3 "$TRIAL/$ARM/concord/concord.py" "$@" --plan PLAN_trial.md --repo "$W"; }
-mkdir -p "$W" && git -C "$REPO" archive "$START" | tar -x -C "$W"
-git -C "$W" init -q && git -C "$W" add -A && git -C "$W" commit -qm start && git -C "$W" tag start
-git -C "$W" rev-parse 'start^{tree}'; git -C "$REPO" rev-parse "$START^{tree}"     # the same tree, in every cell of the task
+mkdir -p "$W" && GIT_INDEX_FILE="$W.index" git -C "$REPO" read-tree "$START"
+GIT_INDEX_FILE="$W.index" git -C "$REPO" checkout-index -a --prefix="$W/"; rm "$W.index"
+git -C "$W" init -q && git -C "$W" add -A -f && git -C "$W" commit -qm start && git -C "$W" tag start
+[ "$(git -C "$W" rev-parse 'start^{tree}')" = "$(git -C "$REPO" rev-parse "$START^{tree}")" ] || { echo 'start tree differs'; exit 1; }
 echo '/PLAN_*.md' >> "$W/.git/info/exclude"; cp "$P/$PLAN.md" "$W/PLAN_trial.md"
 D --lint 1 && D --plan-verdict "$P/$PLAN.verdict"
 D 1 --via pi --model "$MODEL" --wall "$WALL"                                       # as in setup.md; prints the run: RUN=<id>
@@ -114,14 +115,16 @@ COPY="${TRIAL:?}/blind/${CELL:?}"; rm -rf "$COPY"; mkdir -p "$COPY"
 GIT_INDEX_FILE="$COPY.index" git -C "$W" read-tree "$CANDIDATE"
 GIT_INDEX_FILE="$COPY.index" git -C "$W" checkout-index -a --prefix="$COPY/"
 rm "$COPY.index"
-git -C "$W" ls-tree -r --name-only "$CANDIDATE" | sort | diff - <(cd "$COPY" && find . ! -type d | sed 's|^\./||' | sort)      # prints nothing
+GIT_INDEX_FILE="$COPY.index" git --git-dir="$W/.git" --work-tree="$COPY" add -A -f
+COPY_TREE=$(GIT_INDEX_FILE="$COPY.index" git --git-dir="$W/.git" --work-tree="$COPY" write-tree); rm "$COPY.index"
+[ "$COPY_TREE" = "$(git -C "$W" rev-parse "$CANDIDATE^{tree}")" ] || { echo 'blind copy differs'; exit 1; }
 (cd "$COPY" && sh "$P/tests.sh"); echo "required tests: exit $?"
 { cat "$P/outcomes.md"; git -C "$W" diff start "$CANDIDATE" --; } > "$COPY.md"
 ```
 
 - **Changed paths.** pi's write scope is advisory, and a run's report covers only its own attempt. So `git diff-tree` compares the cell's start with the candidate.
 - **Withheld.** The reference solution, earlier reviews and the output of the other arms stay away from every cell. pi does not enforce that either, so the third command searches the sessions of all attempts, by the paths below your home folder, so that `~` and `$HOME` count too. You read each hit in the session file that it names: the cell's own folder belongs there, and code can hold a text that only looks like a path. Each attempt's run folder needs its `pi` link, because without it there is nothing to search. A cell that opened another place is not accepted.
-- **The blind copy.** `git archive` honours the candidate's own `export-ignore` and could drop a test. So the copy goes through an index, and the check compares it with the tree.
+- **The blind copy.** `git archive` honours the candidate's own `export-ignore` and could drop a test. So both copies go through an index, and equal tree hashes prove paths, contents and modes.
 - **Blind review.** One reviewer, with one brief for every cell, judges each outcome and the callers from the packet `<cell>.md` and the copy `<cell>/`, in the order of their names, which the seed shuffled. The reviewer gets a copy of `$TRIAL/blind/` and nothing else: no plan, arm, report, run folder or other review.
 - **Accepted** means: every required test passes on the copy, no path outside `files.txt` changed, nothing withheld was opened, and the blind review has no open BLOCKER, HIGH or failed outcome.
 - **Final head.** An edit of the candidate needs `D --grade "$RUN"`, a new verdict and these checks again. The commit comes last and changes nothing: after it, `git -C "$W" rev-parse 'HEAD^{tree}'` prints the candidate.
