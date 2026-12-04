@@ -29,6 +29,7 @@ FULL = (RUN_ALL, PACKAGE, DEMO)
 MODULE_SUITES = {
     "executors": ("delegate", "sandbox", "plan_dispatch"),
     "checks": ("testquality", "papers", "run_lifecycle", "guards"),
+    "interfaces": ("guards", "run_lifecycle"),
     "verdicts": ("papers", "grading_state", "run_lifecycle", "worktree", "govern_steer", "guards"),
     "restore": ("restore", "cpptools"),
     "mutation": ("testquality", "cpptools"),
