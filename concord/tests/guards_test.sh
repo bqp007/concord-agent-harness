@@ -607,6 +607,10 @@ irun ti7 'def parse(text):\n    return text.split()\ndef parse(raw: str, strict)
 [ $RC -eq 7 ] && line "INTERFACE CHANGED" "parse" "$T/run.txt" \
   && ok "a shadowed definition must match too: PASS is refused (exit 7)" \
   || { bad "shadowed definition rc=$RC"; grep -iE "interface|refus" "$T/run.txt" "$T/out.txt"; }
+irun ti7b 'def parse(raw: str, strict):\n    return raw\ndef parse(text):\n    return text.split()\n'
+[ $RC -eq 7 ] && line "INTERFACE CHANGED" "parse" "$T/run.txt" \
+  && ok "a shadowed definition must match too, matching first and broken last: PASS is refused (exit 7)" \
+  || { bad "shadowed definition, matching first rc=$RC"; grep -iE "interface|refus" "$T/run.txt" "$T/out.txt"; }
 irun ti8 'class Box:\n    @property\n    def items(self) -> list:\n        return []\n' 'def items(self) -> list'
 [ $RC -eq 7 ] && line "INTERFACE CHANGED" "items" "$T/run.txt" \
   && ok "a property never holds a promised method: PASS is refused (exit 7)" \
@@ -618,6 +622,14 @@ $DP --grade "$RUN" --repo "$I" > "$T/g.txt" 2>&1; $DP --verdict "$RUN" PASS --re
 irun ti9 'from typing import overload as variant\nimport typing_extensions as te\n@variant\ndef parse(raw: int) -> int: ...\n@te.overload\ndef parse(raw: bytes) -> bytes: ...\ndef parse(raw: str, strict):\n    return raw.split()\n'
 [ $RC -eq 0 ] && ! grep -q "INTERFACE CHANGED" "$T/run.txt" && ok "aliased overload stubs are skipped: the implementation passes" \
   || { bad "aliased overload stubs rc=$RC"; grep -iE "interface|refus" "$T/run.txt" "$T/out.txt"; }
+irun ti10 'class Box:\n    def _get(self):\n        return self._v\n    items = property(_get)\n    @items.setter\n    def items(self, value):\n        self._v = value\n' 'def items(self, value)'
+[ $RC -eq 7 ] && line "INTERFACE CHANGED" "items" "$T/run.txt" \
+  && ok "a lone property setter never holds a promised method: PASS is refused (exit 7)" \
+  || { bad "lone property setter rc=$RC"; grep -iE "interface|refus" "$T/run.txt" "$T/out.txt"; }
+irun ti11 'from multimethod import overload\n@overload\ndef parse(text):\n    return text.split()\n'
+[ $RC -eq 7 ] && line "INTERFACE CHANGED" "parse" "$T/run.txt" \
+  && ok "an overload decorator from another library marks a real definition: PASS is refused (exit 7)" \
+  || { bad "non-typing overload rc=$RC"; grep -iE "interface|refus" "$T/run.txt" "$T/out.txt"; }
 fi
 
 finish
