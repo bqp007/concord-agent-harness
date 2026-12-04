@@ -1,7 +1,7 @@
 #!/bin/bash
 # A delegated run's report and its executor (no network, fake executors): the report lines for each kind of change, inside
 # and outside the checkout; --restore; the billing guard (exit 5); OpenCode's permission set; the pi adapter; model names,
-# their harness and billing; provider refusals; the run watchdog (memory cap, free-disk floor; the memory check needs ps,
+# their harness and billing; provider refusals; a phase without Steps: on pi; the run watchdog (memory cap, free-disk floor; the memory check needs ps,
 # which Claude Code's own sandbox denies); --check; --estimate lanes, critical path and ETA relation (no pinned minutes).
 # Run: bash ~/.claude/concord/tests/delegate_test.sh   (exit 0 = all passed)
 # newrepo: a fresh repository at $R with PLAN_T.md approved. The first one is built and approved here and kept as a
@@ -265,6 +265,56 @@ newrepo; run "echo 'PROVIDER_REFUSALS = (\"usage limit exceeded\", ...)'; printf
 line "changed in scope:" "a.py" && [ "$(limits)" = 0 ] && ok "a green run that printed refusal text from source: no PROVIDER LIMIT line" || { bad "green run"; grep -e PROVIDER -e changed "$T/out.txt"; }
 newrepo; run "echo 'Error: usage limit exceeded'; i=0; while [ \$i -lt 70 ]; do echo line \$i; i=\$((i+1)); done"
 [ -n "$(rid)" ] && [ "$(limits)" = 0 ] && ok "a failed run whose refusal text is not in the last 60 lines: no PROVIDER LIMIT line" || { bad "early text"; grep PROVIDER "$T/out.txt"; }
+
+echo "== freedom of method: a phase without Steps: on pi, whose executor runs a diagnostic of its own"
+# parser.py rejects every blank line; the phase wants one trailing blank line accepted and nothing else changed.
+# check.py NAME...: the named checks. The diagnostic, one check alone, is no acceptance command.
+mkdir "$T/free"; printf 'def parse(text):\n    lines = text.splitlines()\n    if "" in lines:\n        raise ValueError("blank line")\n    return lines\n' > "$T/free/parser.py"
+cat > "$T/free/check.py" <<'EOF'
+import runpy, sys
+parse = runpy.run_path("parser.py")["parse"]
+def rejects(text):
+    try: parse(text)
+    except ValueError: return True
+checks = {"trailing": lambda: parse("a\nb\n\n") == ["a", "b"], "interior": lambda: rejects("a\n\nb\n"), "type": lambda: type(parse("a\n")) is list}
+sys.exit([n for n in sys.argv[1:] if not checks[n]()] or 0)
+EOF
+cat > "$T/tokenizer.py" <<'EOF'
+import re
+def parse(text):
+    tokens = re.findall(r"\n\n(?=[^\n])|[^\n]+", text)
+    if "\n\n" in tokens:
+        raise ValueError("interior blank line")
+    return tokens
+EOF
+cat > "$T/loop.py" <<'EOF'
+def parse(text):
+    out, blank = [], False
+    for line in text.splitlines():
+        if line and blank:
+            raise ValueError("interior blank line")
+        blank = not line
+        out += [line] if line else []
+    return out
+EOF
+printf 'def parse(text):\n    return [line for line in text.splitlines() if line]\n' > "$T/lenient.py"
+# method FILE: a fresh repository; pi writes FILE as parser.py, runs its diagnostic and, when that passes, reports PASS
+method(){ rm -rf "$R"; gitrepo "$R" 'cp "$T"/free/*.py .'
+  printf '# Plan\n## Phase 1 - blank lines\nExecutor: deepseek-flash\nFiles: parser.py\nPurpose: parse accepts one trailing blank line and rejects interior blank lines.\nInterfaces:\n- `def parse(text)`: still returns a list\nAcceptance:\n- `python3 check.py trailing type`\n- `python3 check.py interior` (characterization)\n' > "$R/PLAN_T.md"
+  approve PLAN_T.md "$R"
+  FAKE_ACTIONS="cp '$T/$1' parser.py && python3 check.py trailing && printf 'STATUS: PASS\nDIAGNOSTICS: check.py trailing passed\n'" \
+    $DP 1 --plan PLAN_T.md --via pi --model opencode-go/x --repo "$R" > "$T/out.txt" 2>&1; RID=$(rid)
+  has "DIAGNOSTICS: check.py trailing passed" && line "changed in scope:" "parser.py" && line "OUT OF SCOPE (source):" "none" || bad "$1: no diagnostic in the report, or another file changed"; }
+verdict(){ $DP --verdict "$RID" PASS --repo "$R" > "$T/v.txt" 2>&1; }
+method tokenizer.py; verdict; RC=$?
+[ $RC -eq 0 ] && [ "$(meta "$RID" acceptance_after_rc)" = "[0, 0]" ] && [ "$(meta "$RID" verdict)" = PASS ] \
+  && ok "a tokenizer meets the phase: both required commands ran on the candidate, PASS recorded" || { bad "tokenizer ($RID) rc=$RC"; tail -5 "$T/out.txt" "$T/v.txt"; }
+method loop.py; echo '# later' >> "$R/parser.py"; verdict; RC1=$?; $DP --grade "$RID" --repo "$R" > "$T/g.txt" 2>&1; verdict; RC2=$?
+[ $RC1 -eq 7 ] && [ $RC2 -eq 0 ] && [ "$(meta "$RID" acceptance_after_rc)" = "[0, 0]" ] && [ "$(meta "$RID" verdict)" = PASS ] \
+  && ok "a parser loop meets it too; changed after its grade it earns PASS only once --grade has judged the new candidate" || { bad "loop ($RID) rc=$RC1/$RC2"; tail -5 "$T/out.txt" "$T/v.txt"; }
+method lenient.py; verdict; RC=$?
+[ $RC -eq 7 ] && [ "$(meta "$RID" acceptance_after_rc)" = "[0, 1]" ] && [ "$(meta "$RID" verdict)" = None ] \
+  && ok "interior blank lines accepted: the diagnostic passed and the executor reported PASS, the required command failed, PASS refused (exit 7)" || { bad "lenient ($RID) rc=$RC"; tail -5 "$T/out.txt" "$T/v.txt"; }
 
 # Watchdog: memory above mem_cap_mib stops the run's whole process tree, including a child in a process group of its
 # own (OpenCode and pi start shell commands that way); free disk below disk_floor_gib refuses the start or stops the run.

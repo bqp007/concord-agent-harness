@@ -20,9 +20,9 @@ from .rules import (RESOURCE_RC, acceptance_problems, baseline_failing, green_re
 from .base import (CONF, HERE, NOTES_DIR, branch_of, conf_flag, die, extract_phase, file_hash, file_identity,
                    file_mode, fork_origin, git, load_conf, load_models, load_plan_phase, plan_text, repo_name,
                    repo_root, runs_root, test_pause, ticket_id, write_atomic)
-from .executors import (ANSI, SESSION_EXECUTORS, billing, build_command, executor_blocked, executor_tokens, guard,
-                        norm, opencode_tool_calls, opencode_usage, parse_wall, pi_usage, provider_refusals, redact_cmd,
-                        resolve_bin, resolve_target, run_process, tail, try_resolve, usage_line)
+from .executors import (ANSI, SESSION_EXECUTORS, billing, build_command, executor_blocked, executor_tier, executor_tokens,
+                        guard, norm, opencode_tool_calls, opencode_usage, parse_wall, pi_usage, provider_refusals,
+                        redact_cmd, resolve_bin, resolve_target, run_process, tail, try_resolve, usage_line)
 from .tree import (GENERATED_GLOBS, capture_tree, changed_keys, changed_since, compare, edit_patterns, expand_scope,
                    generated_globs, git_internals, graded_state, graded_tree, grading_copy, in_scope, in_write_scope,
                    index_changes, index_entries, leaves_checkout, line_count, linked_targets, mode_changes,
@@ -30,6 +30,7 @@ from .tree import (GENERATED_GLOBS, capture_tree, changed_keys, changed_since, c
                    tree_paths, TreeError)
 from .checks import (CHECK_TIMEOUT_S, characterize, index_append, post_run_checks, run_check, static_findings,
                      static_runner)
+from .interfaces import python_signatures
 from .store import (acquire_lock, decision_lock, find_run, latest_run, load_drift, lock_file, lock_guard, lock_shared,
                     new_run_dir, release_lock, run_registering, stop_executor, write_holders, write_meta, write_state)
 from .gates import (acceptance_lint, closed_refusal, notes_pointer_text, plan_gates, record_found_notes, repo_cases,
@@ -58,15 +59,17 @@ def acceptance_list(repo, plan_text, files):
 
 def declared(phase_text):
     """What the phase text declares for its run: the scope, the acceptance commands with their marks and expected
-    results, the risk, the baseline mode and the characterization commands."""
+    results, the risk, the baseline mode, the characterization commands and the signatures of its `Interfaces:`."""
     own, follow = parse_scope(phase_text)
+    interfaces, interfaces_not_checked = python_signatures(phase_text)
     return SimpleNamespace(
         own=own, follow=follow, files=own + follow, acceptance=parse_acceptance(phase_text),
         marks=[marked for _, marked in parse_acceptance_marked(phase_text)],
         expect=["red" if FAILS_UNTIL.search(rest) else "green" for _cmd, rest in acceptance_tails(phase_text)],
         risk=parse_word(phase_text, "Risk", ("low", "medium", "high"), "medium"),
         baseline=parse_word(phase_text, "Baseline", ("fail", "pass", "skip"), "fail"),
-        characterize=parse_backticked(phase_text, "Characterize"))
+        characterize=parse_backticked(phase_text, "Characterize"),
+        interfaces=interfaces, interfaces_not_checked=interfaces_not_checked)
 
 
 def back_up(repo, run_dir, paths):
@@ -180,6 +183,7 @@ def start_state(run_dir, repo, plan, plan_rel, phase, phase_text, who, mode, tra
         "acceptance_expect": want.expect, "no_baseline": not do_baseline, **saved,
         "phase": phase, "who": who, "executor": executor, "model": model, "name": name, "mode": mode,
         "files": want.files, "follow_through": want.follow, "acceptance": want.acceptance, "grading_files": grading,
+        "interfaces": want.interfaces, "interfaces_not_checked": want.interfaces_not_checked,
         "grading_inputs": pins, "grading_inputs_exec": pin_execs, "backed_up": to_back_up, "notes": notes,
         "risk": want.risk, "baseline_mode": want.baseline, "baseline": baseline,
         "baseline_green_unmarked": green_unmarked, "baseline_not_red": not_red, "red_run_skipped": red_skipped,
@@ -417,6 +421,19 @@ def executor_lines(st, end):
     return [*lines, f"risk: {st.get('risk', 'medium')}  (verification depth; see /concord:run, Check)"]
 
 
+def interface_lines(st, end):
+    """The signature gate's line: one per changed signature, or the count of the signatures checked and not checked."""
+    if end.interfaces_changed:
+        return [f"INTERFACE CHANGED: {problem}" for problem in end.interfaces_changed]
+    named = st.get("interfaces") or []
+    if named or st.get("interfaces_not_checked"):
+        # no candidate, no grading copy: nothing was compared
+        checked = len(named) - end.interfaces_not_found if end.candidate else 0
+        not_checked = st.get("interfaces_not_checked", 0) + len(named) - checked
+        return [f"interfaces: {checked} checked, {not_checked} not checked"]
+    return []
+
+
 def baseline_lines(run_dir, st):
     """What the acceptance commands gave before the change."""
     bl = st.get("baseline") or []
@@ -477,7 +494,8 @@ def run_meta(st, repo, end):
         "start_tree": st["start_tree"], "candidate": end.candidate, "rejected": end.rejected,
         "grading_files": st["grading_files"], "grading_inputs": st.get("grading_inputs") or {},
         "grading_inputs_exec": st.get("grading_inputs_exec") or {},
-        "grading_changed": end.grading_changed, "tree_keep": end.rule["tree_keep"],
+        "grading_changed": end.grading_changed, "interfaces_changed": end.interfaces_changed,
+        "tree_keep": end.rule["tree_keep"],
         "generated_globs": list(st.get("generated_globs") or GENERATED_GLOBS), "concurrent_files": end.concurrent,
         "acceptance_after_rc": end.acceptance_rc, "acceptance_after_nothing_ran": end.nothing_ran,
         "tool_calls": calls["tool_calls"], "webfetch_attempts": calls["webfetch_attempts"],
@@ -534,13 +552,16 @@ def finish_run(run_dir, rc, secs=None, st=None):
     measure_change(st, repo, end)
     end.graded = graded_state(repo, st, end.post)     # what a verdict holds the checkout to besides the tree and plan
     end.static_line, end.static_new, end.char_line, end.acceptance_rc, end.acceptance_line, end.grading_changed, \
-        end.nothing_ran = post_run_checks(run_dir, st, end.rule, end.candidate, end.touched, end.generated, rc) \
-        if end.candidate else ("", {}, "", [], "", [], [])
+        end.nothing_ran, end.interfaces = post_run_checks(run_dir, st, end.rule, end.candidate, end.touched,
+                                                          end.generated, rc) if end.candidate else \
+        ("", {}, "", [], "", [], [], [])
+    end.interfaces_changed = [p for p in end.interfaces if not p.endswith(": not found")]
+    end.interfaces_not_found = len(end.interfaces) - len(end.interfaces_changed)
     measure_usage(run_dir, st, end)
     end.sandbox = sandbox_state(run_dir, st)
     report = "\n".join([f"DELEGATE RESULT {st['run_id']}", *log_lines(run_dir, st, end), *head_lines(st, end),
-                        *change_lines(st, repo, end), *executor_lines(st, end), *baseline_lines(run_dir, st),
-                        *closing_lines(run_dir, st, end)])
+                        *change_lines(st, repo, end), *executor_lines(st, end), *interface_lines(st, end),
+                        *baseline_lines(run_dir, st), *closing_lines(run_dir, st, end)])
     meta = run_meta(st, repo, end)
     # meta.json first, then report.md, each replaced whole: a run is "reported" (report.md) only once its meta.json is
     # complete, and one interrupted before its report stays open, so --end finishes it again.
@@ -851,6 +872,18 @@ def cmd_lint(args):
     if cases and (parse_executor(phase_text) or "").lower() not in ("planner", "session") and in_scope(cases, files):
         print(f"PLAN LINT: phase {phase} lists the Cases file {cases} in Files; only the session merges case changes "
               "(KB step)")
+    entries, settings = load_models()
+    executor = parse_executor(phase_text)
+    if "steps" not in fields and executor_tier(executor, entries, settings) == "assisted":
+        print(f"PLAN LINT: phase {phase}: executor {executor or settings.get('default', '')} is assisted (models.conf "
+              "frontier) and the phase has no Steps:; an assisted executor gets the method as Steps")
+    size = plan_number(text, "Size")
+    added = re.search(r"^Tests:\s*\+(\d[\d,_]*)", head, re.M)
+    if size is not None and added:
+        n = int(re.sub(r"[,_]", "", added.group(1)))
+        if n * 2 > size:
+            print(f"PLAN LINT: Tests: +{n} is more than half of Size: ~{size}; the test budget is 1, 2 or 4 new "
+                  "cases per behaviour by Risk (lean-testing)")
     read, _h = write_plan_read(runs_root(repo), text)
     print(f"PLAN-READ: {read}")
     return 0

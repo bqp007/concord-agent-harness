@@ -171,7 +171,7 @@
         <h3 id="h-plan"><span class="num">1.</span> Plan, or split a large ticket</h3>
         <button type="button" class="fig-chip k-planner" data-fig-step="plan" aria-label="Show step 1 in figure">&uarr; in figure</button>
       </div>
-      <p>Work starts in Claude Code with <code>/concord:run execute &lt;task&gt;</code> or <code>/concord:run delegate &lt;task&gt;</code>. The planner reads the code, the spec, any <code>Cases:</code> file and the skills once, then writes an early <code>PLAN_&lt;ticket&gt;.md</code>: a Done when line, the design, a Test plan, conflicts between sources, open questions, and per phase its executor, risk, files, follow-through files, steps, size and dependencies.</p>
+      <p>Work starts in Claude Code with <code>/concord:run execute &lt;task&gt;</code> or <code>/concord:run delegate &lt;task&gt;</code>. The planner reads the code, the spec, any <code>Cases:</code> file and the skills once, then writes an early <code>PLAN_&lt;ticket&gt;.md</code>: a Done when line, the design, a Test plan, conflicts between sources, open questions, and per phase its executor, risk, files, follow-through files, purpose, size and dependencies.</p>
       <p>A phase&rsquo;s <code>Follow-through:</code> line names the files that change only because the phase&rsquo;s change requires it, such as the docs that describe the changed code, so you approve them with the plan. A ticket whose parts can land and be reviewed apart gets a split plan instead: a table of child tickets cut along their seams, verified and approved once, after which each child runs this loop with its own plan and go.</p>
       <div class="codeblock">
         <span class="code-label">A plan phase &middot; the demo&rsquo;s phase 2 with <code>Size:</code>, <code>After:</code> and <code>Follow-through:</code> added and <code>Out of scope:</code> adjusted to match, in the format of <code>concord/PLAN_TEMPLATE.md</code></span>
@@ -182,8 +182,7 @@
 <span class="k">After:</span> 1 (the failing test must exist first)
 <span class="k">Files:</span> cart.py
 <span class="k">Follow-through:</span> docs/cart.md
-<span class="k">Steps:</span>
-1. Multiply each item's price by its qty inside `total`.
+<span class="k">Purpose:</span> `total` counts each item's price times its qty.
 <span class="k">Notes:</span>
 - cart.py:total - sums prices, ignores qty
 <span class="k">Decisions:</span> an empty list still totals `0`.
@@ -245,9 +244,8 @@ ETA: 15 min (critical path); started at 10:00, it lands at 10:15.</code></pre>
 <span class="k">Risk:</span> low
 <span class="k">Files:</span> tests/check_cart.py
 <span class="k">Baseline:</span> skip
-<span class="k">Steps:</span>
-1. Add a test that fails while `cart.total` ignores `qty`:
-   `[{"price": 3, "qty": 2}, {"price": 5, "qty": 1}]` totals `11`.
+<span class="k">Purpose:</span> a test that fails while `cart.total` ignores `qty`:
+`[{"price": 3, "qty": 2}, {"price": 5, "qty": 1}]` totals `11`.
 <span class="k">Acceptance:</span>
 - `python3 tests/check_cart.py` (fails until Phase 2)</code></pre>
       </div>
