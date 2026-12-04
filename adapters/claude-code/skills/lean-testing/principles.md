@@ -46,6 +46,8 @@ Config still needs checks, and none of them asserts a tuned value:
 
 Test behavior through an interface that real callers use and that a refactor inside the unit leaves alone. A test that reaches a private symbol, calls a helper extracted only for the test, or mocks one of your own modules is tied to how the code is built, not to what it promises, so it breaks on refactors that keep behavior. Which layer to test at is your call: pick the one where the promise is stated and a failure shows clearly.
 
+Each case also pays for its level. An end-to-end case pays its whole setup (a repository, a run, a process) every time, so test the variants of one rule where the rule is decided, as rows of one direct test, and keep one end-to-end case for each path that wires the rule to its callers. A new variant is a new row, not a new scenario.
+
 ### Guards belong at trust boundaries
 
 A routine does not re-check its own preconditions; its callers own them. Validate input once, where it enters the system, and trust the types and the callers inside that boundary. Every guard adds a branch, and every branch needs a test or a reason, so a guard for a state that cannot occur costs twice and protects nothing. Where you can, choose a type that cannot hold the bad state.
