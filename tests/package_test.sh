@@ -374,10 +374,15 @@ scope_module() { local out; out=$($SCOPE concord/concordlib/report.py) || return
   for c in handoff review_coverage delegate; do grep -qx "bash concord/tests/${c}_test.sh" <<< "$out" || return 1; done
   grep -qx 'bash tests/package_test.sh' <<< "$out" && grep -qx 'bash tests/demo_test.sh' <<< "$out" && ! grep -q run_all <<< "$out"; }
 scope_merge() { local d; d=$(tmpd)
-  ( cd "$d" && git init -q -b main && echo a > README.md && echo x > x.py && git add -A && git commit -qm base \
+  ( cd "$d" && git init -q -b main && echo a > README.md && echo x > x.py \
+    && mkdir -p concord/concordlib && echo r > concord/concordlib/rules.py \
+    && git add -A && git commit -qm base \
     && git checkout -qb pr && echo b >> README.md && git commit -qam docs && git checkout -q main && echo y > x.py \
     && git commit -qam other && git merge -q --no-ff -m merge pr ) || return 1
-  [ "$(cd "$d" && $SCOPE --event pull_request)" = "bash tests/package_test.sh" ]; }
+  [ "$(cd "$d" && $SCOPE --event pull_request)" = "bash tests/package_test.sh" ] || return 1
+  ( cd "$d" && git checkout -qb rename && mkdir -p docs && git mv concord/concordlib/rules.py docs/rules.py \
+    && git commit -qm rename && git checkout -q main && git merge -q --no-ff -m merge-rename rename ) || return 1
+  [ "$(cd "$d" && $SCOPE --event pull_request)" = "$FULL" ]; }
 s_ciscope() {
   check ciscope/docs-only "[ \"\$($SCOPE README.md)\" = 'bash tests/package_test.sh' ]"
   check ciscope/module scope_module

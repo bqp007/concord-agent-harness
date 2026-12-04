@@ -127,7 +127,7 @@ def main(argv):
         lines = FULL
     elif args.event == "pull_request":
         diff = subprocess.run(
-            ["git", "diff", "--name-only", "HEAD^1", "HEAD"],
+            ["git", "diff", "--name-only", "--no-renames", "HEAD^1", "HEAD"],
             check=True, capture_output=True, text=True,
         )
         lines = scoped(diff.stdout.splitlines())
