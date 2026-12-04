@@ -83,7 +83,9 @@ ETA: <N> min, lands at <hh:mm> local
   write scope, the lock and the drift check, and the run's report lists the ones changed (`follow-through:`). Never
   tests, fixtures, grading files or the `Cases:` file: a Test plan Home file stays a grading file whatever a pattern
   covers.
-- `Purpose:` says the observable behaviour, `Interfaces:` and `Decisions:` the binding constraints, `Notes:` guidance. The
+- `Purpose:` says the observable behaviour, `Interfaces:` and `Decisions:` the binding constraints, `Notes:` guidance.
+  A Python signature in `Interfaces:` is checked only when one file of `Files:` defines its name (for a method, one
+  class): list that file rather than its folder. The
   method is the executor's, and an assisted executor (not in models.conf `frontier`) gets it as `Steps:` too. `Steps:` is
   optional and binds executor and reviewer: for a frontier executor write it only for operations that must
   happen, or must happen in that order (readers accept both formats before a writer uses the new one). The `Steps:` of
