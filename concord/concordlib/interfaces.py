@@ -34,7 +34,8 @@ def interface_problems(work: Path, files: list[str], signatures: list[str]) -> l
     defines is `<name>: not found`, which is not checked (Q7) and holds nothing back. Definitions group by scope: a
     function by its file, a method by its file and enclosing class. Several groups are `<name>: ambiguous, N files
     define it: not found` for a function or `<name>: ambiguous, N classes define it: not found` for a method, which
-    is not checked either. The one group must match in every definition."""
+    is not checked either. The one group must match in every definition. A property never matches a promise: callers
+    read it, they do not call it. An overload stub is not a definition of its own."""
     definitions = _definitions(Path(work), expand_scope(Path(work), files)[0])
     problems = []
     for signature in signatures:
@@ -75,7 +76,9 @@ def _definitions(work, paths):
     """{name: [(file, scope, kind, definition)]} for the functions a caller can reach at module level and the
     methods of classes of the `.py` paths under `work`; `kind` is `function` or `method`, and `scope` is the dotted
     class path of a method, empty for a function. A function inside a function body is not one, and a definition
-    that only declares an overload, a property setter or a property deleter is not one either."""
+    that only declares an overload stub is not one either. An overload stub counts however the file spells
+    `overload`, including a name bound with `from typing import overload as X` or `from typing_extensions import
+    overload as X`. A property getter, setter and deleter stay definitions of their class."""
     definitions = {}
     for rel in paths:
         if not rel.endswith(".py"):
@@ -84,54 +87,70 @@ def _definitions(work, paths):
             tree = ast.parse((work / rel).read_bytes())
         except (OSError, SyntaxError, ValueError):
             continue
-        for scope, kind, node in _definitions_in(tree.body):
+        aliases = {alias.asname or alias.name
+                   for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
+                   and node.module in ("typing", "typing_extensions")
+                   for alias in node.names if alias.name == "overload"}
+        for scope, kind, node in _definitions_in(tree.body, overload_aliases=aliases):
             definitions.setdefault(node.name, []).append((rel, scope, kind, node))
     return definitions
 
 
-def _definitions_in(body, scope="", kind="function"):
+def _definitions_in(body, scope="", kind="function", overload_aliases=()):
     """A `(scope, kind, definition)` for each function in the statements `body`, descending into every compound
     statement and into class bodies as methods but never into a function body."""
     for node in body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            if not _ignored(node):
+            if not _ignored(node, overload_aliases):
                 yield scope, kind, node
         elif isinstance(node, ast.ClassDef):
-            yield from _definitions_in(node.body, f"{scope}.{node.name}" if scope else node.name, "method")
+            yield from _definitions_in(node.body, f"{scope}.{node.name}" if scope else node.name, "method",
+                                       overload_aliases)
         elif isinstance(node, (ast.If, ast.For, ast.AsyncFor, ast.While)):
-            yield from _definitions_in(node.body, scope, kind)
-            yield from _definitions_in(node.orelse, scope, kind)
+            yield from _definitions_in(node.body, scope, kind, overload_aliases)
+            yield from _definitions_in(node.orelse, scope, kind, overload_aliases)
         elif isinstance(node, (ast.With, ast.AsyncWith)):
-            yield from _definitions_in(node.body, scope, kind)
+            yield from _definitions_in(node.body, scope, kind, overload_aliases)
         elif isinstance(node, (ast.Try, getattr(ast, "TryStar", ()))):
-            yield from _definitions_in(node.body, scope, kind)
+            yield from _definitions_in(node.body, scope, kind, overload_aliases)
             for handler in node.handlers:
-                yield from _definitions_in(handler.body, scope, kind)
-            yield from _definitions_in(node.orelse, scope, kind)
-            yield from _definitions_in(node.finalbody, scope, kind)
+                yield from _definitions_in(handler.body, scope, kind, overload_aliases)
+            yield from _definitions_in(node.orelse, scope, kind, overload_aliases)
+            yield from _definitions_in(node.finalbody, scope, kind, overload_aliases)
         elif isinstance(node, getattr(ast, "Match", ())):
             for case in node.cases:
-                yield from _definitions_in(case.body, scope, kind)
+                yield from _definitions_in(case.body, scope, kind, overload_aliases)
 
 
-def _ignored(node):
-    """Whether `node` only declares an overload or overrides a property setter or deleter, not a definition of its
-    own."""
+def _ignored(node, overload_aliases):
+    """Whether `node` only declares an overload stub, not a definition of its own. The stub is one when a decorator
+    is the name `overload`, any attribute whose final name is `overload`, or a name in `overload_aliases`, the names
+    the file binds `overload` to."""
     for decorator in node.decorator_list:
-        if isinstance(decorator, ast.Name) and decorator.id == "overload":
+        if isinstance(decorator, ast.Name) and (decorator.id == "overload" or decorator.id in overload_aliases):
             return True
-        if (isinstance(decorator, ast.Attribute) and decorator.attr == "overload"
-                and isinstance(decorator.value, ast.Name) and decorator.value.id == "typing"):
+        if isinstance(decorator, ast.Attribute) and decorator.attr == "overload":
+            return True
+    return False
+
+
+def _is_property(node):
+    """Whether `node` is a property: a getter, setter or deleter that callers read rather than call."""
+    for decorator in node.decorator_list:
+        if isinstance(decorator, ast.Name) and decorator.id in ("property", "cached_property"):
+            return True
+        if isinstance(decorator, ast.Attribute) and decorator.attr in ("property", "cached_property"):
             return True
         if (isinstance(decorator, ast.Attribute) and isinstance(decorator.value, ast.Name)
-                and decorator.value.id == node.name and decorator.attr in ("setter", "deleter")):
+                and decorator.value.id == node.name and decorator.attr in ("setter", "getter", "deleter")):
             return True
     return False
 
 
 def _matches(plan, code):
-    """Whether the definition `code` matches the plan's signature `plan` by Q6; `def` and `async def` differ."""
-    if type(plan) is not type(code) or _parameters(plan) != _parameters(code):
+    """Whether the definition `code` matches the plan's signature `plan` by Q6; `def` and `async def` differ, and a
+    property never matches."""
+    if _is_property(code) or type(plan) is not type(code) or _parameters(plan) != _parameters(code):
         return False
     plan_args, code_args = _arguments(plan), _arguments(code)
     for name, plan_arg in plan_args.items():
@@ -177,7 +196,8 @@ def _defaults(node):
 
 
 def _signature_text(node):
-    """The definition's signature, as one line without its body."""
+    """The definition's signature, as one line without its body; a property's line starts with `@property `."""
     text = ast.unparse(node)
-    return next(line.strip().rstrip(":") for line in text.splitlines()
+    line = next(line.strip().rstrip(":") for line in text.splitlines()
                 if line.lstrip().startswith(("def ", "async def ")))
+    return "@property " + line if _is_property(node) else line
