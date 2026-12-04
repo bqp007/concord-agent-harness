@@ -563,10 +563,13 @@ fi
 
 if sel T; then
 echo "== Interfaces: a Python signature the plan names binds the code; a changed one blocks PASS"
-# irun NAME CODE: repo $T/NAME (I) with m.py and PLAN_I.md, whose Interfaces: names `def parse(raw: str, strict)`; one fake
-# run writes CODE to m.py (report in run.txt), then --verdict PASS: RC is its exit code, RUN the run
-irun(){ I="$T/$1"; gitrepo "$I" "printf 'def parse(raw):\n    return raw\n' > m.py" || setup_failed "$1"
-  printf '# Plan\n## Phase 1 - parse\nExecutor: deepseek-flash\nRisk: low\nFiles: m.py\nInterfaces:\n- `def parse(raw)` becomes `def parse(raw: str, strict)`: splits raw\nAcceptance:\n- `grep -q split m.py`\n' > "$I/PLAN_I.md"
+# irun NAME CODE [SIGNATURE]: repo $T/NAME (I) with m.py and PLAN_I.md; its Interfaces: names `def parse(raw: str, strict)`,
+# or SIGNATURE when given, and then Acceptance: is `grep -q def m.py`; one fake run writes CODE to m.py (report in
+# run.txt), then --verdict PASS: RC is its exit code, RUN the run
+irun(){ I="$T/$1"; local interface='- `def parse(raw)` becomes `def parse(raw: str, strict)`: splits raw' acceptance='grep -q split m.py'
+  [ -z "${3:-}" ] || { printf -v interface -- '- `%s`: the promised interface' "$3"; acceptance='grep -q def m.py'; }
+  gitrepo "$I" "printf 'def parse(raw):\n    return raw\n' > m.py" || setup_failed "$1"
+  printf '# Plan\n## Phase 1 - parse\nExecutor: deepseek-flash\nRisk: low\nFiles: m.py\nInterfaces:\n%s\nAcceptance:\n- `%s`\n' "$interface" "$acceptance" > "$I/PLAN_I.md"
   approve PLAN_I.md "$I"
   FAKE_ACTIONS="printf '$2' > m.py" $DP 1 --plan PLAN_I.md --via qwen --model fake/m --no-baseline --repo "$I" > "$T/run.txt" 2>&1
   RUN=$(rid "$T/run.txt"); $DP --verdict "$RUN" PASS --repo "$I" > "$T/out.txt" 2>&1; RC=$?; }
@@ -600,13 +603,21 @@ printf 'def parse(raw: str, strict):\n    return raw.split()\nclass Legacy:\n   
 $DP --grade "$RUN" --repo "$I" > "$T/g.txt" 2>&1; $DP --verdict "$RUN" PASS --repo "$I" > "$T/out.txt" 2>&1; RC=$?
 [ $RC -eq 0 ] && ok "the correct public function plus the same class passes" \
   || { bad "--grade after the ti6 fix rc=$RC"; cat "$T/g.txt" "$T/out.txt"; }
-irun ti7 'def parse(raw: str, strict):\n    return raw\ndef parse(text):\n    return text.split()\n'
+irun ti7 'def parse(text):\n    return text.split()\ndef parse(raw: str, strict):\n    return raw\n'
 [ $RC -eq 7 ] && line "INTERFACE CHANGED" "parse" "$T/run.txt" \
   && ok "a shadowed definition must match too: PASS is refused (exit 7)" \
   || { bad "shadowed definition rc=$RC"; grep -iE "interface|refus" "$T/run.txt" "$T/out.txt"; }
-irun ti8 'def parse(raw: str, strict):\n    return raw.split()\nclass Box:\n    @property\n    def parse(self, extra):\n        return extra\n    @parse.setter\n    def parse(self, v):\n        self._v = v\n'
-[ $RC -eq 0 ] && ok "a property and its setter of another kind never hold a function promise" \
-  || { bad "property and setter of another kind rc=$RC"; grep -iE "interface|refus" "$T/run.txt" "$T/out.txt"; }
+irun ti8 'class Box:\n    @property\n    def items(self) -> list:\n        return []\n' 'def items(self) -> list'
+[ $RC -eq 7 ] && line "INTERFACE CHANGED" "items" "$T/run.txt" \
+  && ok "a property never holds a promised method: PASS is refused (exit 7)" \
+  || { bad "property instead of method rc=$RC"; grep -iE "interface|refus" "$T/run.txt" "$T/out.txt"; }
+printf 'class Box:\n    def items(self) -> list:\n        return []\n' > "$I/m.py"
+$DP --grade "$RUN" --repo "$I" > "$T/g.txt" 2>&1; $DP --verdict "$RUN" PASS --repo "$I" > "$T/out.txt" 2>&1; RC=$?
+[ $RC -eq 0 ] && ok "the restored method clears the property refusal: PASS records" \
+  || { bad "--grade after the ti8 fix rc=$RC"; cat "$T/g.txt" "$T/out.txt"; }
+irun ti9 'from typing import overload as variant\nimport typing_extensions as te\n@variant\ndef parse(raw: int) -> int: ...\n@te.overload\ndef parse(raw: bytes) -> bytes: ...\ndef parse(raw: str, strict):\n    return raw.split()\n'
+[ $RC -eq 0 ] && ! grep -q "INTERFACE CHANGED" "$T/run.txt" && ok "aliased overload stubs are skipped: the implementation passes" \
+  || { bad "aliased overload stubs rc=$RC"; grep -iE "interface|refus" "$T/run.txt" "$T/out.txt"; }
 fi
 
 finish
