@@ -62,7 +62,7 @@ def conf_flag(conf, key, default):
 def load_models():
     entries, settings = [], {}
     for left, right in read_kv_lines(MODELS):
-        if left in ("default", "ladder", "lint"):
+        if left in ("default", "ladder", "lint", "frontier"):
             settings[left] = right
             continue
         parts = right.split()

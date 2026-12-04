@@ -15,6 +15,7 @@ from .tree import (beside, graded_copy, graded_state, graded_tree, in_write_scop
                    state_problems, temporary_index, tree_paths, tree_states, TreeError, trees_stored)
 from .checks import (CHECK_TIMEOUT_S, acceptance_text, characterization_line, checker_hint, index_append,
                      run_acceptance, static_check, static_runner)
+from .interfaces import interface_problems
 from .store import checkout_reserved, decision_lock, find_run, lock_alive, lock_holders, meta_lock, write_meta
 from .decisions import (GOVERN_REFUSED, credit_refusal, fork_governed_runs, fork_stale_reason, run_assignment,
                         run_stale_reason)
@@ -69,6 +70,8 @@ def candidate_problems(repo, meta, run_dir):
                    "describe the candidate; a command must leave the tree and the grading files as it found them, "
                    "and a file it generates belongs in the phase's own changes or in output that .gitignore or the "
                    "`generated` setting declares")
+    for problem in meta.get("interfaces_changed") or []:
+        out.append(f"INTERFACE CHANGED: {problem} (the phase's `Interfaces:` signature must hold in its own `Files:`)")
     ran, skip = {t["path"] for t in meta.get("grading_changed") or []}, beside(meta)
     try:
         now = graded_tree(repo, meta)
@@ -489,17 +492,23 @@ def grade_checkout(args):
         if st.get("static_on") else []
     runner = static_runner(repo, checked, load_conf()) if checked else None
     static_line, static_new, timeout_s = "", {}, st.get("check_timeout", CHECK_TIMEOUT_S)
+    follow = st.get("follow_through") or []
+    own = [f for f in st["files"] if f not in follow]
+    interfaces = []
     try:
         with graded_copy(repo, run_dir, meta, current) as (work, watch):
             if runner:
                 static_line, static_new = static_check(work, st, checked, runner, timeout_s, watch)
             char_line = characterization_line(run_dir, st, work, watch) if st.get("characterize") else None
+            if st.get("interfaces"):
+                interfaces = interface_problems(work, own, st["interfaces"])
             results = run_acceptance(work, meta.get("acceptance") or [], timeout_s, watch)
             changed = watch.changed
         states = tree_states(repo, meta["start_tree"], current)      # the PR gate attributes this candidate to the run
     except TreeError as exc:
         die(f"cannot grade a copy of the checkout's tree: {exc}", code=7)
     static_line = checker_hint(static_line, checked)
+    interfaces_changed = [p for p in interfaces if not p.endswith(": not found")]
     # the results file and meta.json change together, as one grade; a governed run's decisions are checked again under
     # the decision lock held until both are written
     with decision_lock(run_dir.parent) if run_assignment(run_dir) else contextlib.nullcontext(), \
@@ -508,7 +517,7 @@ def grade_checkout(args):
             print(credit_refusal(why))
             return GOVERN_REFUSED
         meta.update(candidate=current, acceptance_after_rc=[r for _, r, _ in results], grading_changed=changed,
-                    acceptance_after_nothing_ran=nothing_flags(results),
+                    acceptance_after_nothing_ran=nothing_flags(results), interfaces_changed=interfaces_changed,
                     rejected=[], static_new=static_new, plan_hash_after=plan_now,
                     plan_modified=plan_now != st["plan_hash"], **graded,
                     **({"characterization": char_line} if char_line else {}))

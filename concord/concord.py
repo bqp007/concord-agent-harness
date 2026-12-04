@@ -144,6 +144,8 @@ def cmd_models(verify):
         print(f"{names:32s} {e['executor']:9s} {e['model']:32s} {billing(e['executor'], e['model'])}{mark}")
     for note in notes:
         print(note)
+    frontier = ", ".join(x.strip() for x in (settings.get("frontier") or "").split(",") if x.strip())
+    print(f"tiers: frontier = {frontier or 'none'}; assisted = every other model")
     return 0
 
 

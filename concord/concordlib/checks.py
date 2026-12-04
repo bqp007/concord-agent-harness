@@ -13,6 +13,7 @@ from pathlib import Path
 from .rules import RESOURCE_RC, acceptance_tally, nothing_flags
 from .base import INDEX, conf_flag, forget_git_layout, load_conf
 from .executors import ANSI, TAIL_BYTES, _kill_group, clean_env
+from .interfaces import interface_problems
 from .tree import graded_copy, TreeError
 
 
@@ -185,22 +186,28 @@ def checker_hint(static_line, checked):
 def post_run_checks(run_dir, st, rule, candidate, touched, generated, rc):
     """The checks after a run, on a grading copy of its candidate under the run's rule (watched, so a command that
     changes the copy's tree is recorded): static checks on the touched files (only findings absent before the run are
-    new), the Characterize: commands and the acceptance commands (skipped for a run stopped by the wall limit or the
-    watchdog, rc 124 and 125). The copy is made only when one of them runs. Returns (static line, new static findings,
-    characterization line, acceptance exit codes, acceptance line, the changes post-run commands made, which
-    acceptance results show that nothing ran); a copy that cannot be made is such a change."""
+    new), the Characterize: commands, the acceptance commands (skipped for a run stopped by the wall limit or the
+    watchdog, rc 124 and 125) and the signatures of the phase's `Interfaces:`. The copy is made only when one of them
+    runs. Returns (static line, new static findings, characterization line, acceptance exit codes, acceptance line, the
+    changes post-run commands made, which acceptance results show that nothing ran, the interface problems); a copy
+    that cannot be made is such a change."""
     repo, conf, timeout_s = Path(st["repo"]), load_conf(), st.get("check_timeout", CHECK_TIMEOUT_S)
     checked = [p for p in touched if p not in generated and (repo / p).is_file()] if st.get("static_on") else []
     runner = static_runner(repo, checked, conf) if checked else None
     accept = bool(conf_flag(conf, "acceptance_after", True) and st.get("acceptance") and rc not in (124, RESOURCE_RC))
+    follow = st.get("follow_through") or []
+    own = [f for f in st["files"] if f not in follow]
     static_line, static_new, char_line, after_rc, after_nothing, after_line, changed = "", {}, "", [], [], "", []
-    if runner or st.get("characterize") or accept:
+    interfaces = []
+    if runner or st.get("characterize") or accept or st.get("interfaces"):
         try:
             with graded_copy(repo, run_dir, rule, candidate) as (work, watch):
                 if runner:
                     static_line, static_new = static_check(work, st, checked, runner, timeout_s, watch)
                 if st.get("characterize"):
                     char_line = characterization_line(run_dir, st, work, watch)
+                if st.get("interfaces"):
+                    interfaces = interface_problems(work, own, st["interfaces"])
                 if accept:
                     results = run_acceptance(work, st["acceptance"], timeout_s, watch)
                     after_rc = [r for _, r, _ in results]
@@ -212,7 +219,7 @@ def post_run_checks(run_dir, st, rule, candidate, touched, generated, rc):
         except TreeError as exc:
             changed = [{"path": f"(the grading copy could not be made: {exc})", "command": "grading copy"}]
     return (checker_hint(static_line, checked), static_new, char_line, after_rc, after_line, changed,
-            after_nothing)
+            after_nothing, interfaces)
 
 
 def acceptance_text(results):

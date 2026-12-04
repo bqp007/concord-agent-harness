@@ -634,7 +634,7 @@ window.CONCORD_MAP = {
    "view": "plan"
   },
   "plan-file": {
-   "detail": "One page at the repository root, kept out of git: Done when, Design, Test plan, open questions and, per phase, Executor:, Risk:, Size:, Files:, Follow-through:, the steps and the acceptance commands. The verifier's APPROVE binds to its approval-relevant text: an edit outside the prose of ## Open questions, ## Handoff and ## Passes needs a new verdict.",
+   "detail": "One page at the repository root, kept out of git: Done when, Design, Test plan, open questions and, per phase, Executor:, Risk:, Size:, Files:, Follow-through:, Purpose: and the acceptance commands. The verifier's APPROVE binds to its approval-relevant text: an edit outside the prose of ## Open questions, ## Handoff and ## Passes needs a new verdict.",
    "facts": [],
    "id": "plan-file",
    "kind": "file",

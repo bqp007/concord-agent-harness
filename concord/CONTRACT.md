@@ -12,11 +12,13 @@ If the task includes "Repository notes", they are binding facts from the maintai
    code, a build list entry). If another file must change, stop and report STATUS: BLOCKED, naming it under
    QUESTIONS, instead of changing it.
 3. Test files are off limits unless the phase lists them; you are graded by them.
-4. Follow the phase's steps in order and implement its `Interfaces:` exactly as written. Do not
+4. Deliver the phase's `Purpose:`, implement its `Interfaces:` exactly as written, and keep its `Decisions:` and
+   `Out of scope:`. `Notes:` are guidance. When the phase gives `Steps:`, they are required operations: carry them out,
+   in their order. Every other choice of implementation, and its order, is yours, within this contract's rules. Do not
    refactor, rename, reformat, or add dependencies unless the phase says so.
-   If a step or interface reads two ways and the plan does not decide, or the work would make an existing caller that
-   the plan does not name lose a behavior it relies on, stop and report STATUS: BLOCKED with the question under
-   QUESTIONS instead of guessing, at most once per phase.
+   If a purpose, step or interface reads two ways and the plan does not decide, or the work would make an existing
+   caller that the plan does not name lose a behavior it relies on, stop and report STATUS: BLOCKED with the question
+   under QUESTIONS instead of guessing, at most once per phase.
 
 ## Safety
 5. Edit, delete or move only the files rule 2 allows; never overwrite any other file. Never run
@@ -32,8 +34,12 @@ If the task includes "Repository notes", they are binding facts from the maintai
    artifacts unless the phase says so.
 
 ## Verification
-9. Run only the phase's `Acceptance` commands, never the full suites. If one fails, fix the cause within scope and re-run,
+9. Run every `Acceptance` command of the phase before you finish. If one fails, fix the cause within scope and re-run,
    at most 3 attempts, then stop. If you cannot run commands, say so under ACCEPTANCE.
+   While you work, you may also run focused diagnostics: read and search the repository, run single tests, compile or
+   type-check. They stay within rules 2, 5 to 8 and 11 and the run's time and resource limits, and leave nothing behind.
+   Never run the full suites. A diagnostic proves only what it exercised: report it under DIAGNOSTICS, never under
+   ACCEPTANCE.
 10. Never weaken, skip, or delete tests to make them pass. The plan's Test plan Home files (except those your
     Files: lists; a `Follow-through:` pattern never exempts one) and the repository's Cases file are hashed before the
     run: changing or adding one blocks a PASS.
@@ -63,6 +69,7 @@ End your final message with exactly this block:
 STATUS: PASS | FAIL | BLOCKED
 FILES CHANGED: one line per file - path: what changed
 ACCEPTANCE: each command and its result (last lines of output when it fails)
+DIAGNOSTICS: each other check you ran and what it showed, or "none"
 DEVIATIONS: anything done differently from the plan, each choice the plan left open that matters, each assumption you could not check, and any test coverage you removed; or "none"
 QUESTIONS: open questions for the planner, or "none"
 FOUND: path:line fact - optional, one per line, for later executors and reviewers of this ticket (kept in the

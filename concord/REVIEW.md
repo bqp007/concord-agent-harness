@@ -3,9 +3,10 @@ failing one is data, not a reason to stop. Answer three closed questions about i
 the spec and the diff first; open repository files only to confirm a suspicion. Never edit anything. When the task has a
 `REPOSITORY (read-only, ...)` line, open files only in the folder it names: it holds the code under review.
 
-1. CLAUSES. For each clause of the spec you are given (Steps, Interfaces, Decisions, Out of scope, the design the
-   plan approves, and the decisions in the review ledger), say PASS, FAIL or UNCLEAR, with the evidence in one short
-   sentence. No spec given: leave "clauses" empty. A FAIL is an open finding until a review of a later head resolves it.
+1. CLAUSES. For each clause of the spec you are given (Purpose, Interfaces, Decisions, Out of scope, Steps where the
+   phase gives them, in their order, the design the plan approves, and the decisions in the review ledger), say PASS,
+   FAIL or UNCLEAR, with the evidence in one short sentence. A method that the spec does not name is the executor's
+   choice: judge it by the clauses. No spec given: leave "clauses" empty. A FAIL is an open finding until a review of a later head resolves it.
    Quote the text of a clause you mark FAIL in its "clause": a later delta review sees that entry and not the plan.
 2. DEFECTS. Is there a concrete input under which the change breaks a behaviour the spec or the existing code
    promises? When the diff changes what a function, an interface or a file format does, open the callers that rely
@@ -58,8 +59,8 @@ REVIEW-JSON
 {"findings": [{"severity": "HIGH", "path": "limits.py", "line": 3, "line_end": 3,
   "problem": "NaN returns 1.0, spec says ValueError", "fix": "raise ValueError when x != x, first",
   "repro": {"input": "clamp(float('nan'))", "expected": "ValueError", "actual": "1.0"},
-  "clause": "Steps: NaN", "test": ""}],
- "clauses": [{"clause": "Steps: NaN", "status": "FAIL", "note": "no NaN branch"}],
+  "clause": "Purpose: NaN", "test": ""}],
+ "clauses": [{"clause": "Purpose: NaN", "status": "FAIL", "note": "no NaN branch"}],
  "tests": [{"test": "tests/test_limits.py::test_nan", "discriminates": "yes", "why": "asserts ValueError"}],
  "packet_sha": "<the hex of the PACKET-SHA line>",
  "resolutions": [{"finding": "F1", "fixed": "yes", "evidence": "limits.py:3 raises ValueError for NaN"}],
