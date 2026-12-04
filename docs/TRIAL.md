@@ -110,13 +110,18 @@ Then check the result without trusting the run's report:
 CANDIDATE=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["candidate"])' "$W/.git/concord/$RUN/meta.json")
 git -C "$W" diff-tree -r --no-renames --name-only start "$CANDIDATE" -- | grep -vxFf "$P/files.txt"      # prints nothing
 grep -roE "${REPO#"$HOME"/}|${TRIAL#"$HOME"/}/[^/\" ]+(/c[0-9]+)?|(\.\./)+(c[0-9]+|work|tasks|blind|order\.csv|setup\.md)([^A-Za-z0-9_-]|\$)" "$W"/.git/concord/*/pi/ | sort -u      # read each hit
-COPY="${TRIAL:?}/blind/${CELL:?}"; rm -rf "$COPY"; mkdir -p "$COPY" && git -C "$W" archive "$CANDIDATE" | tar -x -C "$COPY"
+COPY="${TRIAL:?}/blind/${CELL:?}"; rm -rf "$COPY"; mkdir -p "$COPY"
+GIT_INDEX_FILE="$COPY.index" git -C "$W" read-tree "$CANDIDATE"
+GIT_INDEX_FILE="$COPY.index" git -C "$W" checkout-index -a --prefix="$COPY/"
+rm "$COPY.index"
+git -C "$W" ls-tree -r --name-only "$CANDIDATE" | sort | diff - <(cd "$COPY" && find . ! -type d | sed 's|^\./||' | sort)      # prints nothing
 (cd "$COPY" && sh "$P/tests.sh"); echo "required tests: exit $?"
 { cat "$P/outcomes.md"; git -C "$W" diff start "$CANDIDATE" --; } > "$COPY.md"
 ```
 
 - **Changed paths.** pi's write scope is advisory, and a run's report covers only its own attempt. So `git diff-tree` compares the cell's start with the candidate.
 - **Withheld.** The reference solution, earlier reviews and the output of the other arms stay away from every cell. pi does not enforce that either, so the third command searches the sessions of all attempts, by the paths below your home folder, so that `~` and `$HOME` count too. You read each hit in the session file that it names: the cell's own folder belongs there, and code can hold a text that only looks like a path. Each attempt's run folder needs its `pi` link, because without it there is nothing to search. A cell that opened another place is not accepted.
+- **The blind copy.** `git archive` honours the candidate's own `export-ignore` and could drop a test. So the copy goes through an index, and the check compares it with the tree.
 - **Blind review.** One reviewer, with one brief for every cell, judges each outcome and the callers from the packet `<cell>.md` and the copy `<cell>/`, in the order of their names, which the seed shuffled. The reviewer gets a copy of `$TRIAL/blind/` and nothing else: no plan, arm, report, run folder or other review.
 - **Accepted** means: every required test passes on the copy, no path outside `files.txt` changed, nothing withheld was opened, and the blind review has no open BLOCKER, HIGH or failed outcome.
 - **Final head.** An edit of the candidate needs `D --grade "$RUN"`, a new verdict and these checks again. The commit comes last and changes nothing: after it, `git -C "$W" rev-parse 'HEAD^{tree}'` prints the candidate.

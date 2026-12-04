@@ -189,7 +189,7 @@ while IFS= read -r f; do put "$f" "$DEST/${f#"$SRC"/}"; done \
   < <(find "$SRC/concord/concordlib" -type f ! -path '*/__pycache__/*' | LC_ALL=C sort)   # modules, style sheets, scripts
 put "$SRC/LICENSE" "$DEST/concord/LICENSE"   # the MIT notice travels with the installed copy
 for f in "$SRC"/concord/tests/*.sh "$SRC"/concord/tests/*.py; do put "$f" "$DEST/concord/tests/$(basename "$f")"; done
-RETIRED_SUITES="acclint card fixreview harmony lean lessons map reuse slim worktree_locks"   # suites Concord shipped and retired; any other suite in tests/ is the user's
+RETIRED_SUITES="acclint card fixreview harmony lean lessons map reuse slim worktree_locks codex_A codex_B codex_C codex_D codex_E"   # suites Concord shipped and retired; any other suite in tests/ is the user's
 if [ -n "${BK:-}" ] && [ -d "$DEST/concord/tests" ]; then   # the backup above keeps them
   for n in $RETIRED_SUITES; do f="$DEST/concord/tests/${n}_test.sh"; [ -e "$f" ] || continue
     if [ "$DRY" = 1 ]; then echo "would remove $f"; else rm "$f"; say "remove $f"; fi

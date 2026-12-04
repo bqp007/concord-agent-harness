@@ -840,7 +840,7 @@ FAKE_ACTIONS="echo 'm = 2' > m.py" $DP 2 --plan .claude/PLAN_232.md --via qwen -
 { [ -n "$S23" ] && $DP --verdict "$S23" PASS --repo "$C" > "$T/v.txt" 2>&1; } || setup_failed "phase 2 of ticket 232" "$T/out.txt"
 alone; onpr 232 true; reviewed 232
 account 232 "$R23" "" "two phases on one file in one commit: the first is superseded by the second's run" "m.py superseded (run $S23 replaced it in PR 232)"
-account 232 "$S23" "" "two phases on one file in one commit: the second is reviewed" "m.py reviewed (PR 232"
+account 232 "$S23" "" "two phases on one file in one commit: the second is covered" "m.py covered (PR 232"
 python3 -I -c 'import json,sys; rs=[json.loads(x) for x in open(sys.argv[1])]; [r.pop("file_runs", None) for r in rs]
 open(sys.argv[1], "w").write("".join(json.dumps(r) + "\n" for r in rs))' "$RUNS/ledger/pr232.status.jsonl"; prjson 232 base232 ', "state": "MERGED"'
 account 232 "$S23" "$NR23" "a merged PR whose saved judgment holds no file_runs: unresolved" "m.py unresolved (the saved judgment of PR 232 names no runs"
@@ -869,7 +869,7 @@ account 234 "$R23" "$NR23: b24.py" "four runs of a phase: the first, graded agai
   "a24.py superseded (run $S23 replaced it in PR 234)" "b24.py unresolved (no judged pull request of the ticket holds it)" "c24.py reviewed (PR 234"
 account 234 "$B23" "" "four runs of a phase: an attempt that --restore took back is dropped" "docs.txt dropped (a later run of the phase started without this change)"
 account 234 "$N23" "" "four runs of a phase: an attempt that changed nothing has no gap line"
-account 234 "$S23" "" "four runs of a phase: the last one is reviewed" "a24.py reviewed (PR 234"
+account 234 "$S23" "" "four runs of a phase: the last one started from a state an earlier run made: covered" "a24.py covered (PR 234"
 git -C "$C" checkout -q main
 fi
 

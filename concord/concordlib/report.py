@@ -457,8 +457,8 @@ def file_account(repo, f, run, changes, pr, moves):
         if other != run and f in change:
             was, now = change[f]
             links.setdefault(was, {})[now] = f"run {other}"
-    head = pr_blob_state(repo, pr["head"], f)
-    if start not in reached(links, pr_blob_state(repo, pr["merge_base"], f)):
+    head, base = pr_blob_state(repo, pr["head"], f), pr_blob_state(repo, pr["merge_base"], f)
+    if start not in reached(links, base):
         return unresolved(f"the run started from another version than {name} does")
     if head not in reached(links, end):
         return unresolved(f"{name} holds another version than the judged one")
@@ -473,7 +473,9 @@ def file_account(repo, f, run, changes, pr, moves):
     if f in pr["waived"]:
         return 2, "waived", f"{name}, by the owner"
     if head == end:
-        return 0, "reviewed", f"{name}: {pr['files'][f]}"
+        if start == base:
+            return 0, "reviewed", f"{name}: {pr['files'][f]}"
+        return 0, "covered", f"{name} reviewed the change from its merge base, which holds this run's"
     by = next(link for now, link in links[end].items() if head in reached(links, now))
     return 1, "superseded", f"{by} replaced it in {name}"
 

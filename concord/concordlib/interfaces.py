@@ -57,7 +57,8 @@ def _parses(text):
 
 
 def _definitions(work, paths):
-    """{name: [(file, definition)]} for every function definition of the `.py` paths under `work`, at any nesting."""
+    """{name: [(file, definition)]} for the functions a caller can reach at module level and the methods of classes of
+    the `.py` paths under `work`; a function inside a function body is not one."""
     definitions = {}
     for rel in paths:
         if not rel.endswith(".py"):
@@ -66,10 +67,33 @@ def _definitions(work, paths):
             tree = ast.parse((work / rel).read_bytes())
         except (OSError, SyntaxError, ValueError):
             continue
-        for node in ast.walk(tree):
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                definitions.setdefault(node.name, []).append((rel, node))
+        for node in _definitions_in(tree.body):
+            definitions.setdefault(node.name, []).append((rel, node))
     return definitions
+
+
+def _definitions_in(body):
+    """A definition for each function in the statements `body`, descending into every compound statement and into
+    class bodies but never into a function body."""
+    for node in body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            yield node
+        elif isinstance(node, ast.ClassDef):
+            yield from _definitions_in(node.body)
+        elif isinstance(node, (ast.If, ast.For, ast.AsyncFor, ast.While)):
+            yield from _definitions_in(node.body)
+            yield from _definitions_in(node.orelse)
+        elif isinstance(node, (ast.With, ast.AsyncWith)):
+            yield from _definitions_in(node.body)
+        elif isinstance(node, (ast.Try, getattr(ast, "TryStar", ()))):
+            yield from _definitions_in(node.body)
+            for handler in node.handlers:
+                yield from _definitions_in(handler.body)
+            yield from _definitions_in(node.orelse)
+            yield from _definitions_in(node.finalbody)
+        elif isinstance(node, getattr(ast, "Match", ())):
+            for case in node.cases:
+                yield from _definitions_in(case.body)
 
 
 def _matches(plan, code):
