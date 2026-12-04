@@ -181,6 +181,28 @@ def try_resolve(target, entries):
     return 4, f"unknown model '{target}'. Known names: " + ", ".join(e["aliases"][0] for e in entries)
 
 
+def executor_tier(name, entries, settings) -> str:
+    """The tier of a phase's executor: 'planner', 'frontier' or 'assisted'. An empty name means settings['default'];
+    a name is frontier when it equals an entry of settings['frontier'] ignoring punctuation, or when both resolve to the
+    same executor and model; an unknown or ambiguous name is assisted."""
+    text = clean_executor_name(name) or settings.get("default", "")
+    key = norm(text)
+    if key in ("planner", "session", "me", "self"):
+        return "planner"
+    res = try_resolve(text, entries)
+    for wanted in settings.get("frontier", "").split(","):
+        wanted = wanted.strip()
+        if not wanted:
+            continue
+        if norm(wanted) == key:
+            return "frontier"
+        other = try_resolve(wanted, entries)
+        if not isinstance(res, tuple) and not isinstance(other, tuple) \
+                and (res["executor"], res["model"]) == (other["executor"], other["model"]):
+            return "frontier"
+    return "assisted"
+
+
 def resolve_target(target, entries):
     """try_resolve, exiting on unknown or ambiguous names."""
     res = try_resolve(target, entries)

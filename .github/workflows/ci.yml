@@ -23,13 +23,27 @@ jobs:
       GIT_COMMITTER_NAME: ci
       GIT_COMMITTER_EMAIL: ci@example.invalid
     steps:
+      # depth 2: on a pull request HEAD is GitHub's merge commit and its first parent the base
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - name: Concord suites
-        run: bash concord/tests/run_all.sh
-      - name: Repository checks
-        run: bash tests/package_test.sh
-      - name: Demo without credentials
-        run: bash tests/demo_test.sh
+      # The checks the changed files can break; a push to main, and any path the map does not name, runs all three.
+      # The job always runs, so the required checks report on a docs-only pull request too.
+      - name: Choose checks
+        # pipefail: a crash of the script fails the step; an empty list would otherwise pass the job with no check run
+        run: |
+          set -o pipefail
+          python3 scripts/ci_scope.py --event "$GITHUB_EVENT_NAME" | tee "$RUNNER_TEMP/checks"
+          [ -s "$RUNNER_TEMP/checks" ] || { echo "no checks chosen"; exit 1; }
+      - name: Checks
+        run: |
+          rc=0
+          while read -r check; do
+            echo "::group::$check"
+            bash -c "$check" < /dev/null || { echo "FAILED: $check"; rc=1; }
+            echo "::endgroup::"
+          done < "$RUNNER_TEMP/checks"
+          exit $rc

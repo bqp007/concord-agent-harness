@@ -23,7 +23,7 @@ parts(){ case $1 in
   govern_steer_test) echo "A B|C F|S J R D P V|W";;
   worktree_test) echo "N F B L|G O C";;
   delta_test) echo "S E C F N W|D Q B X L R Y";;
-  guards_test) echo "I E F V R K P S U C|D N H X";;
+  guards_test) echo "I E F V R K P S U C|D N H X T";;
 esac; }
 for t in "$DIR"/*_test.sh; do
   n=$(basename "$t" .sh); p=$(parts "$n"); [ -n "$p" ] || continue

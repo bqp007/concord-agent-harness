@@ -16,11 +16,12 @@
 #   S  --report closes the plan only if no run registered since its scan of the runs
 #   U  --report: a run whose state.json cannot be read is an open run
 #   C  --verdict measures the run's own checkout
+#   T  Interfaces: a Python signature the plan names binds the code
 # Each section builds its own repositories (H, X and N share the plan of the main repository), so any set of sections
 # runs alone; run_all.sh starts the suite in parts this way.
-# Run: bash ~/.claude/concord/tests/guards_test.sh [I|E|F|V|R|H|X|N|D|K|P|S|U|C]...   (no letter = every section; exit 0 =
+# Run: bash ~/.claude/concord/tests/guards_test.sh [I|E|F|V|R|H|X|N|D|K|P|S|U|C|T]...   (no letter = every section; exit 0 =
 # every selected check passed).
-. "$(dirname "$0")/lib.sh"; sections "I E F V R H X N D K P S U C" "$@"; fixture drift_hook.sh
+. "$(dirname "$0")/lib.sh"; sections "I E F V R H X N D K P S U C T" "$@"; fixture drift_hook.sh
 # run PHASE PLAN [args]: one fake executor run that appends to a.py; output in out.txt
 run(){ local ph=$1 pl=$2; shift 2
   FAKE_ACTIONS="echo '# r' >> a.py" $DP "$ph" --plan "$pl" --via qwen --model fake/m --no-baseline --repo "$R" "$@" > "$T/out.txt" 2>&1; }
@@ -558,6 +559,31 @@ printf '{"cwd": "%s"}' "$NODRIFT" | $DP --drift-hook >> "$T/out.txt" 2>&1; RCS="
 [ "$RCS" = "11 0 2 0" ] && ! has Traceback && [ -z "$(ls "$NODRIFT/.git" | grep concord)" ] \
   && ok "--phases, --drift, --show and --drift-hook write nothing into a repository with no Concord records" \
   || { bad "a reading command in a plain repository: exit codes '$RCS', in .git: $(ls "$NODRIFT/.git" | grep concord | tr '\n' ' ')"; cat "$T/out.txt"; }
+fi
+
+if sel T; then
+echo "== Interfaces: a Python signature the plan names binds the code; a changed one blocks PASS"
+# irun NAME CODE: repo $T/NAME (I) with m.py and PLAN_I.md, whose Interfaces: names `def parse(raw: str, strict)`; one fake
+# run writes CODE to m.py (report in run.txt), then --verdict PASS: RC is its exit code, RUN the run
+irun(){ I="$T/$1"; gitrepo "$I" "printf 'def parse(raw):\n    return raw\n' > m.py" || setup_failed "$1"
+  printf '# Plan\n## Phase 1 - parse\nExecutor: deepseek-flash\nRisk: low\nFiles: m.py\nInterfaces:\n- `def parse(raw)` becomes `def parse(raw: str, strict)`: splits raw\nAcceptance:\n- `grep -q split m.py`\n' > "$I/PLAN_I.md"
+  approve PLAN_I.md "$I"
+  FAKE_ACTIONS="printf '$2' > m.py" $DP 1 --plan PLAN_I.md --via qwen --model fake/m --no-baseline --repo "$I" > "$T/run.txt" 2>&1
+  RUN=$(rid "$T/run.txt"); $DP --verdict "$RUN" PASS --repo "$I" > "$T/out.txt" 2>&1; RC=$?; }
+irun ti1 'def parse(text: str, strict):\n    return text.split()\n'
+[ $RC -eq 7 ] && line "INTERFACE CHANGED" "parse" "$T/run.txt" \
+  && ok "a renamed parameter of a signature in Interfaces: is reported and PASS is refused (exit 7)" \
+  || { bad "renamed parameter rc=$RC"; grep -iE "interface|refus" "$T/run.txt" "$T/out.txt"; }
+printf 'def parse(raw: str, strict):\n    return raw.split()\n' > "$I/m.py"
+$DP --grade "$RUN" --repo "$I" > "$T/g.txt" 2>&1; $DP --verdict "$RUN" PASS --repo "$I" > "$T/out.txt" 2>&1; RC=$?
+[ $RC -eq 0 ] && ok "--grade of the restored signature clears the refusal: PASS records" \
+  || { bad "--grade after the fix rc=$RC"; cat "$T/g.txt" "$T/out.txt"; }
+irun ti2 'def parse(raw: str, strict):\n    return raw.split()\n'
+[ $RC -eq 0 ] && ! grep -q "INTERFACE CHANGED" "$T/run.txt" && ok "the exact signature passes" \
+  || { bad "exact signature rc=$RC"; grep -iE "interface|refus" "$T/run.txt" "$T/out.txt"; }
+irun ti3 'def parse(raw: str, strict: bool = False) -> list:\n    return raw.split()\n'
+[ $RC -eq 0 ] && ok "an annotation or default the plan does not write is the executor's choice: PASS" \
+  || { bad "annotations the plan omits rc=$RC"; grep -iE "interface|refus" "$T/run.txt" "$T/out.txt"; }
 fi
 
 finish

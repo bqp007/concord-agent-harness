@@ -17,8 +17,7 @@ Executor: planner
 Risk: low
 Files: tests/check_cart.py
 Baseline: skip
-Steps:
-1. Add a test that fails while `cart.total` ignores `qty`: `[{"price": 3, "qty": 2}, {"price": 5, "qty": 1}]` totals `11`.
+Purpose: a test that fails while `cart.total` ignores `qty`: `[{"price": 3, "qty": 2}, {"price": 5, "qty": 1}]` totals `11`.
 Acceptance:
 - `python3 tests/check_cart.py` (fails until Phase 2)
 
@@ -26,8 +25,9 @@ Acceptance:
 Executor: free-deepseek-flash
 Risk: low
 Files: cart.py
+Purpose: `total` counts each item's price times its qty.
 Steps:
-1. Multiply each item's price by its qty inside `total`.
+1. In `total`, multiply each item's `price` by its `qty` before summing.
 Notes:
 - cart.py:total - sums prices, ignores qty
 Decisions: an empty list still totals `0`.

@@ -116,6 +116,22 @@ line "PLAN LINT: phase 1" "my cases.md" && ! line "PLAN LINT" 'Tests:' && ! line
   && ok "an executor phase that lists the Cases file (a backticked path with a space) is linted; a planner phase may list it" \
   || { bad "Cases lint"; grep LINT "$T/out.txt" "$T/out2.txt"; }
 rm -f "$T/concord/repo-notes/repo.md"
+# models.conf `frontier`: an assisted executor gets the method as Steps:, a frontier one may go without
+cp "$T/concord/models.conf" "$T/models.keep"; printf 'frontier = opus\n' >> "$T/concord/models.conf"
+newrepo '# Plan\n## Phase 1 - a\nExecutor: deepseek-flash\nFiles: a.py\nAcceptance:\n- `grep -q 2 a.py`\n## Phase 2 - b\nExecutor: opus\nFiles: a.py\nAcceptance:\n- `grep -q 2 a.py`\n'
+lint 2; cp "$T/out.txt" "$T/out2.txt"; lint 1
+line "PLAN LINT: phase 1" "assisted" && ! grep -q "assisted" "$T/out2.txt" \
+  && ok "lint names an assisted executor's phase without Steps:; a frontier executor's phase goes without" \
+  || { bad "tier lint"; grep LINT "$T/out.txt" "$T/out2.txt"; }
+cp "$T/models.keep" "$T/concord/models.conf"
+# the test budget: a Tests: estimate above half of Size: is linted
+newrepo '# Plan\nSize: ~100 lines\nTests: +60/-0 lines\n## Phase 1 - a\nExecutor: planner\nFiles: a.py\nAcceptance:\n- `grep -q 2 a.py`\n'
+lint 1; cp "$T/out.txt" "$T/out2.txt"
+newrepo '# Plan\nSize: ~100 lines\nTests: +40/-0 lines\n## Phase 1 - a\nExecutor: planner\nFiles: a.py\nAcceptance:\n- `grep -q 2 a.py`\n'
+lint 1
+line "PLAN LINT: Tests: +60" "half of Size" "$T/out2.txt" && ! line "PLAN LINT: Tests: +" "half" \
+  && ok "lint flags Tests: +60 against Size: ~100 and lets +40 pass" \
+  || { bad "test budget lint"; grep LINT "$T/out.txt" "$T/out2.txt"; }
 
 echo "== the plan read and the verdict file"
 newrepo '# Plan\n## Phase 1 - a\nFiles: a.py\nAcceptance:\n- `grep -q y a.py`\n'
