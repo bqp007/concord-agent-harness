@@ -76,9 +76,11 @@ def _definitions(work, paths):
     """{name: [(file, scope, kind, definition)]} for the functions a caller can reach at module level and the
     methods of classes of the `.py` paths under `work`; `kind` is `function` or `method`, and `scope` is the dotted
     class path of a method, empty for a function. A function inside a function body is not one, and a definition
-    that only declares an overload stub is not one either. An overload stub counts however the file spells
-    `overload`, including a name bound with `from typing import overload as X` or `from typing_extensions import
-    overload as X`. A property getter, setter and deleter stay definitions of their class."""
+    that only declares an overload stub is not one either. The file marks a stub with a bare name it binds with
+    `from typing import overload [as X]` or `from typing_extensions import overload [as X]`, or with
+    `<M>.overload` where `<M>` is a name it binds to the `typing` or `typing_extensions` module with
+    `import typing`, `import typing as t` or `import typing_extensions as te`. A property getter, setter and
+    deleter stay definitions of their class."""
     definitions = {}
     for rel in paths:
         if not rel.endswith(".py"):
@@ -87,49 +89,56 @@ def _definitions(work, paths):
             tree = ast.parse((work / rel).read_bytes())
         except (OSError, SyntaxError, ValueError):
             continue
-        aliases = {alias.asname or alias.name
-                   for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
-                   and node.module in ("typing", "typing_extensions")
-                   for alias in node.names if alias.name == "overload"}
-        for scope, kind, node in _definitions_in(tree.body, overload_aliases=aliases):
+        aliases, modules = set(), set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module in ("typing", "typing_extensions"):
+                aliases.update(alias.asname or alias.name for alias in node.names if alias.name == "overload")
+            elif isinstance(node, ast.Import):
+                modules.update(alias.asname or alias.name for alias in node.names
+                               if alias.name in ("typing", "typing_extensions"))
+        for scope, kind, node in _definitions_in(tree.body, overload_aliases=aliases,
+                                                 overload_modules=modules):
             definitions.setdefault(node.name, []).append((rel, scope, kind, node))
     return definitions
 
 
-def _definitions_in(body, scope="", kind="function", overload_aliases=()):
+def _definitions_in(body, scope="", kind="function", overload_aliases=(), overload_modules=()):
     """A `(scope, kind, definition)` for each function in the statements `body`, descending into every compound
     statement and into class bodies as methods but never into a function body."""
     for node in body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            if not _ignored(node, overload_aliases):
+            if not _ignored(node, overload_aliases, overload_modules):
                 yield scope, kind, node
         elif isinstance(node, ast.ClassDef):
             yield from _definitions_in(node.body, f"{scope}.{node.name}" if scope else node.name, "method",
-                                       overload_aliases)
+                                       overload_aliases, overload_modules)
         elif isinstance(node, (ast.If, ast.For, ast.AsyncFor, ast.While)):
-            yield from _definitions_in(node.body, scope, kind, overload_aliases)
-            yield from _definitions_in(node.orelse, scope, kind, overload_aliases)
+            yield from _definitions_in(node.body, scope, kind, overload_aliases, overload_modules)
+            yield from _definitions_in(node.orelse, scope, kind, overload_aliases, overload_modules)
         elif isinstance(node, (ast.With, ast.AsyncWith)):
-            yield from _definitions_in(node.body, scope, kind, overload_aliases)
+            yield from _definitions_in(node.body, scope, kind, overload_aliases, overload_modules)
         elif isinstance(node, (ast.Try, getattr(ast, "TryStar", ()))):
-            yield from _definitions_in(node.body, scope, kind, overload_aliases)
+            yield from _definitions_in(node.body, scope, kind, overload_aliases, overload_modules)
             for handler in node.handlers:
-                yield from _definitions_in(handler.body, scope, kind, overload_aliases)
-            yield from _definitions_in(node.orelse, scope, kind, overload_aliases)
-            yield from _definitions_in(node.finalbody, scope, kind, overload_aliases)
+                yield from _definitions_in(handler.body, scope, kind, overload_aliases, overload_modules)
+            yield from _definitions_in(node.orelse, scope, kind, overload_aliases, overload_modules)
+            yield from _definitions_in(node.finalbody, scope, kind, overload_aliases, overload_modules)
         elif isinstance(node, getattr(ast, "Match", ())):
             for case in node.cases:
-                yield from _definitions_in(case.body, scope, kind, overload_aliases)
+                yield from _definitions_in(case.body, scope, kind, overload_aliases, overload_modules)
 
 
-def _ignored(node, overload_aliases):
+def _ignored(node, overload_aliases, overload_modules):
     """Whether `node` only declares an overload stub, not a definition of its own. The stub is one when a decorator
-    is the name `overload`, any attribute whose final name is `overload`, or a name in `overload_aliases`, the names
-    the file binds `overload` to."""
+    is a name in `overload_aliases`, the names the file binds `overload` to with `from typing import overload` or
+    `from typing_extensions import overload`, or an attribute `<M>.overload` where `<M>` is in `overload_modules`,
+    the names the file binds the `typing` or `typing_extensions` module to. A bare `overload` the file does not
+    import is a real definition."""
     for decorator in node.decorator_list:
-        if isinstance(decorator, ast.Name) and (decorator.id == "overload" or decorator.id in overload_aliases):
+        if isinstance(decorator, ast.Name) and decorator.id in overload_aliases:
             return True
-        if isinstance(decorator, ast.Attribute) and decorator.attr == "overload":
+        if (isinstance(decorator, ast.Attribute) and decorator.attr == "overload"
+                and isinstance(decorator.value, ast.Name) and decorator.value.id in overload_modules):
             return True
     return False
 
