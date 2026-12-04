@@ -1,6 +1,6 @@
 #!/bin/bash
 # Repository contract checks. Run from anywhere: bash tests/package_test.sh [SECTION [TREE ...]]
-# Sections: scrub layout python install hygiene docs site (none = all).
+# Sections: scrub layout python install hygiene docs site ciscope (none = all).
 # `scrub` takes trees to scope it and reads its patterns from ${CONCORD_SCRUB_FILE:-~/.config/concord/scrub.txt}
 # (one extended regular expression per line, kept outside the repository; no file = section skipped).
 # Output: one "check <section>/<name>: ok|FAIL <detail>" per check, then "passed N, failed M"; exit 0 iff M = 0.
@@ -366,7 +366,25 @@ s_docs() {
 # The Pages site: the map's generated data matches the repository (scripts/site_map.py names what differs).
 s_site() { check site/map-data "python3 -B -I scripts/site_map.py --check"; }
 
-SECTIONS="scrub layout python install hygiene docs site"
+# CI's scope (scripts/ci_scope.py): a docs change runs no suite, a module its own suites, an unmapped path everything, and
+# on a pull request the changed paths come from GitHub's merge commit.
+SCOPE="python3 -B -I $ROOT/scripts/ci_scope.py"
+FULL=$'bash concord/tests/run_all.sh\nbash tests/package_test.sh\nbash tests/demo_test.sh'
+scope_module() { local out; out=$($SCOPE concord/concordlib/report.py) || return 1
+  for c in handoff review_coverage delegate; do grep -qx "bash concord/tests/${c}_test.sh" <<< "$out" || return 1; done
+  grep -qx 'bash tests/package_test.sh' <<< "$out" && grep -qx 'bash tests/demo_test.sh' <<< "$out" && ! grep -q run_all <<< "$out"; }
+scope_merge() { local d; d=$(tmpd)
+  ( cd "$d" && git init -q -b main && echo a > README.md && echo x > x.py && git add -A && git commit -qm base \
+    && git checkout -qb pr && echo b >> README.md && git commit -qam docs && git checkout -q main && echo y > x.py \
+    && git commit -qam other && git merge -q --no-ff -m merge pr ) || return 1
+  [ "$(cd "$d" && $SCOPE --event pull_request)" = "bash tests/package_test.sh" ]; }
+s_ciscope() {
+  check ciscope/docs-only "[ \"\$($SCOPE README.md)\" = 'bash tests/package_test.sh' ]"
+  check ciscope/module scope_module
+  check ciscope/unmapped "[ \"\$($SCOPE foo/bar.txt)\" = \"\$FULL\" ]"
+  check ciscope/merge-commit scope_merge; }
+
+SECTIONS="scrub layout python install hygiene docs site ciscope"
 if [ $# = 0 ]; then for s in $SECTIONS; do "s_$s"; done
 else sec=$1; shift; case " $SECTIONS " in *" $sec "*) "s_$sec" "$@";; *) echo "unknown section: $sec" >&2; exit 2;; esac; fi
 echo "passed $pass, failed $fail"

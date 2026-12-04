@@ -26,8 +26,7 @@ Risk: low
 Size: ~<N> lines
 Files: tests/test_module.py
 Baseline: skip
-Steps:
-1. Failing tests that tell the intended behaviour from the current one and the obvious wrong fix.
+Purpose: failing tests that tell the intended behaviour from the current one and the obvious wrong fix.
 Acceptance:
 - `pytest tests/test_module.py -q` (fails until Phase 2)
 
@@ -38,8 +37,9 @@ Size: ~<N> lines
 After: 1 (<the reason it waits>)
 Files: path/to/module.py
 Follow-through: docs/module.md
+Purpose: <the observable behaviour this phase delivers>
 Steps:
-1. <the change, naming functions>
+1. <the method, in order: free-deepseek-flash is assisted, so it gets the steps>
 Notes:
 - path/to/caller.py:main - the only caller
 - path/to/module.py:40-60 - the old parser
@@ -83,6 +83,11 @@ ETA: <N> min, lands at <hh:mm> local
   write scope, the lock and the drift check, and the run's report lists the ones changed (`follow-through:`). Never
   tests, fixtures, grading files or the `Cases:` file: a Test plan Home file stays a grading file whatever a pattern
   covers.
+- `Purpose:` says the observable behaviour, `Interfaces:` and `Decisions:` the binding constraints, `Notes:` guidance. The
+  method is the executor's, and an assisted executor (not in models.conf `frontier`) gets it as `Steps:` too. `Steps:` is
+  optional and binds executor and reviewer: for a frontier executor write it only for operations that must
+  happen, or must happen in that order (readers accept both formats before a writer uses the new one). The `Steps:` of
+  an approved plan stay required, in their order.
 - Split: a ticket whose parts can land and be reviewed apart gets a `## Split` table instead of phases,
   `| Child | Done when | Files | Interface it gives the others | After |`, one row per child ticket. It is verified
   and approved once; each child then gets its own plan and run (`/concord:run`, "A large ticket").
@@ -99,10 +104,11 @@ ETA: <N> min, lands at <hh:mm> local
   behaviour-preserving phase sets `Baseline: pass`, optionally `Characterize: <command>` (output diffed before and
   after). Acceptance leaves the checkout as it found it (exit 7 otherwise): output goes to ignored paths or to
   cache output (built-in names and the `generated` setting).
-- Test plan: the rows and actions follow the `concord:lean-testing` skill. `Tests:` is a planning estimate: the report
+- Test plan: the rows and actions follow the `concord:lean-testing` skill, within its budget of new cases per behaviour
+  (low 1, medium 2, high 4 by the phase's Risk); `--lint` flags a `Tests:` estimate above half of `Size:`. `Tests:` is a planning estimate: the report
   prints it beside the actual test lines and it decides nothing. Home names the test file: an executor phase that changes a Home file its Files: does
   not list is rejected and cannot pass (exit 7).
 - A heading or a `Field:` line inside a closed code fence is example text. A phase with two headings, or a field
   given twice, draws a PLAN LINT line, and every command reads the first.
-- One phase: about 5 files and 7 steps at most; Notes, Interfaces, Decisions, Out of scope only when needed.
+- One phase: about 5 files and one purpose; Steps, Notes, Interfaces, Decisions, Out of scope only when needed.
 -->
