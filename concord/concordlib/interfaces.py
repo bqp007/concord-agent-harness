@@ -35,7 +35,8 @@ def interface_problems(work: Path, files: list[str], signatures: list[str]) -> l
     problems = []
     for signature in signatures:
         plan = ast.parse(signature + ": ...").body[0]
-        found = definitions.get(plan.name) or []
+        by_kind = definitions.get(plan.name) or {}
+        found = by_kind.get("module") or by_kind.get("method") or []
         if not found:
             problems.append(f"{plan.name}: not found")
         elif not any(_matches(plan, node) for _rel, node in found):
@@ -57,7 +58,8 @@ def _parses(text):
 
 
 def _definitions(work, paths):
-    """{name: [(file, definition)]} for every function definition of the `.py` paths under `work`, at any nesting."""
+    """{name: {"module": [(file, definition)], "method": [(file, definition)]}} for the module-level functions and
+    the methods of classes of the `.py` paths under `work`; a function inside a function body is not one."""
     definitions = {}
     for rel in paths:
         if not rel.endswith(".py"):
@@ -66,10 +68,29 @@ def _definitions(work, paths):
             tree = ast.parse((work / rel).read_bytes())
         except (OSError, SyntaxError, ValueError):
             continue
-        for node in ast.walk(tree):
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                definitions.setdefault(node.name, []).append((rel, node))
+        for node, kind in _module_definitions(tree):
+            held = definitions.setdefault(node.name, {"module": [], "method": []})
+            held[kind].append((rel, node))
     return definitions
+
+
+def _module_definitions(tree):
+    """(definition, kind) for each module-level function (`module`) and each method of a class (`method`) of `tree`."""
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            yield node, "module"
+        elif isinstance(node, ast.ClassDef):
+            for method in _class_methods(node):
+                yield method, "method"
+
+
+def _class_methods(node):
+    """Each method in the body of class `node`, including classes nested in it."""
+    for item in node.body:
+        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            yield item
+        elif isinstance(item, ast.ClassDef):
+            yield from _class_methods(item)
 
 
 def _matches(plan, code):
