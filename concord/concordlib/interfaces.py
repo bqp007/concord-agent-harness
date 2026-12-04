@@ -29,17 +29,23 @@ def python_signatures(phase_text: str) -> tuple[list[str], int]:
 
 def interface_problems(work: Path, files: list[str], signatures: list[str]) -> list[str]:
     """One problem for each signature that no definition of its name in the phase's own `.py` files matches by Q6:
-    parameter names, order and kinds always, an annotation or default only where the plan writes one. A name no file
-    defines is `<name>: not found`, which is not checked (Q7) and holds nothing back."""
+    parameter names, order and kinds always, an annotation or default only where the plan writes one. A signature
+    whose first parameter is `self` or `cls` promises a method; every other one promises a function. A name no file
+    defines is `<name>: not found`, which is not checked (Q7) and holds nothing back. A method promise that several
+    classes define is `<name>: ambiguous, N classes define it: not found`, which is not checked either."""
     definitions = _definitions(Path(work), expand_scope(Path(work), files)[0])
     problems = []
     for signature in signatures:
         plan = ast.parse(signature + ": ...").body[0]
-        found = definitions.get(plan.name) or []
+        parameters = _parameters(plan)
+        kind = "method" if parameters and parameters[0][1] in ("self", "cls") else "function"
+        found = [entry for entry in definitions.get(plan.name) or [] if entry[1] == kind]
         if not found:
             problems.append(f"{plan.name}: not found")
-        elif not any(_matches(plan, node) for _rel, node in found):
-            rel, node = found[0]
+        elif kind == "method" and len(found) > 1:
+            problems.append(f"{plan.name}: ambiguous, {len(found)} classes define it: not found")
+        elif not all(_matches(plan, node) for _rel, _kind, node in found):
+            rel, _kind, node = next(entry for entry in found if not _matches(plan, entry[2]))
             problems.append(f"{plan.name}: the plan says {signature}, {rel} has {_signature_text(node)}")
     return problems
 
@@ -57,8 +63,9 @@ def _parses(text):
 
 
 def _definitions(work, paths):
-    """{name: [(file, definition)]} for the functions a caller can reach at module level and the methods of classes of
-    the `.py` paths under `work`; a function inside a function body is not one."""
+    """{name: [(file, kind, definition)]} for the functions a caller can reach at module level and the methods of
+    classes of the `.py` paths under `work`; `kind` is `function` or `method`. A function inside a function body is
+    not one."""
     definitions = {}
     for rel in paths:
         if not rel.endswith(".py"):
@@ -67,33 +74,33 @@ def _definitions(work, paths):
             tree = ast.parse((work / rel).read_bytes())
         except (OSError, SyntaxError, ValueError):
             continue
-        for node in _definitions_in(tree.body):
-            definitions.setdefault(node.name, []).append((rel, node))
+        for kind, node in _definitions_in(tree.body):
+            definitions.setdefault(node.name, []).append((rel, kind, node))
     return definitions
 
 
-def _definitions_in(body):
-    """A definition for each function in the statements `body`, descending into every compound statement and into
-    class bodies but never into a function body."""
+def _definitions_in(body, kind="function"):
+    """A `(kind, definition)` for each function in the statements `body`, descending into every compound statement
+    and into class bodies as methods but never into a function body."""
     for node in body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            yield node
+            yield kind, node
         elif isinstance(node, ast.ClassDef):
-            yield from _definitions_in(node.body)
+            yield from _definitions_in(node.body, "method")
         elif isinstance(node, (ast.If, ast.For, ast.AsyncFor, ast.While)):
-            yield from _definitions_in(node.body)
-            yield from _definitions_in(node.orelse)
+            yield from _definitions_in(node.body, kind)
+            yield from _definitions_in(node.orelse, kind)
         elif isinstance(node, (ast.With, ast.AsyncWith)):
-            yield from _definitions_in(node.body)
+            yield from _definitions_in(node.body, kind)
         elif isinstance(node, (ast.Try, getattr(ast, "TryStar", ()))):
-            yield from _definitions_in(node.body)
+            yield from _definitions_in(node.body, kind)
             for handler in node.handlers:
-                yield from _definitions_in(handler.body)
-            yield from _definitions_in(node.orelse)
-            yield from _definitions_in(node.finalbody)
+                yield from _definitions_in(handler.body, kind)
+            yield from _definitions_in(node.orelse, kind)
+            yield from _definitions_in(node.finalbody, kind)
         elif isinstance(node, getattr(ast, "Match", ())):
             for case in node.cases:
-                yield from _definitions_in(case.body)
+                yield from _definitions_in(case.body, kind)
 
 
 def _matches(plan, code):
