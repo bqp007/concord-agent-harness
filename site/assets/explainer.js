@@ -926,7 +926,7 @@
   var TERMS = {
     harness: { name: 'Harness', def: 'The system around a model that lets it act as an agent: its prompts, tools, skills and orchestration.', nodes: [] },
     governance: { name: 'Governance', def: 'What keeps a person accountable for what the agents ship: who decides, what counts as evidence and what a verdict means.', nodes: ['go', 'commit'] },
-    dispatcher: { name: 'Dispatcher', def: 'concord.py, a standard-library Python script. It gates each run on an approved plan, checks scope, runs the acceptance commands and records the verdicts.', nodes: ['check', 'report'] },
+    dispatcher: { name: 'Dispatcher', def: 'concord.py and its concordlib modules, standard-library Python. It gates each run on an approved plan, checks scope, runs the acceptance commands and records the verdicts.', nodes: ['check', 'report'] },
     verifier: { name: 'Plan verifier', def: 'An agent that did not write the plan. It checks the plan against the code and answers CUT, MERGE and FIX items; its APPROVE holds only for the exact text it read.', nodes: ['verifier'] },
     'plan-read': { name: 'Plan read', def: 'The approval-relevant text of the plan, which --lint writes under a name taken from its hash. The verifier reads this file and quotes the hash.', nodes: ['verifier'] },
     go: { name: 'Go/no-go', def: 'Your decision on the lanes, the computed ETA and the verifier’s cuts. The planning session stops for it before the phases run.', nodes: ['go'] },

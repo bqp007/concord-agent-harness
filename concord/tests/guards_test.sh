@@ -584,6 +584,10 @@ irun ti2 'def parse(raw: str, strict):\n    return raw.split()\n'
 irun ti3 'def parse(raw: str, strict: bool = False) -> list:\n    return raw.split()\n'
 [ $RC -eq 0 ] && ok "an annotation or default the plan does not write is the executor's choice: PASS" \
   || { bad "annotations the plan omits rc=$RC"; grep -iE "interface|refus" "$T/run.txt" "$T/out.txt"; }
+irun ti4 'def parse(text: str, strict):\n    def parse(raw: str, strict):\n        return raw\n    return text.split()\n'
+[ $RC -eq 7 ] && line "INTERFACE CHANGED" "parse" "$T/run.txt" \
+  && ok "a nested helper of the promised signature never certifies the public definition: PASS is refused (exit 7)" \
+  || { bad "nested helper rc=$RC"; grep -iE "interface|refus" "$T/run.txt" "$T/out.txt"; }
 fi
 
 finish

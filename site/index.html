@@ -55,7 +55,7 @@
       </div>
       <div>
         <span class="eyebrow">Version</span>
-        <p>3.4.0</p>
+        <p>3.5.0</p>
         <p class="note">Python 3.9+, standard library only</p>
       </div>
       <div>
@@ -100,7 +100,7 @@
       </article>
     </div>
 
-    <p>The <button type="button" class="term is-strong" data-term="dispatcher">dispatcher</button> is <code>concord.py</code>, a standard-library Python script. It enforces what a prompt alone cannot: a plan approval bound to the hash of the plan text the <button type="button" class="term" data-term="verifier">plan verifier</button> read, a <button type="button" class="term" data-term="red-run">red run</button> before any code, a <button type="button" class="term" data-term="scope">write scope</button> checked against snapshots of the checkout, acceptance results taken on a copy of the <button type="button" class="term" data-term="candidate">candidate</button>, review tiers, and a <button type="button" class="term" data-term="ledger">ledger</button> of every verdict with its cause.</p>
+    <p>The <button type="button" class="term is-strong" data-term="dispatcher">dispatcher</button> is <code>concord.py</code> and its <code>concordlib</code> modules, standard-library Python. It enforces what a prompt alone cannot: a plan approval bound to the hash of the plan text the <button type="button" class="term" data-term="verifier">plan verifier</button> read, a <button type="button" class="term" data-term="red-run">red run</button> before any code, a <button type="button" class="term" data-term="scope">write scope</button> checked against snapshots of the checkout, acceptance results taken on a copy of the <button type="button" class="term" data-term="candidate">candidate</button>, review tiers, and a <button type="button" class="term" data-term="ledger">ledger</button> of every verdict with its cause.</p>
     <p>Each ticket runs in one of two modes. In <button type="button" class="term" data-term="execute-mode">execute mode</button> the planning session writes every phase; in <button type="button" class="term" data-term="delegate-mode">delegate mode</button> each phase goes to the <button type="button" class="term" data-term="executor">executor</button> the plan assigns, free tiers first for the bulky ones. The loop around the writing is the same in both.</p>
   </section>
 
@@ -171,7 +171,7 @@
         <h3 id="h-plan"><span class="num">1.</span> Plan, or split a large ticket</h3>
         <button type="button" class="fig-chip k-planner" data-fig-step="plan" aria-label="Show step 1 in figure">&uarr; in figure</button>
       </div>
-      <p>Work starts in Claude Code with <code>/concord:run execute &lt;task&gt;</code> or <code>/concord:run delegate &lt;task&gt;</code>. The planner reads the code, the spec, any <code>Cases:</code> file and the skills once, then writes an early <code>PLAN_&lt;ticket&gt;.md</code>: a Done when line, the design, a Test plan, conflicts between sources, open questions, and per phase its executor, risk, files, follow-through files, purpose, size and dependencies.</p>
+      <p>Work starts in Claude Code with <code>/concord:run execute &lt;task&gt;</code> or <code>/concord:run delegate &lt;task&gt;</code>. The planner reads the code, the spec, any <code>Cases:</code> file and the skills once, then writes an early <code>PLAN_&lt;ticket&gt;.md</code>: a Done when line, the design, a Test plan, conflicts between sources, open questions, and per phase its executor, risk, files, follow-through files, purpose, the steps an assisted executor needs, any interfaces it must keep, size and dependencies.</p>
       <p>A phase&rsquo;s <code>Follow-through:</code> line names the files that change only because the phase&rsquo;s change requires it, such as the docs that describe the changed code, so you approve them with the plan. A ticket whose parts can land and be reviewed apart gets a split plan instead: a table of child tickets cut along their seams, verified and approved once, after which each child runs this loop with its own plan and go.</p>
       <div class="codeblock">
         <span class="code-label">A plan phase &middot; the demo&rsquo;s phase 2 with <code>Size:</code>, <code>After:</code> and <code>Follow-through:</code> added and <code>Out of scope:</code> adjusted to match, in the format of <code>concord/PLAN_TEMPLATE.md</code></span>
@@ -183,6 +183,8 @@
 <span class="k">Files:</span> cart.py
 <span class="k">Follow-through:</span> docs/cart.md
 <span class="k">Purpose:</span> `total` counts each item's price times its qty.
+<span class="k">Steps:</span>
+1. In `total`, multiply each item's `price` by its `qty` before summing.
 <span class="k">Notes:</span>
 - cart.py:total - sums prices, ignores qty
 <span class="k">Decisions:</span> an empty list still totals `0`.
@@ -211,7 +213,7 @@
         <span class="code-label">Demo output &middot; lint and the plan read (paths shortened)</span>
 <pre class="wrap"><code><span class="head">3. Lint: dry-run the phase pre-flight so the questions are visible before spending a token.</span>
 PLAN LINT: no `Size:` line, so --drift cannot measure it
-PLAN-READ: &hellip;/shop/.git/concord/plan-reads/f0ddb9d2b50101d7.md
+PLAN-READ: &hellip;/shop/.git/concord/plan-reads/12d20664787bca39.md
    a scripted plan-verifier APPROVE is recorded for this plan text (the real one is the plan-verifier agent).</code></pre>
       </div>
     </section>
@@ -355,7 +357,7 @@ note: confirm every BLOCKER and HIGH against the diff before failing the phase; 
   <!-- ============ The governance view ============ -->
   <section class="section" id="govern" aria-labelledby="govern-h">
     <h2 id="govern-h">Watch and steer</h2>
-    <p>The governance view shows Concord&rsquo;s records in your browser: every ticket drawn as a map of its loop, every run and every open item. It is <code>govern.py</code>, a standard-library Python script installed beside the dispatcher. It makes no model call and listens only on <code>127.0.0.1</code>. Run it from any checkout of the repository.</p>
+    <p>The governance view shows Concord&rsquo;s records in your browser: every ticket drawn as a map of its loop, every run and every open item. It is <code>govern.py</code>, standard-library Python installed beside the dispatcher. It makes no model call and listens only on <code>127.0.0.1</code>. Run it from any checkout of the repository.</p>
     <div class="codeblock has-copy">
       <span class="code-label">Live, kept current</span>
       <pre><code id="cmd-serve">python3 ~/.claude/concord/govern.py serve</code></pre>
@@ -412,7 +414,7 @@ note: confirm every BLOCKER and HIGH against the diff before failing the phase; 
         <summary><span class="p-num">P3</span><span class="p-title">A PASS rests on recorded results</span><span class="p-exit">exit 7</span><svg class="p-chev" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 8 5 5 5-5"/></svg></summary>
         <div class="p-body"><dl>
           <dt>Mechanism</dt><dd>The dispatcher takes the checkout the writer left as the run&rsquo;s candidate, runs the acceptance commands on a copy of it and writes the report from snapshots of the tree.</dd>
-          <dt class="refusal">Refusal you can reproduce</dt><dd><code>--verdict PASS</code> exits 7 when an acceptance result is missing or not the expected one, when a post-run command changed the tree, or when the checkout no longer holds the graded candidate and the state it was graded in.</dd>
+          <dt class="refusal">Refusal you can reproduce</dt><dd><code>--verdict PASS</code> exits 7 when an acceptance result is missing or not the expected one, a check ran no test, a post-run command changed the tree, a Python signature in the phase&rsquo;s <code>Interfaces:</code> no longer holds (<code>INTERFACE CHANGED</code>), or the checkout no longer holds the graded candidate and the state it was graded in.</dd>
           <dt class="limit">Limit</dt><dd>The acceptance commands are only as strong as the tests the plan names. <code>--force</code> records a PASS (forced), and the report lists it first, under Overrides, as it does a PASS with no acceptance command.</dd>
         </dl></div>
       </details>
@@ -449,7 +451,7 @@ note: confirm every BLOCKER and HIGH against the diff before failing the phase; 
         <div class="p-body"><dl>
           <dt>Mechanism</dt><dd>The dispatcher never commits to a branch, pushes or changes branches in your checkout (<code>wt.py fork</code> writes only a snapshot commit object that no branch or ref points to), and the planning session is told not to. A run that changes the index, moves HEAD or changes the branch is rejected, and OpenCode&rsquo;s rules deny an executor <code>git commit</code>, <code>git push</code> and similar commands.</dd>
           <dt class="refusal">Refusal you can reproduce</dt><dd>The run report lists the staged path or the moved HEAD as a rejection, and a PASS on that run exits 7.</dd>
-          <dt class="limit">Limit</dt><dd>No code stops the planning session from committing outside a run: that rule is an instruction in Concord&rsquo;s Claude Code rules and the run command, and the dispatcher sees a moved HEAD only inside a run. Outside OpenCode, the git rules in the executor contract are instructions a model can ignore too: a commit during a run is caught after the run, not prevented. <code>wt.py new</code> creates a branch and a worktree per ticket when you ask.</dd>
+          <dt class="limit">Limit</dt><dd>No code stops the planning session from committing outside a run: that rule is an instruction in the run command's rules (<code>/concord:run</code> &sect;0), and the dispatcher sees a moved HEAD only inside a run. Outside OpenCode, the git rules in the executor contract are instructions a model can ignore too: a commit during a run is caught after the run, not prevented. <code>wt.py new</code> creates a branch and a worktree per ticket when you ask.</dd>
         </dl></div>
       </details>
     </div>
@@ -503,7 +505,7 @@ note: confirm every BLOCKER and HIGH against the diff before failing the phase; 
             <td>ECC hooks that block <code>--no-verify</code>, protect config files and gate a first edit; an agentic-sdlc hook that asks before commit, tag, push and publish (it fails open by design), and strike counters; nothing in agent-protocols</td>
             <td>Stage or phase order; retry and round caps</td>
             <td>Grader verdicts kept from the improver; turn and time caps</td>
-            <td class="us">Plan approval bound to the hash of the text the verifier read, red run, a lock on each run&rsquo;s files, the scope check, acceptance results on the graded candidate tree, pinned grading files, review tiers and PR finding closure, a billing guard on model names; edit scope and no web fetch on OpenCode</td>
+            <td class="us">Plan approval bound to the hash of the text the verifier read, red run, a lock on each run&rsquo;s files, the scope check, acceptance results on the graded candidate tree, pinned grading files, review tiers and PR finding closure, a billing guard on model names; an <code>Interfaces:</code> signature check; edit scope and no web fetch on OpenCode</td>
           </tr>
         </tbody>
       </table>

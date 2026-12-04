@@ -136,7 +136,7 @@ Full table: [docs/REFERENCE.md](docs/REFERENCE.md#components).
 
 ## Safety and limits
 
-- **Enforced by the dispatcher:** plan approval, red run, PASS rule, scope rejection, review tiers, a billing guard on model names, an executor environment allow-list that never passes Claude or Anthropic variables.
+- **Enforced by the dispatcher:** plan approval, red run, PASS rule, scope rejection, review tiers, a billing guard on model names, an executor environment allow-list that never passes Claude or Anthropic variables, an `Interfaces:` signature check.
 - **Advisory:** the executor contract and hook rules.
 - **Not a sandbox:** agents run commands as your user; the red run and the acceptance commands run before and after each run, unsandboxed, with your environment ([SECURITY.md](SECURITY.md)).
 
