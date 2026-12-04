@@ -31,22 +31,31 @@ def interface_problems(work: Path, files: list[str], signatures: list[str]) -> l
     """One problem for each signature that no definition of its name in the phase's own `.py` files matches by Q6:
     parameter names, order and kinds always, an annotation or default only where the plan writes one. A signature
     whose first parameter is `self` or `cls` promises a method; every other one promises a function. A name no file
-    defines is `<name>: not found`, which is not checked (Q7) and holds nothing back. A method promise that several
-    classes define is `<name>: ambiguous, N classes define it: not found`, which is not checked either."""
+    defines is `<name>: not found`, which is not checked (Q7) and holds nothing back. Definitions group by scope: a
+    function by its file, a method by its file and enclosing class. Several groups are `<name>: ambiguous, N files
+    define it: not found` for a function or `<name>: ambiguous, N classes define it: not found` for a method, which
+    is not checked either. The one group must match in every definition."""
     definitions = _definitions(Path(work), expand_scope(Path(work), files)[0])
     problems = []
     for signature in signatures:
         plan = ast.parse(signature + ": ...").body[0]
         parameters = _parameters(plan)
         kind = "method" if parameters and parameters[0][1] in ("self", "cls") else "function"
-        found = [entry for entry in definitions.get(plan.name) or [] if entry[1] == kind]
-        if not found:
+        found = [entry for entry in definitions.get(plan.name) or [] if entry[2] == kind]
+        groups = {}
+        for rel, scope, _kind, node in found:
+            groups.setdefault((rel, scope), []).append((rel, node))
+        if not groups:
             problems.append(f"{plan.name}: not found")
-        elif kind == "method" and len(found) > 1:
-            problems.append(f"{plan.name}: ambiguous, {len(found)} classes define it: not found")
-        elif not all(_matches(plan, node) for _rel, _kind, node in found):
-            rel, _kind, node = next(entry for entry in found if not _matches(plan, entry[2]))
-            problems.append(f"{plan.name}: the plan says {signature}, {rel} has {_signature_text(node)}")
+        elif len(groups) > 1:
+            noun = "files" if kind == "function" else "classes"
+            problems.append(f"{plan.name}: ambiguous, {len(groups)} {noun} define it: not found")
+        else:
+            entries = next(iter(groups.values()))
+            missing = next(((rel, node) for rel, node in entries if not _matches(plan, node)), None)
+            if missing:
+                rel, node = missing
+                problems.append(f"{plan.name}: the plan says {signature}, {rel} has {_signature_text(node)}")
     return problems
 
 
@@ -63,9 +72,10 @@ def _parses(text):
 
 
 def _definitions(work, paths):
-    """{name: [(file, kind, definition)]} for the functions a caller can reach at module level and the methods of
-    classes of the `.py` paths under `work`; `kind` is `function` or `method`. A function inside a function body is
-    not one."""
+    """{name: [(file, scope, kind, definition)]} for the functions a caller can reach at module level and the
+    methods of classes of the `.py` paths under `work`; `kind` is `function` or `method`, and `scope` is the dotted
+    class path of a method, empty for a function. A function inside a function body is not one, and a definition
+    that only declares an overload, a property setter or a property deleter is not one either."""
     definitions = {}
     for rel in paths:
         if not rel.endswith(".py"):
@@ -74,33 +84,49 @@ def _definitions(work, paths):
             tree = ast.parse((work / rel).read_bytes())
         except (OSError, SyntaxError, ValueError):
             continue
-        for kind, node in _definitions_in(tree.body):
-            definitions.setdefault(node.name, []).append((rel, kind, node))
+        for scope, kind, node in _definitions_in(tree.body):
+            definitions.setdefault(node.name, []).append((rel, scope, kind, node))
     return definitions
 
 
-def _definitions_in(body, kind="function"):
-    """A `(kind, definition)` for each function in the statements `body`, descending into every compound statement
-    and into class bodies as methods but never into a function body."""
+def _definitions_in(body, scope="", kind="function"):
+    """A `(scope, kind, definition)` for each function in the statements `body`, descending into every compound
+    statement and into class bodies as methods but never into a function body."""
     for node in body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            yield kind, node
+            if not _ignored(node):
+                yield scope, kind, node
         elif isinstance(node, ast.ClassDef):
-            yield from _definitions_in(node.body, "method")
+            yield from _definitions_in(node.body, f"{scope}.{node.name}" if scope else node.name, "method")
         elif isinstance(node, (ast.If, ast.For, ast.AsyncFor, ast.While)):
-            yield from _definitions_in(node.body, kind)
-            yield from _definitions_in(node.orelse, kind)
+            yield from _definitions_in(node.body, scope, kind)
+            yield from _definitions_in(node.orelse, scope, kind)
         elif isinstance(node, (ast.With, ast.AsyncWith)):
-            yield from _definitions_in(node.body, kind)
+            yield from _definitions_in(node.body, scope, kind)
         elif isinstance(node, (ast.Try, getattr(ast, "TryStar", ()))):
-            yield from _definitions_in(node.body, kind)
+            yield from _definitions_in(node.body, scope, kind)
             for handler in node.handlers:
-                yield from _definitions_in(handler.body, kind)
-            yield from _definitions_in(node.orelse, kind)
-            yield from _definitions_in(node.finalbody, kind)
+                yield from _definitions_in(handler.body, scope, kind)
+            yield from _definitions_in(node.orelse, scope, kind)
+            yield from _definitions_in(node.finalbody, scope, kind)
         elif isinstance(node, getattr(ast, "Match", ())):
             for case in node.cases:
-                yield from _definitions_in(case.body, kind)
+                yield from _definitions_in(case.body, scope, kind)
+
+
+def _ignored(node):
+    """Whether `node` only declares an overload or overrides a property setter or deleter, not a definition of its
+    own."""
+    for decorator in node.decorator_list:
+        if isinstance(decorator, ast.Name) and decorator.id == "overload":
+            return True
+        if (isinstance(decorator, ast.Attribute) and decorator.attr == "overload"
+                and isinstance(decorator.value, ast.Name) and decorator.value.id == "typing"):
+            return True
+        if (isinstance(decorator, ast.Attribute) and isinstance(decorator.value, ast.Name)
+                and decorator.value.id == node.name and decorator.attr in ("setter", "deleter")):
+            return True
+    return False
 
 
 def _matches(plan, code):
