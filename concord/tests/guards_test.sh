@@ -604,6 +604,9 @@ irun ti7 'def parse(raw: str, strict):\n    return raw\ndef parse(text):\n    re
 [ $RC -eq 7 ] && line "INTERFACE CHANGED" "parse" "$T/run.txt" \
   && ok "a shadowed definition must match too: PASS is refused (exit 7)" \
   || { bad "shadowed definition rc=$RC"; grep -iE "interface|refus" "$T/run.txt" "$T/out.txt"; }
+irun ti8 'def parse(raw: str, strict):\n    return raw.split()\nclass Box:\n    @property\n    def parse(self, extra):\n        return extra\n    @parse.setter\n    def parse(self, v):\n        self._v = v\n'
+[ $RC -eq 0 ] && ok "a property and its setter of another kind never hold a function promise" \
+  || { bad "property and setter of another kind rc=$RC"; grep -iE "interface|refus" "$T/run.txt" "$T/out.txt"; }
 fi
 
 finish
