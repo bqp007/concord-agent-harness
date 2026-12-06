@@ -59,7 +59,7 @@ printf '#!/bin/sh\n%s\n' "$WORKER" > "$T/bin/qwen"
 printf '#!/bin/sh\nd=""; prev=""; for a in "$@"; do [ "$prev" = "--session-dir" ] && d="$a"; prev="$a"; done\n[ -z "$d" ] || mkdir -p "$d"\n%s\n' \
   "$WORKER" > "$T/bin/pi"
 chmod +x "$T/bin/qwen" "$T/bin/pi"
-mkdir -p "$T/home/.config/concord-keys" "$T/home/.pi/agent"; printf 'test-key\n' > "$T/home/.config/concord-keys/opencode.key"
+mkdir -p "$T/home/.pi/agent"      # no OpenCode key: a keyed pi run starts the key proxy, which needs local port binding
 for f in models.json models-store.json settings.json; do printf '{}\n' > "$T/home/.pi/agent/$f"; done
 for v in $(env | sed -n 's/^\(CMUX[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done   # the channel reason must not see a real cmux
 PY="$(command -v python3)"
