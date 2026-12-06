@@ -474,6 +474,9 @@ $DP --abort "$BP" --repo "$W" > /dev/null 2>&1
 $DP --begin 2 --label implementer --plan PLAN_G.md --repo "$W" > "$T/out.txt" 2>&1; BI=$(bid); sts "$W" "$SD" "$T/sts.bi.json"
 $DP --abort "$BI" --repo "$W" > /dev/null 2>&1
 FAKE_FILE=c1.txt FAKE_TAG=spi $DP 2 --plan PLAN_G.md --via pi --model opencode-go/x#high --no-baseline --repo "$W" > "$T/out.txt" 2>&1; RPI=$(rid)
+# the pi run's change is accepted, so the next run of phase 2 starts after that PASS and its red run finds the acceptance
+# already passing (exit 6); before the PASS, its red run would measure the phase base, the code before the pi run
+$DP --verdict "$RPI" PASS --repo "$W" > "$T/v.txt" 2>&1 || setup_failed "PASS of the pi run $RPI" "$T/v.txt"
 FAKE_FILE=c1.txt FAKE_TAG=sg $DP 2 --plan PLAN_G.md --via qwen --model fake/m --repo "$W" > "$T/out.txt" 2>&1; RCG=$?; RG=$(nrid)
 conf 'disk_floor_gib = 1000000'
 FAKE_FILE=c1.txt FAKE_TAG=sd $DP 2 --plan PLAN_G.md --via qwen --model fake/m --no-baseline --repo "$W" > "$T/out.txt" 2>&1; RCD=$?; RDK=$(srid); conf

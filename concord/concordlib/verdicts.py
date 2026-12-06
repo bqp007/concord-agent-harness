@@ -11,15 +11,17 @@ from .records import read_json, run_records
 from .rules import _flat, acceptance_problems, acceptance_tally, nothing_flags, phase_run_folder, run_open
 from .base import (die, file_hash, fork_record, git, git_dir, load_conf, repo_root, run_git, runs_root, test_pause,
                    write_atomic)
-from .tree import (beside, graded_copy, graded_state, graded_tree, in_write_scope, pins_moved, snapshot,
-                   state_problems, temporary_index, tree_paths, tree_states, TreeError, trees_stored)
+from .plan import parse_acceptance_marked
+from .tree import (beside, graded_copy, graded_state, graded_tree, in_write_scope, phase_base, phase_leftovers,
+                   pins_moved, snapshot, state_problems, temporary_index, tree_paths, tree_states, TreeError,
+                   trees_stored)
 from .checks import (CHECK_TIMEOUT_S, acceptance_text, characterization_line, checker_hint, index_append,
                      run_acceptance, static_check, static_runner)
 from .interfaces import interface_problems
 from .store import checkout_reserved, decision_lock, find_run, lock_alive, lock_holders, meta_lock, write_meta
 from .decisions import (GOVERN_REFUSED, credit_refusal, fork_governed_runs, fork_stale_reason, run_assignment,
                         run_stale_reason)
-from .review import review_gaps_record
+from .review import review_files, review_gaps_record
 from .runs import phase_runs
 
 
@@ -55,15 +57,22 @@ def candidate_problems(repo, meta, run_dir):
     a grading file no longer holds the content or the executable bit the run pinned when it started, or the checkout
     the run was made in differs from the state the run was graded in besides its tree (state_problems, against its
     state in `run_dir`; the checkout that holds the change of a fork that wt.py join removed is measured by its tree
-    and the pinned grading files alone)."""
+    and the pinned grading files alone), or an executor run's phase made no change since its first attempt although
+    its acceptance must fail on the untouched code (needs_change; a session PASS with no change is recorded and listed
+    under the report's Overrides instead)."""
     out = []
     if meta.get("rejected"):
         out.append("the run was rejected and not graded (" + "; ".join(meta["rejected"]) + ")")
     if not meta.get("candidate"):
         return out + ["no candidate was graded"]
-    if not trees_stored(repo, meta["start_tree"], meta["candidate"]):
+    if not trees_stored(repo, meta["start_tree"], phase_base(meta), meta["candidate"]):
         return out + ["the run's trees are no longer stored (git gc prunes unreferenced objects after gc.pruneExpire)"
                       + ("" if trees_stored(repo, meta["start_tree"]) else ": run the phase again")]
+    if meta.get("mode") != "session" and needs_change(run_dir, meta) \
+            and not review_files(repo, meta, cand=meta["candidate"]):
+        out.append("no change: the phase changed nothing since its first attempt started, but its acceptance must fail "
+                   "on the untouched code, so a pass shows only that the checks do not test the phase (TEST_DEFECT); "
+                   "mark a check that guards existing behaviour (characterization)")
     for path in sorted({t["path"] for t in meta.get("grading_changed") or []}):
         hits = [t["command"] for t in meta["grading_changed"] if t["path"] == path]
         out.append(f"post-run command changed {path} ({'; '.join(f'`{c}`' for c in hits)}): the results do not "
@@ -90,6 +99,18 @@ def candidate_problems(repo, meta, run_dir):
         out.append("the checkout differs from the state the run was graded in besides its tree (" + "; ".join(moved)
                    + "): restore that state, or grade the current checkout")
     return out
+
+
+def needs_change(run_dir, meta):
+    """Whether the run's phase must change something: its acceptance must fail on the untouched code (`Baseline:` is
+    not `pass` and a command is not marked `(characterization)`, read from the phase text the run started with)."""
+    if meta.get("baseline_mode") == "pass":
+        return False
+    try:
+        phase_text = (Path(run_dir) / "phase.md").read_text(errors="replace")
+    except OSError:
+        return False
+    return any(not marked for _cmd, marked in parse_acceptance_marked(phase_text))
 
 
 def pass_problems(repo, run_dir, meta, note):
@@ -129,14 +150,14 @@ def replace_verdict(meta, verdict, cause, note, failed):
     meta["verdict_after_nothing_ran"] = list(meta.get("acceptance_after_nothing_ran") or [])
     if verdict == "PASS" and meta.get("start_tree"):
         meta["verdict_candidate"] = meta.get("candidate")
-    # A PASS no acceptance command checked, or a session PASS whose candidate is its start tree (nothing changed),
-    # is recorded and listed under the report's Overrides.
+    # A PASS no acceptance command checked, or a session PASS whose candidate is its phase base (nothing changed since
+    # the phase's first attempt), is recorded and listed under the report's Overrides.
     unchecked = []
     if verdict == "PASS" and not meta.get("acceptance"):
         unchecked.append("no acceptance command")
     if verdict == "PASS" and meta.get("mode") == "session" and meta.get("start_tree") \
-            and meta.get("candidate") == meta["start_tree"]:
-        unchecked.append("no change (the graded candidate is the start tree)")
+            and meta.get("candidate") == phase_base(meta):
+        unchecked.append("no change (the graded candidate is the phase base)")
     if unchecked:
         meta["verdict_unchecked"] = unchecked
 
@@ -470,6 +491,8 @@ def grade_checkout(args):
     except TreeError as exc:
         die(f"cannot capture the checkout's tree: {exc}", code=7)
     source = [p for p in tree_paths(repo, meta["start_tree"], current) if not in_write_scope(meta, p)]
+    if trees_stored(repo, phase_base(meta)):          # what the phase's earlier attempts left outside the scope
+        source += phase_leftovers(repo, meta, current, meta.get("concurrent_files") or [])
     if source:
         graders = [p for p in source if p in (meta.get("grading_files") or [])]
         die(f"the checkout differs from the run's start outside its write scope ({', '.join(meta['files']) or 'none'}): "

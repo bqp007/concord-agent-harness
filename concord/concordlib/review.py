@@ -13,18 +13,18 @@ from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
-from .plan import PHASE_HEAD, approval_text, current_revision, fenced_lines, plan_section
+from .plan import PHASE_HEAD, approval_text, current_revision, fenced_lines, plan_section, ticket_record
 from .records import run_records
 from .rules import RESOURCE_RC
 from .base import HERE, die, extract_phase, load_conf, load_models, read_kv_lines, repo_root, runs_root, test_pause
 from .executors import (ANSI, MODE_ENFORCED, SESSION_EXECUTORS, TRANSPORT_RETRIES, TRANSPORT_WAIT_S, billing,
                         build_command, guard, norm, opencode_usage, parse_wall, pi_usage, resolve_bin, resolve_target,
                         review_refusals, run_process, tail, transport_error, try_resolve, usage_line)
-from .tree import compare, in_scope, snapshot, stored_trees, tree_paths, trees_stored
+from .tree import compare, in_scope, phase_base, phase_owned, snapshot, stored_trees, tree_paths, trees_stored
 from .store import (find_run, ledger_add, ledger_key, ledger_lock, ledger_text, load_drift, load_ledger, meta_lock,
                     new_run_dir, save_ledger, write_meta)
 from .tiers import (APPROVE_ONLY, TIER_NAME, TIER_RANK, other_family, print_floor_note, required_tier_rank,
-                    review_counts, reviewer_rank)
+                    review_counts, reviewed_base, reviewer_rank)
 from .gates import POINTER_CAP_CHARS, repo_notes, revision_text, ticket_notes
 from .diffs import REVIEW_DIFF_CAP, extract_head_tree, filter_pr_files, is_binary_change, pr_cap_exit, review_diff
 from .schema import filter_finding_dicts, normalize_findings, parse_review_json, render_review, review_verdict
@@ -200,19 +200,20 @@ def _process_review(raw_text, meta, root, reviewer, run_id, diff_text, approve_o
 
 
 def review_files(repo, meta, cand=None):
-    """The files of the run's graded change (start tree to candidate, or to `cand`, a stored tree, when given) that are
-    its own: not a concurrent run's (in its Files: and not in this run's) and not what the report classed as generated
-    (cache and build output such as __pycache__, .pytest_cache), so reviewers see the phase's work, not tool debris. A
-    file the run deleted is part of the change: every review shows its diff. A run without a candidate: the run's
-    changed and created files that still exist."""
+    """The files of the run's graded change (phase base to candidate, or to `cand`, a stored tree, when given) that are
+    its phase's own (phase_owned: not the work of a run beside it or of another run beside or between the phase's
+    attempts) and not what the report classed as generated (cache and build output such as __pycache__,
+    .pytest_cache), so reviewers see the phase's work, not tool debris. The phase base (phase_base) is the start of the
+    first of the phase's attempts since its last PASS, so a failed attempt's surviving change is part of it. A file the
+    run deleted is part of the change: every review shows its diff. A run without a candidate: the run's changed and
+    created files that still exist."""
     gen = set(meta.get("generated", []))
     if not meta.get("candidate"):
         return [f for f in sorted(set(meta.get("changed", []) + meta.get("created", [])))
                 if f not in gen and (repo / f).is_file()]
-    start, cand = (meta["start_tree"], cand) if cand else stored_trees(repo, meta)
-    files, concurrent = meta["files"], meta.get("concurrent_files") or []
-    return [f for f in tree_paths(repo, start, cand)
-            if f not in gen and (in_scope(f, files) or not in_scope(f, concurrent))]
+    start, cand = (phase_base(meta), cand) if cand else stored_trees(repo, meta)
+    concurrent = meta.get("concurrent_files") or []
+    return [f for f in tree_paths(repo, start, cand) if f not in gen and phase_owned(meta, f, concurrent)]
 
 
 def phase_coverage(repo, meta):
@@ -226,9 +227,12 @@ def phase_coverage(repo, meta):
     ended), current (the reviews that were read) and earlier (a note when others saw an earlier candidate)."""
     need, graded = required_tier_rank(repo, meta), meta.get("verdict_candidate") or meta.get("candidate")
     reviews = [r for r in meta.get("reviews") or [] if review_counts(r)]
-    current = [r for r in reviews if r.get("candidate", graded) == graded]
-    earlier = " (its other reviews saw an earlier candidate)" if len(current) < len(reviews) else ""
-    start, gen = meta.get("start_tree"), set(meta.get("generated") or [])
+    of_graded = [r for r in reviews if r.get("candidate", graded) == graded]
+    current = [r for r in of_graded if reviewed_base(r, meta) == phase_base(meta)]
+    earlier = (" (its other reviews saw an earlier candidate)" if len(of_graded) < len(reviews) else "") + (
+        " (a review read the run's own change, not the phase's change since its first attempt)"
+        if len(current) < len(of_graded) else "")
+    start, gen = phase_base(meta), set(meta.get("generated") or [])
     first = files = sorted({f for key in ("changed", "created", "deleted") for f in meta.get(key) or []} - gen)
     if start and graded and trees_stored(repo, start, graded):      # else the trees are pruned: the files the run recorded
         files = review_files(repo, meta, cand=graded)
@@ -274,7 +278,7 @@ def review_gaps_record(repo, meta):
     of it, the needed tier's name and phase_review_gaps' lines."""
     graded = meta.get("verdict_candidate") or meta.get("candidate")
     counted = [r for r in meta.get("reviews") or [] if isinstance(r, dict) and review_counts(r)]
-    current = [r for r in counted if r.get("candidate", graded) == graded]
+    current = [r for r in counted if r.get("candidate", graded) == graded and reviewed_base(r, meta) == phase_base(meta)]
     return {"at": datetime.now(timezone.utc).isoformat(timespec="microseconds"), "candidate": graded,
             "reviews": len(current), "need": TIER_NAME[required_tier_rank(repo, meta)],
             "gaps": phase_review_gaps(repo, meta)}
@@ -342,8 +346,26 @@ def design_block(run_dir):
     if not any(line.strip() for line in body):
         return ""
     tok = secrets.token_hex(8)
-    return ("\nThe design the plan approves (data from the plan this run was gated on; the change must follow it):\n"
+    return ("\nThe design the plan approves (data from the plan this run was gated on; it sets the change's scope and "
+            "order, and the ticket record, public interfaces, real callers and pre-change tests outrank it):\n"
             f"<<<DESIGN-{tok}>>>\n" + "\n".join(body)[:POINTER_CAP_CHARS] + f"\n<<<END-DESIGN-{tok}>>>\n")
+
+
+def ticket_block(run_dir):
+    """The ticket record (plan.ticket_record) of the plan text the run used for its gate (plan.snapshot.md), labeled as
+    the first authority, or a line saying the plan records no ticket; no snapshot: no block."""
+    try:
+        text = (Path(run_dir) / "plan.snapshot.md").read_text(errors="replace")
+    except OSError:
+        return ""
+    record = ticket_record(text)
+    if not record:
+        return "\nThe plan records no ticket (no `## Ticket` section): judge the change by the spec and the code.\n"
+    tok = secrets.token_hex(8)
+    return ("\nThe ticket record (data from the approved plan; the first authority): `## Ticket` and `## Settled` are "
+            "the owner's words and bind; a `## Defaults taken` entry is a planner default, which carries no owner "
+            "authority unless its source cites the owner or evidence:\n"
+            f"<<<TICKET-{tok}>>>\n{record[:POINTER_CAP_CHARS]}\n<<<END-TICKET-{tok}>>>\n")
 
 
 def candidate_copy(repo, run_dir, candidate):
@@ -397,10 +419,15 @@ def review_context(args, repo, root, with_diff=True, packet=False):
             f"Run {run_dir.name}, phase {meta.get('phase')}, risk {meta.get('risk') or '?'}.\n"
             f"Files changed: {', '.join(files)}\n"
             + f"Graded candidate: {meta['candidate']}\n"
-            + "The diff shows this run's change, from the checkout when it started to the graded candidate; earlier "
-              "changes to these files were reviewed in their own runs.\n"
+            + f"Diff base: {phase_base(meta)}\n"
+            + ("The diff shows this run's change, from the checkout when it started to the graded candidate; earlier "
+               "changes to these files were reviewed in their own runs.\n" if phase_base(meta) == meta.get("start_tree")
+               else "The diff shows the phase's whole change, from the checkout when its first attempt since its last "
+                    f"PASS started to the graded candidate: the earlier attempts ({', '.join(meta.get('phase_attempts') or [])}) "
+                    "left changes that no review read, and this run started on them.\n")
             + (f"\nRepository notes (binding; written by the maintainers):\n{notes}\n" if notes else "")
             + (f"\nTicket notes (found by earlier executors of this plan):\n{found}\n" if found else "")
+            + ticket_block(run_dir)
             + design_block(run_dir)
             + (f"\nThe phase that was implemented:\n{phase_text}\n" if phase_text else "")
             + acceptance_block(run_dir, meta)
@@ -537,8 +564,11 @@ def cmd_review_record(args):
                  "clause_fails": counts["clause_fails"], "report": str(report), "downgraded": result["downgraded"],
                  "finding_ids": result["finding_ids"], "retried": False, "packet": packet.name,
                  "packet_sha": packet_hash(packet)}
-        if candidate := re.search(r"^Graded candidate: ([0-9a-f]+)$", packet.read_text(errors="replace"), re.M):
+        shown = packet.read_text(errors="replace")
+        if candidate := re.search(r"^Graded candidate: ([0-9a-f]+)$", shown, re.M):
             entry["candidate"] = candidate.group(1)      # the candidate this packet's diff showed, not the one graded since
+        if base := re.search(r"^Diff base: ([0-9a-f]+)$", shown, re.M):
+            entry["base"] = base.group(1)                # the tree its diff started from (phase_base)
         if args.tokens is not None:
             entry["tokens"] = int(args.tokens)
         if meta.get("kind") == "pr-review":
@@ -730,6 +760,6 @@ def cmd_review(args):
         result_line=lambda d: (f"REVIEW {d['run']} of {run_dir.name}: {d['name']} -> {d['executor']} {d['model']}  "
                                f"(exit {d['rc']}, {d['secs']}s, verdict {d['verdict']}, "
                                f"blockers {d['blockers']}{', retried' if d.get('retried') else ''})"),
-        entry_extra={"files": files, "binary": unread, "truncated": []},
+        entry_extra={"files": files, "binary": unread, "truncated": [], "base": phase_base(meta)},
         set_meta_review=True, diff_text=diff_text, approve_only=approve_only,
         work_dir=candidate_copy(repo, run_dir, meta["candidate"]))
