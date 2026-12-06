@@ -30,7 +30,7 @@ fixture(){
   # /usr/bin/git and /usr/bin/python3 are xcrun shims, which print cache warnings inside the macOS sandbox
   local xdev; xdev="$(xcode-select -p 2>/dev/null)/usr/bin"
   [ -x "$xdev/git" ] && [ -x "$xdev/python3" ] && PATH="$xdev:$PATH"
-  export PATH="$T/bin:$PATH" HOME="$T/home"; unset CLAUDE_HOME
+  export PATH="$T/bin:$PATH" HOME="$T/home"; unset CLAUDE_HOME OPENCODE_API_KEY      # a real key never reaches a suite
   DP="python3 $T/concord/concord.py"; WT="python3 $T/concord/wt.py"
   R="$T/repo"; RUNS="$R/.git/concord"; export R
   answer "$T/clean.txt"
