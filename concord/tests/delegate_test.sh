@@ -207,12 +207,20 @@ grep -qxF "opencode-go/x:high" "$S/argv.txt" 2>/dev/null && [ -L "$S" ] && grep 
   && ok "pi without an OpenCode key runs as before: no OPENCODE_API_KEY, PI_OFFLINE=1 and its own agent folder with models.json" \
   || bad "pi env: $(tr '\n' ' ' < "$S/env.txt" 2>/dev/null)"
 grep -qF '$0.0123' "$X/report.md" "$T/out.txt" 2>/dev/null && ok "the report shows the pi session's cost" || { bad "pi cost"; grep -iE 'cost|token' "$X/report.md" | head -3; }
-unit "a failed pi run's bare lines are errors, a passed pi run's answer never is; OpenCode counts only Error: lines; another provider on pi is billed on pi's own login" <<'EOF'
+unit "a failed pi run's bare lines are errors, a passed pi run's answer never is; pi's own transport errors are whole messages; OpenCode counts only Error: lines; another provider on pi is billed on pi's own login" <<'EOF'
 import sys
 from concordlib.executors import billing, review_refusals, transport_error
 limit = "Free usage limit reached. Free models work in OpenCode"
 assert review_refusals(limit, "pi", 1) and transport_error("fetch failed", "pi", 1), "bare lines of a failed pi run"
 assert not review_refusals(f"429: {limit}\nError: {limit}", "pi", 0) and not transport_error("Error: fetch failed", "pi", 0), "pi answer"
+# what pi 0.85 prints once its own retries run out: refused or unreachable, timed out, the stream cut mid-answer, and
+# the key proxy's 502 when the model endpoint does not answer it
+for said in ("Connection error.", "Request timed out.", "terminated",
+             "502 concord key proxy: the model endpoint did not answer (ConnectionRefusedError)\n"):
+    assert transport_error(said, "pi", 1), said
+    assert not transport_error(said, "pi", 0), f"a passed pi run's answer: {said}"
+for said in ("The worker terminated before the reply.", "400 Model not found: opencode-go/x"):
+    assert not transport_error(said, "pi", 1), f"not a dropped connection: {said}"
 assert review_refusals("Error: " + limit) and not review_refusals("429: " + limit), "OpenCode: only Error: lines"
 assert "own login" in billing("pi", "github-copilot/gpt-5"), billing("pi", "github-copilot/gpt-5")
 EOF
@@ -222,6 +230,12 @@ MJ=$(python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); print(bool(
 [ $RC -eq 9 ] && has "PROVIDER LIMIT" && [ "$MJ" = "False 0" ] \
   && ok "a pi review that fails with a bare provider limit is a refusal (exit 9, nothing recorded: no review field or entry on the run)" \
   || { bad "pi review refusal rc=$RC meta='$MJ'"; tail -4 "$T/out.txt"; }
+rm -f "$T/dropped"
+CONCORD_TRANSPORT_WAIT_S=0 FAKE_ACTIONS='if [ -f "$T/dropped" ]; then cat "$T/clean.txt"; else : > "$T/dropped"; echo "Connection error." >&2; exit 1; fi' \
+  $DP --review "$(basename "$X")" --via pi --model opencode-go/x --repo "$R" > "$T/out.txt" 2>&1; RC=$?
+[ $RC -eq 0 ] && has "connection dropped during the review; rerunning the same prompt (1/2)" && has "verdict CLEAN, blockers 0)" \
+  && ok "a pi review whose model call drops (pi prints Connection error.) is rerun on the same prompt, and the rerun's answer counts" \
+  || { bad "pi transport retry rc=$RC"; tail -5 "$T/out.txt"; }
 
 echo "== model names: the harness and the billing (Zen free models answer pi with 429, so they stay on OpenCode)"
 printf 'zz-free = opencode opencode/zz-free#high\nzz-go, zz = pi opencode-go/zz#high\n' >> "$T/concord/models.conf"

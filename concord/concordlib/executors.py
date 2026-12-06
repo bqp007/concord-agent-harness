@@ -70,9 +70,16 @@ PROVIDER_REFUSALS = (
 
 
 # Transport failures in a review run's log (the connection dropped, no answer came back). A review run that fails
-# with one of these is rerun on the same prompt after a short wait, up to TRANSPORT_RETRIES times.
+# with one of these is rerun on the same prompt after a short wait, up to TRANSPORT_RETRIES times. TRANSPORT_ERRORS
+# are found anywhere in an error line; the key proxy's own 502 (keyproxy.py) is one of them. TRANSPORT_MESSAGES are
+# whole error messages, too generic to find inside a longer one: those that pi prints alone once its own retries of a
+# dropped model call run out (its Anthropic and OpenAI SDKs' connection and timeout errors, and the error of a
+# response stream cut mid-answer).
 TRANSPORT_ERRORS = ("ECONNRESET", "socket connection was closed unexpectedly", "Connection lost while reading",
-                    "fetch failed", "ETIMEDOUT", "EAI_AGAIN", "ENOTFOUND", "socket hang up")
+                    "fetch failed", "ETIMEDOUT", "EAI_AGAIN", "ENOTFOUND", "socket hang up",
+                    "concord key proxy: the model endpoint did not answer")
+TRANSPORT_MESSAGES = ("Connection error.", "Request timed out.", "terminated")
+ERROR_PREFIX = re.compile(r"^(?:error:\s*)+", re.I)
 TRANSPORT_RETRIES = 2
 TRANSPORT_WAIT_S = int(os.environ.get("CONCORD_TRANSPORT_WAIT_S", "15"))
 
@@ -85,11 +92,14 @@ def harness_errors(text, executor="opencode", rc=1):
 
 
 def transport_error(text, executor="opencode", rc=1):
-    """True when an `Error:` line of the harness output (see harness_errors) reports a dropped connection. Only error
-    lines count, so a review that quotes these words from the code under review is not taken for a transport failure."""
+    """True when an `Error:` line of the harness output (see harness_errors) reports a dropped connection: it holds a
+    TRANSPORT_ERRORS needle, or its message is one of TRANSPORT_MESSAGES. Only error lines count, so a review that
+    quotes these words from the code under review is not taken for a transport failure."""
     for line in harness_errors(text, executor, rc).splitlines():
         line = line.strip()
-        if line.lower().startswith("error:") and any(n.lower() in line.lower() for n in TRANSPORT_ERRORS):
+        if not line.lower().startswith("error:"):
+            continue
+        if ERROR_PREFIX.sub("", line) in TRANSPORT_MESSAGES or any(n.lower() in line.lower() for n in TRANSPORT_ERRORS):
             return True
     return False
 
@@ -330,8 +340,15 @@ def sandbox_cmd(cmd, repo, run_dir, conf, args, deny=(), egress_port=None):
     sandbox-exec cannot apply here (nested Seatbelt) — the harness never hard-breaks where Seatbelt is unavailable.
     The on/off state (with the reason when off) is recorded to run_dir/sandbox.state so the run report and runs.jsonl
     show whether a run was protected; a silent fail-open would hide an unprotected run. deny: more paths whose reads
-    the profile denies; egress_port: the only port outbound connections may reach, on the loopback interface."""
-    def record(state):
+    the profile denies; egress_port: the only port outbound connections may reach, on the loopback interface. Only the
+    profile enforces that limit, so a run that asks for it where the profile does not apply is refused, never launched
+    with open egress."""
+    def record(state, note=None):
+        if egress_port is not None:
+            die(f"pi.egress = proxy limits the run's network through the sandbox profile, and the sandbox is {state}: "
+                "set pi.egress = open in executors.conf, or run where sandbox-exec applies")
+        if note:
+            print(f"note: {note}; launching {Path(cmd[0]).name} unsandboxed", file=sys.stderr)
         try:
             (Path(run_dir) / "sandbox.state").write_text(state)
         except OSError:
@@ -345,17 +362,15 @@ def sandbox_cmd(cmd, repo, run_dir, conf, args, deny=(), egress_port=None):
     if not conf_flag(conf, "opencode.sandbox", True):
         return record("off (opencode.sandbox = no)")
     if not os.path.isfile(SANDBOX_EXEC) or not PROFILE.is_file():
-        print(f"note: sandbox-exec or its profile is missing; launching {Path(cmd[0]).name} unsandboxed", file=sys.stderr)
-        return record("off (sandbox-exec or profile missing)")
+        return record("off (sandbox-exec or profile missing)", "sandbox-exec or its profile is missing")
     try:
         probe = subprocess.run([SANDBOX_EXEC, "-p", "(version 1)(allow default)", "/usr/bin/true"],
                                capture_output=True, timeout=PR_TIMEOUT)
     except (OSError, subprocess.SubprocessError):
         probe = None
     if probe is None or probe.returncode != 0:
-        print(f"note: sandbox-exec cannot apply here (nested sandbox?); launching {Path(cmd[0]).name} unsandboxed",
-              file=sys.stderr)
-        return record("off (sandbox-exec cannot apply; nested sandbox?)")
+        return record("off (sandbox-exec cannot apply; nested sandbox?)",
+                      "sandbox-exec cannot apply here (nested sandbox?)")
     rendered = render_profile(repo, run_dir, conf, deny, egress_port)
     (Path(run_dir) / "sandbox.state").write_text(
         "on" if egress_port is None else f"on (egress: only the key proxy, 127.0.0.1:{egress_port})")

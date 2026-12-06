@@ -79,25 +79,30 @@ DIFF_SKIP_FLAGS = ("--cached", "--staged", "--no-index", "--merge-base", "--diff
 def unchanged_pathspecs(cmd):
     """The pathspecs of each `git diff` in an acceptance command that makes the command fail when they differ from
     HEAD or from the index: `--quiet` or `--exit-code`, no revision but HEAD, nothing that narrows which changes
-    count, and an exit status that is the command's (first, or after `&&` or `;`, and last or before `&&`).
-    [] stands for the whole tree. A negated, guarded or piped git diff and pathspec magic (`:(exclude)...`) are no
-    such requirement: this reads one shape of command, it does not interpret shell."""
+    count, and an exit status that decides the command's (first, or after `&&` or `;`, and followed by nothing but
+    `&&` to the end, so that no later `||` or `;` overrides a failed diff). [] stands for the whole tree. A negated,
+    guarded or piped git diff and pathspec magic (`:(exclude)...`) are no such requirement: this reads one shape of
+    command, it does not interpret shell."""
     try:
         lexer = shlex.shlex(cmd, posix=True, punctuation_chars=True)
         lexer.whitespace_split = True
         tokens = list(lexer)
     except ValueError:
         return []
-    out, segment, before = [], [], None
+    segments, segment, before = [], [], None        # (the control token before, the words, the control token after)
     for tok in tokens + [None]:
         if tok is not None and tok not in DIFF_CONTROL:
             segment.append(tok)
             continue
-        if segment[:2] == ["git", "diff"] and before in (None, "&&", ";") and tok in (None, "&&"):
-            specs = diff_specs(segment[2:])
+        segments.append((before, segment, tok))
+        segment, before = [], tok
+    out = []
+    for i, (before, words, _after) in enumerate(segments):
+        if (words[:2] == ["git", "diff"] and before in (None, "&&", ";")
+                and all(after in (None, "&&") for _b, _w, after in segments[i:])):
+            specs = diff_specs(words[2:])
             if specs is not None:
                 out.append(specs)
-        segment, before = [], tok
     return out
 
 

@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from .plan import (acceptance_tails, approval_text, clean_executor_name, current_revision, default_entries,
                    field_names, governed, parse_acceptance, parse_acceptance_marked, parse_backticked, parse_executor,
                    parse_files, parse_notes_pointers, parse_scope, parse_word, phase_spans, plan_number, plan_section,
-                   test_plan_files, text_hash, ticket_record)
+                   test_plan_files, text_hash, ticket_outside_fence, ticket_record)
 from .records import read_json, run_records
 from .rules import (RESOURCE_RC, acceptance_problems, baseline_failing, green_result, nothing_ran, phase_run_folder,
                     red_result)
@@ -34,7 +34,7 @@ from .checks import (CHECK_TIMEOUT_S, characterize, index_append, post_run_check
                      static_runner)
 from .interfaces import python_signatures
 from .store import (acquire_lock, decision_lock, find_run, latest_run, load_drift, lock_file, lock_guard, lock_shared,
-                    new_run_dir, phase_attempts, phase_foreign, release_lock, run_registering, stop_executor,
+                    new_run_dir, phase_attempts, phase_changes, release_lock, run_registering, stop_executor,
                     write_holders, write_meta, write_state)
 from .gates import (acceptance_conflicts, acceptance_lint, closed_refusal, conflict_lines, notes_pointer_text,
                     plan_gates, record_found_notes, repo_cases, repo_notes, ticket_notes, write_plan_read)
@@ -151,15 +151,27 @@ def start_state(run_dir, repo, plan, plan_rel, phase, phase_text, who, mode, tra
         die(f"cannot capture the checkout's tree before the run: {exc}")
     pins, pin_execs = pin_grading_inputs(repo, run_dir, grading, start_tree)
     attempts = phase_attempts(run_dir.parent, repo, plan_rel, phase)
-    base, foreign = start_tree, []
+    changes, still_open, unrecorded = phase_changes(run_dir.parent, repo, attempts)
+    if still_open:
+        die(f"{', '.join(still_open)}, an earlier attempt of phase {phase} since its last PASS, is still open, so what "
+            f"it changed is not recorded: close it with --abort {still_open[0]}, which records its change, then run "
+            "the phase again")
+    if unrecorded:
+        notes.append(f"{', '.join(unrecorded)}, an earlier attempt of the phase, was aborted before --abort recorded "
+                     "what a run changed: none of its changes count as the phase's")
+    base, lost = start_tree, []
     first = attempts[0][0] if attempts else None
     if first and first["start_tree"] != start_tree and trees_stored(repo, first["start_tree"]):
-        base, foreign = first["start_tree"], phase_foreign(run_dir.parent, repo, plan_rel, phase, attempts)
+        base = first["start_tree"]
         notes.append(f"phase base: the start of {first['run_id']}, the first of {len(attempts)} earlier attempt(s) "
                      "since the phase's last PASS; the red run, grading and review cover the phase's change since")
     elif first and first["start_tree"] != start_tree:
-        notes.append(f"the start tree of {first['run_id']}, the phase's first attempt since its last PASS, is no longer "
-                     "stored: grading and review cover this run's own change only")
+        lost = [state["run_id"] for state, _meta in attempts]
+        notes.append(f"phase base lost: the start tree of {first['run_id']}, the phase's first attempt since its last "
+                     "PASS, is no longer stored (git gc prunes unreferenced objects), so the red run, grading and "
+                     f"review cover this run's own change only; what the earlier attempt(s) changed "
+                     f"({', '.join(sorted(changes)) or 'nothing they recorded'}) is neither graded nor reviewed, and "
+                     "the run's review coverage and the report's Overrides say so")
     start = {"head_before": git(repo, "rev-parse", "HEAD").strip(), "branch_before": branch_of(repo),
              "index_before": index_entries(repo), "git_internals": git_internals(repo), "outside": outside_files(repo),
              "pre": snapshot(repo, track_ignored), "modes_before": tracked_modes(repo)}
@@ -209,7 +221,7 @@ def start_state(run_dir, repo, plan, plan_rel, phase, phase_text, who, mode, tra
         **(extra or {}),
         "started": time.time(), "start_tree": start_tree, "tree_keep": keep, "phase_base": base,
         "phase_attempts": [state["run_id"] for state, _meta in attempts] if base != start_tree else [],
-        "phase_foreign": foreign,
+        "phase_changes": changes if base != start_tree or lost else {}, "phase_base_lost": lost,
     }
     write_state(run_dir, state)
     return state
@@ -291,8 +303,8 @@ def take_candidate(st, repo, end):
     if end.tree and not end.rejected:   # the trees also see a change that git status misses (an assume-unchanged file)
         end.rejected += [f"{p} (out of scope)" for p in tree_paths(repo, st["start_tree"], end.tree)
                          if not in_write_scope(st, p) and (in_scope(p, st["files"]) or not in_scope(p, end.concurrent))]
-        end.rejected += [f"{p} (out of scope, left by an earlier attempt of the phase: put back its content from the "
-                         f"phase base {st['phase_base'][:12]}, then --grade)"
+        end.rejected += [f"{p} (out of scope, changed by {', '.join(st['phase_changes'][p])}, an earlier attempt of the "
+                         f"phase: put back its content from the phase base {st['phase_base'][:12]}, then --grade)"
                          for p in phase_leftovers(repo, st, end.tree, end.concurrent)]
         end.candidate = None if end.rejected else end.tree
 
@@ -515,7 +527,8 @@ def run_meta(st, repo, end):
         "changed": end.changed, "created": end.created,
         "start_tree": st["start_tree"], "candidate": end.candidate, "rejected": end.rejected,
         "phase_base": st.get("phase_base") or st["start_tree"], "phase_attempts": st.get("phase_attempts") or [],
-        "phase_foreign": st.get("phase_foreign") or [],
+        "phase_changes": st.get("phase_changes") or {}, "phase_base_lost": st.get("phase_base_lost") or [],
+        "end_tree": end.tree,
         "grading_files": st["grading_files"], "grading_inputs": st.get("grading_inputs") or {},
         "grading_inputs_exec": st.get("grading_inputs_exec") or {},
         "grading_changed": end.grading_changed, "interfaces_changed": end.interfaces_changed,
@@ -919,8 +932,12 @@ def cmd_lint(args):
     if not re.search(r"^Tests:", head, re.M):
         print("PLAN LINT: no `Tests:` line (the planning estimate of test lines added and removed)")
     if not plan_section(approved, "Ticket", fences=True):
-        print("PLAN LINT: no `## Ticket` section: copy the ticket there verbatim; the executor, the verifier and the "
-              "reviewers read it from the approved plan")
+        print("PLAN LINT: no `## Ticket` section: paste the ticket there verbatim, in a code fence; the executor, the "
+              "verifier and the reviewers read it from the approved plan")
+    elif end := ticket_outside_fence(approved):
+        print(f"PLAN LINT: the ticket in `## Ticket` stands outside a code fence, so the ticket record's copy ends at "
+              f"{end}: paste it verbatim between fence lines (```text, or a longer fence than any the ticket holds), "
+              "so that its own headings stay in it")
     for entry in default_entries(approved):
         if not re.search(r"\bSource:", entry):
             print("PLAN LINT: a `## Defaults taken` entry names no `Source:` (owner, evidence with its citation, or "
@@ -1035,6 +1052,31 @@ def cmd_end(args):
     return 0
 
 
+def record_abort_change(repo, run_dir):
+    """abort.json of a run that --abort closes before it wrote its meta.json: the files the checkout shows it changed
+    since it started (its start snapshot against the checkout now, the files of a run beside it aside) and the tree it
+    left, the record that phase_changes reads for an earlier attempt of the phase. A run whose state holds no start
+    tree or start snapshot (refused or stopped before start_state wrote them) changed nothing and gets none. A tree
+    that cannot be captured leaves the snapshot's files alone in the record."""
+    st = read_json(run_dir / "state.json") or {}
+    if not st.get("start_tree") or "pre" not in st or (run_dir / "meta.json").exists():
+        return
+    changed, created, deleted = compare(st["pre"], snapshot(repo, st.get("track_ignored", True)), repo)
+    changed = sorted(set(changed) | (set(mode_changes(repo, st.get("modes_before"))) - set(created) - set(deleted)))
+    shared, files = lock_shared(repo, run_dir.name), st.get("files") or []
+    mine = lambda group: [p for p in group if in_scope(p, files) or not in_scope(p, shared)]
+    try:
+        tree = graded_tree(repo, st)
+    except TreeError as exc:
+        tree = None
+        print(f"note: the tree {run_dir.name} left could not be captured ({exc}); its record holds the files the "
+              "checkout shows it changed", file=sys.stderr)
+    write_atomic(run_dir / "abort.json", json.dumps({
+        "run_id": run_dir.name, "start_tree": st["start_tree"], "end_tree": tree, "files": files,
+        "grading_files": st.get("grading_files") or [], "concurrent_files": shared, "changed": mine(changed),
+        "created": mine(created), "deleted": mine(deleted), "at": time.time()}, indent=1))
+
+
 def cmd_abort(args):
     """Close an open run (run_open), one whose close was cut between its meta.json and its report.md included: a
     session run's lock is released; a live executor run is stopped first
@@ -1047,6 +1089,7 @@ def cmd_abort(args):
         if str(made_in) not in ("", ".") and made_in.is_dir() and made_in.resolve() != repo.resolve():
             die(f"{run_dir.name} was begun in {made_in}, not in {repo}; run --abort there")
     stop_executor(repo, run_dir.name)
+    record_abort_change(repo, run_dir)
     lock = lock_file(repo)
     if lock.exists():
         with lock_guard(lock) as holders:                   # the dispatcher of a stopped run released its own holder

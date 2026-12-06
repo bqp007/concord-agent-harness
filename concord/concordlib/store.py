@@ -15,7 +15,7 @@ from .records import pr_key, RecordError
 from .rules import _flat, phase_run_folder
 from .base import die, file_lock, git_dir, pid_alive, runs_root, test_pause, write_atomic
 from .executors import norm
-from .tree import in_scope
+from .tree import in_scope, observed_change
 
 
 def lock_holders(lock):
@@ -559,24 +559,23 @@ def phase_attempts(root, repo, plan_rel, phase):
     return [(state, meta) for state, meta in runs if since is None or (state.get("started") or 0) > since]
 
 
-def phase_foreign(root, repo, plan_rel, phase, attempts):
-    """The files other runs of this checkout claimed while the phase's `attempts` ran and between them: the scope and
-    the recorded changes of each run of another plan or phase that started since the first attempt, and the files of
-    the runs that held the lock beside an attempt. A change of one of them since the phase base is that run's work."""
-    if not attempts:
-        return []
-    since, out = attempts[0][0].get("started") or 0, set()
-    for _state, meta in attempts:
-        out.update(meta.get("concurrent_files") or [])
-    for run, state in records.run_records(root, "state.json"):
-        if (not phase_run_folder(run.name) or state.get("repo") != str(repo) or (state.get("started") or 0) < since
-                or (state.get("plan") == plan_rel and str(state.get("phase")) == str(phase))):
+def phase_changes(root, repo, attempts):
+    """What the phase's earlier `attempts` (phase_attempts) were seen to change: ({file: [run ids of the attempts that
+    changed it]}, still open, unrecorded). An attempt's change is what its closing record observed (observed_change):
+    its meta.json, or for a run closed by --abort the abort.json that --abort wrote. Still open: the attempts with
+    neither record and no aborted marker, whose change nobody has observed yet. Unrecorded: the attempts aborted
+    before --abort recorded what a run changed. No run's declared Files: count: they say what a run may change, not
+    what it changed, and a run refused before its executor started changed nothing."""
+    changes, still_open, unrecorded = {}, [], []
+    for state, meta in attempts:
+        run = Path(root) / state["run_id"]
+        record = meta or records.read_json(run / "abort.json")
+        if not record:
+            (unrecorded if (run / "aborted").exists() else still_open).append(state["run_id"])
             continue
-        meta = records.read_json(run / "meta.json") or {}
-        out.update(state.get("files") or [])
-        for key in ("changed", "created", "deleted"):
-            out.update(meta.get(key) or [])
-    return sorted(out)
+        for path in observed_change(repo, record):
+            changes.setdefault(path, []).append(state["run_id"])
+    return changes, still_open, unrecorded
 
 
 def find_run(repo, run_id, want="any"):

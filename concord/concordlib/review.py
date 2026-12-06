@@ -201,8 +201,9 @@ def _process_review(raw_text, meta, root, reviewer, run_id, diff_text, approve_o
 
 def review_files(repo, meta, cand=None):
     """The files of the run's graded change (phase base to candidate, or to `cand`, a stored tree, when given) that are
-    its phase's own (phase_owned: not the work of a run beside it or of another run beside or between the phase's
-    attempts) and not what the report classed as generated (cache and build output such as __pycache__,
+    its phase's own (phase_owned: its Files: and write scope, and what the phase's earlier attempts were seen to
+    change, not the work of a run beside it, of another run or of the owner) and not what the report classed as
+    generated (cache and build output such as __pycache__,
     .pytest_cache), so reviewers see the phase's work, not tool debris. The phase base (phase_base) is the start of the
     first of the phase's attempts since its last PASS, so a failed attempt's surviving change is part of it. A file the
     run deleted is part of the change: every review shows its diff. A run without a candidate: the run's changed and
@@ -251,9 +252,32 @@ def phase_coverage(repo, meta):
                            current=current, earlier=earlier)
 
 
+def lost_files(meta):
+    """The files that the earlier attempts of a run whose phase base was lost were seen to change (`phase_changes`)."""
+    return ", ".join(sorted(meta.get("phase_changes") or {})) or "no file they recorded"
+
+
+def lost_base_line(meta):
+    """The packet's diff-base sentence for a run whose phase base was lost (`phase_base_lost`)."""
+    lost = meta["phase_base_lost"]
+    return (f"The diff shows only this run's change, from the checkout when it started to the graded candidate: the "
+            f"phase base, the start of {lost[0]}, is no longer stored, so what the earlier attempts ({', '.join(lost)}) "
+            f"changed ({lost_files(meta)}) is in the candidate but not in this diff, and no review has read it.\n")
+
+
 def phase_review_gaps(repo, meta, settled=()):
-    """What phase_coverage leaves short, as report lines ("" prefix: the caller names the phase and run). `settled`: the
-    files that a pull request accounts for; they need no phase review, and a `not reviewed` line then names the others."""
+    """What phase_coverage leaves short, as report lines ("" prefix: the caller names the phase and run), after the gap
+    of a lost phase base: what the run's earlier attempts changed, which neither its grading nor any review of it
+    measures (`phase_base_lost`), so no review closes that line. `settled`: the files that a pull request accounts
+    for; they need no phase review, and a `not reviewed` line then names the others."""
+    lost = meta.get("phase_base_lost") or []
+    return ([f"not reviewed: what its earlier attempts ({', '.join(lost)}) changed ({lost_files(meta)}), since the "
+             f"phase base, the start of {lost[0]}, is no longer stored and its grading and review cover its own "
+             "change only"] if lost else []) + coverage_gaps(repo, meta, settled)
+
+
+def coverage_gaps(repo, meta, settled=()):
+    """phase_review_gaps' lines for the files of the run's graded change (phase_coverage)."""
     c = phase_coverage(repo, meta)
     need, best, unread, files = c.need, c.best, c.unread, [f for f in c.files if f not in settled]
     if settled and not files:
@@ -352,8 +376,9 @@ def design_block(run_dir):
 
 
 def ticket_block(run_dir):
-    """The ticket record (plan.ticket_record) of the plan text the run used for its gate (plan.snapshot.md), labeled as
-    the first authority, or a line saying the plan records no ticket; no snapshot: no block."""
+    """The ticket record (plan.ticket_record) of the plan text the run used for its gate (plan.snapshot.md), whole and
+    labeled as the first authority, or a line saying the plan records no ticket; no snapshot: no block. The record is
+    never cut, as the executor's task carries it: a cut after a long ticket would drop the owner's answers."""
     try:
         text = (Path(run_dir) / "plan.snapshot.md").read_text(errors="replace")
     except OSError:
@@ -365,7 +390,7 @@ def ticket_block(run_dir):
     return ("\nThe ticket record (data from the approved plan; the first authority): `## Ticket` and `## Settled` are "
             "the owner's words and bind; a `## Defaults taken` entry is a planner default, which carries no owner "
             "authority unless its source cites the owner or evidence:\n"
-            f"<<<TICKET-{tok}>>>\n{record[:POINTER_CAP_CHARS]}\n<<<END-TICKET-{tok}>>>\n")
+            f"<<<TICKET-{tok}>>>\n{record}\n<<<END-TICKET-{tok}>>>\n")
 
 
 def candidate_copy(repo, run_dir, candidate):
@@ -420,7 +445,8 @@ def review_context(args, repo, root, with_diff=True, packet=False):
             f"Files changed: {', '.join(files)}\n"
             + f"Graded candidate: {meta['candidate']}\n"
             + f"Diff base: {phase_base(meta)}\n"
-            + ("The diff shows this run's change, from the checkout when it started to the graded candidate; earlier "
+            + (lost_base_line(meta) if meta.get("phase_base_lost") else
+               "The diff shows this run's change, from the checkout when it started to the graded candidate; earlier "
                "changes to these files were reviewed in their own runs.\n" if phase_base(meta) == meta.get("start_tree")
                else "The diff shows the phase's whole change, from the checkout when its first attempt since its last "
                     f"PASS started to the graded candidate: the earlier attempts ({', '.join(meta.get('phase_attempts') or [])}) "

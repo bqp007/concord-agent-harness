@@ -636,7 +636,7 @@ def open_items_section(open_items, text):
     lines += [f"- {_flat(f.get('id'))} {str(f.get('severity') or '').upper()} "
               f"{_flat(f.get('path') or '')}:{f.get('line') if f.get('line') is not None else '-'}: "
               f"{_trim(f.get('problem'))} (status {f.get('status')})" for f in open_items]
-    questions = [line for line in plan_section(text, "Open questions") if line.strip()]
+    questions = [line for line in plan_section(text, "Open questions", fences=True) if line.strip()]
     if questions:
         lines += ["", "Plan open questions:", ""] + questions
     if not open_items and not questions:
@@ -690,7 +690,7 @@ def cmd_report(args):
     lines = [f"# Test report: {ticket}", ""]
     lines += ["## Overrides", ""] + report_overrides(repo, root, runs, changed, accounts) + [""]
     lines += phases_section(root, approved, runs, changed, der) + coverage_section(judged, accounts)
-    lines += ["", "## Test plan", ""] + (plan_section(approved, "Test plan") or ["none in the plan"])
+    lines += ["", "## Test plan", ""] + (plan_section(approved, "Test plan", fences=True) or ["none in the plan"])
     lines += test_lines_section(repo, entry.get("base") or "HEAD", plan_rel, approved)
 
     legacy = [ledger_key({"plan": plan_rel})] if any(not st.get("ticket") for st, _ in runs) else []   # 3.0.x runs' ledger

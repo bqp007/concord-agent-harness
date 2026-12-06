@@ -70,7 +70,11 @@ def candidate_problems(repo, meta, run_dir):
                       + ("" if trees_stored(repo, meta["start_tree"]) else ": run the phase again")]
     if meta.get("mode") != "session" and needs_change(run_dir, meta) \
             and not review_files(repo, meta, cand=meta["candidate"]):
-        out.append("no change: the phase changed nothing since its first attempt started, but its acceptance must fail "
+        lost = meta.get("phase_base_lost") or []
+        out.append(f"no change: this run changed nothing, and the phase base, the start of {lost[0]}, is no longer "
+                   "stored, so what the phase's earlier attempts changed cannot be graded; --force records the PASS "
+                   "over that, and the report lists it under Overrides" if lost else
+                   "no change: the phase changed nothing since its first attempt started, but its acceptance must fail "
                    "on the untouched code, so a pass shows only that the checks do not test the phase (TEST_DEFECT); "
                    "mark a check that guards existing behaviour (characterization)")
     for path in sorted({t["path"] for t in meta.get("grading_changed") or []}):

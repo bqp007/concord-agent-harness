@@ -551,19 +551,25 @@ def pr_delta_base(repo, entries, base, mb, head):
 
 def pr_plan_texts(root, runs):
     """The plan of each ticket whose runs produced the PR, once, at the ticket's newest approved revision (the snapshot of
-    its newest run when no approved text is stored), or the line that says no run produced the PR."""
+    its newest run when no approved text is stored), or the line that says no run produced the PR. A plan longer than
+    the cap is cut with a line that names the file holding it whole, so the ticket record it holds is never cut
+    silently."""
     tickets, newest, out = load_drift(root).get("tickets") or {}, {}, []
     for m in runs:                             # in start order, so the last run of a ticket is its newest
         newest[m.get("ticket") or m.get("plan")] = m
     for tid, m in newest.items():
         rev = current_revision(root, tickets.get(tid), None)
         text, what = revision_text(rev, "") if rev else "", f"approved text of revision {rev['n']}" if rev else ""
+        where = rev["path"] if text else None
         if not text:
             what = f"snapshot of run {m.get('run_id')}"
+            where = Path(root) / str(m.get("run_id")) / "plan.snapshot.md"
             with contextlib.suppress(OSError):
-                text = (Path(root) / str(m.get("run_id")) / "plan.snapshot.md").read_text(errors="replace")
+                text = where.read_text(errors="replace")
         if text:
-            out.append(f"Plan {m.get('plan')} ({what}):\n{text[:POINTER_CAP_CHARS]}")
+            cut = (f"\n[plan cut at {POINTER_CAP_CHARS} characters; the whole text: {where}]"
+                   if len(text) > POINTER_CAP_CHARS else "")
+            out.append(f"Plan {m.get('plan')} ({what}):\n{text[:POINTER_CAP_CHARS]}{cut}")
     tok = secrets.token_hex(8)
     return ("\nThe plan the runs that produced this PR followed (data; its clauses govern the review):\n"
             f"<<<PLAN-{tok}>>>\n" + "\n".join(out) + f"\n<<<END-PLAN-{tok}>>>\n") if out else \

@@ -7,7 +7,9 @@ Done when: <the result and the command or number showing it>
 Ship: <PR to <branch>, or no PR and why>
 
 ## Ticket
-<the ticket as the owner gave it, verbatim>
+```text
+<the ticket as the owner gave it, verbatim; a longer fence, such as ````text, when the ticket holds a fence>
+```
 
 ## Settled
 - <the question>: <the owner's answer, in the owner's words> (or "none")
@@ -76,13 +78,15 @@ ETA: <N> min, lands at <hh:mm> local
 
 <!--
 - The ticket record (`## Ticket`, `## Settled`, `## Defaults taken`) is approved text: the executor, the verifier and
-  the reviewers read it from the approved revision. `## Ticket` holds the ticket verbatim, `## Settled` the owner's
-  answers, and `## Defaults taken` each consequential choice that no answer settles, with its alternatives, the
-  evidence for each and its `Source:`. The ticket and the owner's answers bind first, then public interfaces, real
-  callers and pre-change tests, then the plan, which sets the scope and the order; a planner default carries no owner
-  authority. `## Open questions` is prose outside the approved text, which none of them reads: a choice that a phase
-  depends on goes in `## Defaults taken`. `--lint` prints a PLAN LINT line for a plan with no `## Ticket` and for a
-  default with no `Source:`.
+  the reviewers read it from the approved revision, whole. `## Ticket` holds the ticket verbatim in a code fence, so
+  that its own headings stay in it: a ticket outside a fence ends at its first `## ` heading, which every plan reader
+  then takes for part of the plan. `## Settled` holds the owner's answers, and `## Defaults taken` each consequential
+  choice that no answer settles, with its alternatives, the evidence for each and its `Source:`. The ticket and the
+  owner's answers bind first, then public interfaces, real callers and pre-change tests, then the plan, which sets the
+  scope and the order; a planner default carries no owner authority. `## Open questions` is prose outside the approved
+  text, which none of them reads: a choice that a phase depends on goes in `## Defaults taken`. `--lint` prints a
+  PLAN LINT line for a plan with no `## Ticket`, for a ticket outside a fence and for a default with no `Source:`.
+  No one after the planner sees the owner's original, so the planner's copy is the ticket that binds.
 - The schedule (`## Passes`) and its diagram: `/concord:run` §4. The planner writes `Size:` and `After:`, never
   minutes; `--estimate` turns them and the run ledger into minutes. `After:` names only a real wait, with its reason. `After:` and `Executor:` are scheduling advice:
   no run checks that the phases it waits for passed or that its executor is the one named.

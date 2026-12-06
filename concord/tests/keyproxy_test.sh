@@ -119,6 +119,36 @@ keys = str((pathlib.Path(os.environ["HOME"]) / ".config/concord-keys").resolve()
 assert "(deny network-outbound)\n(allow network-outbound (remote ip \"localhost:43210\"))" in on and keys in on, on
 assert "(deny network-outbound)" not in off and "(allow network*)" in off and keys not in off and "{{EGRESS}}" not in off, off
 PY
+unit "U.7 pi.egress = proxy where the profile does not apply (a switch, no sandbox-exec, a nested sandbox) is refused before launch, never run with open egress; pi.egress = open runs unsandboxed there as before" "$T" "$R" <<'PY'
+import os, pathlib, sys, types
+from concordlib import executors
+rd = pathlib.Path(sys.argv[1]) / "units" / "egress-off"
+rd.mkdir(parents=True)
+os.environ.pop("CONCORD_NO_SANDBOX", None)
+nested = rd / "sandbox-exec"
+nested.write_text("#!/bin/sh\nexit 1\n")             # a sandbox-exec that cannot apply, as inside another Seatbelt
+nested.chmod(0o755)
+cases = [("--no-sandbox", types.SimpleNamespace(no_sandbox=True), {}, {}, None),
+         ("CONCORD_NO_SANDBOX", types.SimpleNamespace(), {"CONCORD_NO_SANDBOX": "1"}, {}, None),
+         ("opencode.sandbox = no", types.SimpleNamespace(), {}, {"opencode.sandbox": "no"}, None),
+         ("no sandbox-exec", types.SimpleNamespace(), {}, {}, str(rd / "missing")),
+         ("nested", types.SimpleNamespace(), {}, {}, str(nested))]
+real = executors.SANDBOX_EXEC
+for name, args, env, conf, binary in cases:
+    os.environ.update(env)
+    executors.SANDBOX_EXEC = binary or real
+    try:
+        assert executors.sandbox_cmd(["pi"], sys.argv[2], rd, conf, args) == ["pi"], f"{name}: pi.egress = open"
+        try:
+            executors.sandbox_cmd(["pi"], sys.argv[2], rd, conf, args, egress_port=43210)
+            raise AssertionError(f"{name}: launched with open egress")
+        except SystemExit:
+            pass
+    finally:
+        executors.SANDBOX_EXEC = real
+        for k in env:
+            del os.environ[k]
+PY
 fi
 
 if sel P; then echo "== P. the proxy: what reaches the upstream, what it refuses, streaming, stop"
@@ -270,7 +300,7 @@ PY
 #!/bin/sh
 d=""; prev=""; for a in "$@"; do [ "$prev" = "--session-dir" ] && d="$a"; prev="$a"; done
 [ -z "$d" ] || mkdir -p "$d"
-env > "$TMPDIR/pi_env.txt"
+env > "$TMPDIR/pi_env.txt"; echo $$ > "$TMPDIR/pi_pid.txt"
 [ -z "${FAKE_CALL:-}" ] || python3 -I "$T/call.py" "$PI_CODING_AGENT_DIR/models.json" > "$TMPDIR/pi_answer.txt" 2>&1
 sh -c "${FAKE_ACTIONS:-true}"
 SH
@@ -298,6 +328,10 @@ else
   [ -z "$HITS" ] && ok "R.4 no file the run wrote holds the key (run folder, pi's scratch folder, the command, the logs)" || bad "R.4 the key is in: $HITS"
   P=$(mport "$RID"); [ -n "$P" ] && [ "$(portstate "$P")" = closed ] \
     && ok "R.5 after the run the proxy's port takes no connection" || bad "R.5 the proxy's port $P is $(portstate "$P") after the run"
+  LP=$(mj "$RUNS/$RID/launch.json" "m['executor_pid']")
+  [ -n "$LP" ] && [ "$LP" = "$(cat "$TMPDIR/pi_pid.txt" 2> /dev/null)" ] \
+    && ok "R.9 the launch record names pi's own pid, not the proxy's, so the live view shows the executor running exactly while pi runs" \
+    || bad "R.9 launch.json executor_pid $LP, pi's pid $(cat "$TMPDIR/pi_pid.txt" 2> /dev/null)"
   rm -f "$TMPDIR/started"                    # $TMPDIR: the fake pi may write there under the profile, not into $T
   ( FAKE_ACTIONS='touch "$TMPDIR/started"; sleep 60' pirun; echo $? > "$T/ab.rc" ) & BG=$!
   for _ in $(seq 150); do [ -f "$TMPDIR/started" ] && break; sleep 0.1; done

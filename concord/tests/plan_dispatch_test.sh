@@ -153,9 +153,11 @@ C3=$(conflicts tests/t.py 'git diff --quiet HEAD -- tests/other/ b.py')
 C4=$(conflicts tests/test_new.py 'git diff --exit-code HEAD -- a.py')
 C5=$(conflicts tests/test_new.py 'git diff --quiet HEAD')
 C6=$(conflicts tests/t.py 'git diff --quiet -- tests')
-case "$C4|$C5|$C6" in *"a.py (phase 2)"*"|"*"a.py (phase 2)"*"|"*"tests/t.py (phase 1)"*) ok "the phase's own Files count, a whole-tree check and a check against the index too";;
-  *) bad "own phase '$C4', whole tree '$C5', index '$C6'";; esac
+C7=$(conflicts tests/t.py 'test -f a.py && git diff --quiet HEAD -- tests/ && echo same')
+case "$C4|$C5|$C6|$C7" in *"a.py (phase 2)"*"|"*"a.py (phase 2)"*"|"*"tests/t.py (phase 1)"*"|"*"tests/t.py (phase 1)"*) ok "the phase's own Files count, a whole-tree check, a check against the index and a check inside an && chain too";;
+  *) bad "own phase '$C4', whole tree '$C5', index '$C6', && chain '$C7'";; esac
 N=""; for chk in '! git diff --quiet HEAD -- tests/' 'git diff --quiet HEAD~1 -- tests/' 'git diff --quiet HEAD -- tests/ || true' \
+  'git diff --quiet HEAD -- tests/ && echo same || echo changed' \
   'git diff --cached --quiet -- tests/' 'git diff --quiet HEAD -- ":(exclude)tests/t.py"' 'git diff HEAD -- tests/'; do
   N="$N$(conflicts tests/t.py "$chk")"; done
 L1=$(conflicts tests/test_new.py true 1 'git diff --quiet HEAD -- a.py')
@@ -170,25 +172,47 @@ $DP --begin 1 --label planner --plan PLAN_T.md --repo "$R" > "$T/out2.txt" 2>&1;
   && ok "--plan-verdict records no APPROVE of a plan with an acceptance conflict (exit 2, naming it; --begin exit 11)" \
   || { bad "--plan-verdict of a conflicting plan: rc $R1, then --begin $R2"; tail -3 "$T/out.txt"; [ $R2 -eq 0 ] && $DP --abort last --repo "$R" > /dev/null 2>&1; }
 
-echo "== the ticket record reaches the executor and the reviewer; --lint asks for it"
-TICKET='# Plan\n## Ticket\nTICKET-WORDS: the header shows the current year.\n## Settled\n- Q1 which clock? Owner: UTC.\n## Defaults taken\n- Q2 cache the year? Alternatives: yes | no. Evidence: none. Default: no.\n  Source: planner default\n'
+echo "== the ticket record reaches the executor and the reviewer whole; --lint asks for it"
+# The ticket stands in a fence, as the template asks, with a heading and a fence of its own, and is longer than a
+# packet's code cap (60,000 characters): the record still carries the text under that heading and the owner's answers.
+FILL=$(printf 'filler %.0s' $(seq 9000))
+TICKET='# Plan\n## Ticket\n````text\nTICKET-WORDS: the header shows the current year.\n## Acceptance criteria\n- ACCEPT-WORDS: four digits.\n```\nyear()\n```\n'"$FILL"'\n````\n## Settled\n- Q1 which clock? Owner: UTC.\n## Defaults taken\n- Q2 cache the year? Alternatives: yes | no. Evidence: none. Default: no.\n  Source: planner default\n'
 newrepo "$TICKET"'## Design\n- DESIGN-WORDS\n## Phase 1 - a\nFiles: a.py\nAcceptance:\n- `grep -q z a.py`\n'
 lint 1; L1=$(grep -c '^PLAN LINT: .*Ticket\|^PLAN LINT: .*Source:' "$T/out.txt")
 approve PLAN_T.md "$R"; dry qwen; PROMPT=$(sed -n 's/^prompt: //p' "$T/out.txt")
-grep -q 'TICKET-WORDS' "$PROMPT" && grep -q 'Owner: UTC' "$PROMPT" && grep -q 'Source: planner default' "$PROMPT" \
-  && grep -q 'STATUS: BLOCKED' "$PROMPT" \
-  && ok "the executor's task holds the approved ticket record (ticket, owner answers, defaults with their source) and how to raise a conflict" \
+grep -q 'TICKET-WORDS' "$PROMPT" && grep -q 'ACCEPT-WORDS' "$PROMPT" && grep -q 'Owner: UTC' "$PROMPT" \
+  && grep -q 'Source: planner default' "$PROMPT" && grep -q 'STATUS: BLOCKED' "$PROMPT" \
+  && ok "the executor's task holds the approved ticket record (the fenced ticket with its own heading, owner answers, defaults with their source) and how to raise a conflict" \
   || bad "the executor's task lacks the ticket record ($PROMPT)"
 run 'echo z >> a.py'; $DP --review "$(rid)" --packet --repo "$R" > "$T/out.txt" 2>&1; PK=$(pkt)
-[ -f "$PK" ] && grep -q 'TICKET-WORDS' "$PK" && grep -q 'Owner: UTC' "$PK" && grep -q 'no owner authority' "$PK" \
+[ -f "$PK" ] && grep -q 'ACCEPT-WORDS' "$PK" && grep -q 'Owner: UTC' "$PK" && grep -q 'no owner authority' "$PK" \
   && grep -q 'DESIGN-WORDS' "$PK" && ! grep -q 'the change must follow it' "$PK" \
-  && ok "the review packet holds the ticket record as the first authority, and the design no longer binds above it" \
+  && ok "the review packet holds the whole ticket record as the first authority, the owner's answers after a long ticket included, and the design no longer binds above it" \
   || { bad "review packet ticket record ($PK)"; tail -2 "$T/out.txt"; }
+newrepo '# Plan\n## Ticket\nTICKET-WORDS\n## Acceptance criteria\n- ACCEPT-WORDS\n## Settled\n- none\n## Phase 1 - a\nFiles: a.py\nAcceptance:\n- `grep -q z a.py`\n'
+lint 1; BARE=$(grep '^PLAN LINT: .*Ticket' "$T/out.txt")
 newrepo '# Plan\n## Defaults taken\n- Q2 cache the year? Default: no.\n## Phase 1 - a\nFiles: a.py\nAcceptance:\n- `grep -q z a.py`\n'
 lint 1
 [ "$L1" = 0 ] && line "PLAN LINT" '## Ticket' && line "PLAN LINT" 'Q2 cache the year' \
-  && ok "--lint names a plan with no ## Ticket and a default with no Source:; a plan with both draws neither line" \
-  || { bad "ticket lint: $L1 lines for the full record"; grep LINT "$T/out.txt"; }
+  && grep -qF 'fence' <<< "$BARE" && grep -qF '## Acceptance criteria' <<< "$BARE" \
+  && ok "--lint names a plan with no ## Ticket, a ticket outside a fence with the heading that ends its copy, and a default with no Source:; a fenced ticket and a full record draw none of these" \
+  || { bad "ticket lint: $L1 lines for the full record; bare ticket: '$BARE'"; grep LINT "$T/out.txt"; }
+unit "a fenced ticket's own headings are no plan sections: a Test plan table inside it names no grading file" <<'PY'
+from concordlib.plan import test_plan_files
+plan = ("# Plan\n## Ticket\n```text\n## Test plan\n| Case | Home |\n|---|---|\n| x | ticket.py |\n```\n"
+        "## Test plan\n| Behavior | Existing tests | Action | Home |\n|---|---|---|---|\n| t | none | ADD | tests/test_a.py |\n")
+assert test_plan_files(plan) == ["tests/test_a.py"], test_plan_files(plan)
+PY
+unit "a PR packet that cuts a long plan says where the whole text is" "$T" <<'PY'
+from pathlib import Path
+from concordlib.prgate import pr_plan_texts
+root = Path(sys.argv[1]) / "pr-plan-root"
+(root / "r1").mkdir(parents=True)
+snap = root / "r1" / "plan.snapshot.md"
+snap.write_text("# Plan\n## Ticket\n```text\n" + "filler " * 9000 + "\n```\n## Settled\n- Q1 which clock? Owner: UTC.\n")
+out = pr_plan_texts(root, [{"plan": "PLAN_T.md", "run_id": "r1"}])
+assert "Owner: UTC" not in out and f"the whole text: {snap}" in out, out[-400:]
+PY
 
 echo "== the plan read and the verdict file"
 newrepo '# Plan\n## Phase 1 - a\nFiles: a.py\nAcceptance:\n- `grep -q y a.py`\n'
