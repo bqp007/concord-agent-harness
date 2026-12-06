@@ -5,7 +5,8 @@
 # commits that PASS runs made; a deletion-only phase takes a direct review; a binary-only PR can be waived, an empty or
 # closed PR is not REVIEWED, a missing gh head is an unverified head; a retarget starts the coverage over; pi's
 # malformed-answer retry runs; a forced PASS lowers no tier; reviews recorded by 3.3.0 keep that version's rules; a
-# phase run stores its review coverage, and the view's review node follows it.
+# phase run stores its review coverage, and the view's review node follows it; a retry is measured from its phase base
+# and held to what its earlier attempts were seen to change, not to what other runs' Files: name.
 # No network: fake gh, fake qwen and pi, a local bare repository as the remote.
 # Run: bash concord/tests/review_coverage_test.sh   (exit 0 = every check passed)
 . "$(dirname "$0")/lib.sh"; fixture govern.py
@@ -305,5 +306,61 @@ pbrun "$PB7" "printf 'y = 1\n' > a.py"; cp "$T/out.txt" "$T/e2.txt"
 [ $R1 -eq 6 ] && grep -q '^DELEGATE RESULT' "$T/e2.txt" && ! grep -q '^note: phase base' "$T/e2.txt" \
   && ok "a run refused before launch (exit 6) sets no phase base: after the owner's fix the retry starts on its own start" \
   || { bad "refused run as phase base: first rc=$R1"; grep -E '^(NOT RUN|note: phase base|DELEGATE)' "$T/e1.txt" "$T/e2.txt"; }
+# 7. A rejected attempt leaves an out-of-scope edit of t.py; a run of another phase whose Files name t.py is refused
+#    before its executor starts. That run changed nothing, so the edit stays the attempt's and the retry cannot pass.
+PB8="$T/pb8"; phrepo "$PB8" '# Plan\n## Phase 1 - x\nExecutor: deepseek-flash\nFiles: a.py\nAcceptance:\n- `grep -q y a.py`\n## Phase 2 - t\nExecutor: deepseek-flash\nFiles: t.py\nAcceptance:\n- `grep -q assert t.py`\n' a.py 'x = 1\n' t.py 'assert 1\n'
+pbrun "$PB8" "printf 'y = 1\n' > a.py; printf 'assert 0\n' > t.py"; F1=$RUN; [ -n "$F1" ] || setup_failed "first attempt" "$T/out.txt"
+fail_run "$PB8" "$F1"
+FAKE_ACTIONS=true $DP 2 --plan PLAN_T.md --via qwen --model fake/m --repo "$PB8" > "$T/f2.txt" 2>&1; R2=$?
+pbrun "$PB8" "true"; F3=$RUN; cp "$T/out.txt" "$T/f3.txt"
+$DP --verdict "$F3" PASS --repo "$PB8" > "$T/v.txt" 2>&1; RC=$?
+[ $R2 -eq 6 ] && grep -q "^REJECTED.*t\.py (out of scope, changed by $F1" "$T/f3.txt" && [ $RC -ne 0 ] \
+  && ok "a run of another phase refused before launch claims none of its Files: the attempt's out-of-scope edit still rejects the retry" \
+  || { bad "a never-run phase hid an earlier attempt's edit: phase 2 rc=$R2, PASS rc=$RC"; grep -E '^(REJECTED|OUT OF|NOT RUN)' "$T/f2.txt" "$T/f3.txt"; }
+# 8. Between two attempts the owner edits notes.txt, outside the phase's Files. No attempt changed it, so the retry is
+#    graded and passes, its review leaves the file out, and nothing tells the owner to undo the edit.
+PB9="$T/pb9"; phrepo "$PB9" '# Plan\n## Phase 1 - x\nExecutor: deepseek-flash\nFiles: a.py\nAcceptance:\n- `grep -q y a.py`\n' a.py 'x = 1\n' notes.txt 'n\n'
+pbrun "$PB9" "printf 'y = 1\n' > a.py"; G1=$RUN; [ -n "$G1" ] || setup_failed "first attempt" "$T/out.txt"; fail_run "$PB9" "$G1"
+printf 'owner\n' > "$PB9/notes.txt"                   # the owner's own edit, made by no run
+pbrun "$PB9" "true"; G2=$RUN; cp "$T/out.txt" "$T/g2.txt"
+$DP --verdict "$G2" PASS --repo "$PB9" > "$T/v.txt" 2>&1; RC=$?
+packet "$PB9" "$G2"
+[ -n "$G2" ] && [ $RC -eq 0 ] && ! grep -q 'notes\.txt' "$T/g2.txt" && grep -qx 'Files changed: a.py' "$PKF" \
+  && ok "an owner's edit between attempts is no leftover of the phase: the retry passes and its review shows the phase's file alone" \
+  || { bad "the owner's edit was blamed on the phase: PASS rc=$RC"; grep -E '^(REJECTED|OUT OF)' "$T/g2.txt"; grep '^Files changed' "$PKF"; }
+# 9. The phase base is gone (git gc pruned the first attempt's start tree): the retry measures its own change only, and
+#    its packet, its coverage record and the report say that what the earlier attempt changed (b.py) is not covered.
+PB10="$T/pb10"; phrepo "$PB10" '# Plan\n## Phase 1 - x\nExecutor: deepseek-flash\nFiles: a.py, b.py\nAcceptance:\n- `grep -q "z = 2" a.py`\n' a.py 'z = 1\n' b.py 'b = 1\n'
+printf 'u\n' > "$PB10/u.txt"                          # untracked, so the first attempt's start tree is no commit's tree
+pbrun "$PB10" "printf 'z = 3\n' > a.py; printf 'b = 2\n' > b.py"; H1=$RUN; [ -n "$H1" ] || setup_failed "first attempt" "$T/out.txt"
+fail_run "$PB10" "$H1"
+B10=$(mj "$PB10/.git/concord/$H1/meta.json" 'm["start_tree"]'); O10="$PB10/.git/objects/$(printf %s "$B10" | cut -c1-2)/$(printf %s "$B10" | cut -c3-)"
+mv "$O10" "$T/tree10" || setup_failed "the first attempt's start tree is no loose object"
+pbrun "$PB10" "printf 'z = 2\n' > a.py"; H2=$RUN; [ -n "$H2" ] || setup_failed "retry" "$T/out.txt"; cp "$T/out.txt" "$T/h2.txt"
+$DP --verdict "$H2" PASS --repo "$PB10" > "$T/v.txt" 2>&1 || setup_failed "PASS" "$T/v.txt"
+packet "$PB10" "$H2"; cp "$T/clean.txt" "$T/c10.txt"
+record "$H2" concord:reviewer-opus55 "$T/c10.txt" "$PB10" > "$T/rec.txt" 2>&1 || setup_failed "record" "$T/rec.txt"
+report "$PB10"; mv "$T/tree10" "$O10"
+grep -q '^note: phase base lost' "$T/h2.txt" && grep -qx 'Files changed: a.py' "$PKF" && grep -q 'no longer stored.*b\.py' "$PKF" \
+  && mj "$PB10/.git/concord/$H2/meta.json" 'm["review_gaps"]["gaps"]' | grep -q 'b\.py' \
+  && grep -F -- "- phase 1 (run $H2) not reviewed: what its earlier attempts ($H1) changed (a.py, b.py)" "$T/ov.txt" > /dev/null \
+  && ok "a lost phase base narrows the retry's review to its own change, and its packet, coverage record and the report's Overrides say so" \
+  || { bad "a lost phase base narrowed the coverage silently"; grep -E '^note: phase' "$T/h2.txt"; grep -E '^(Files changed|The diff)' "$PKF"; cat "$T/ov.txt"; }
+# 10. An attempt's dispatcher and executor die after an out-of-scope edit of t.py. While the attempt is open the retry
+#     is refused, since what it changed is not recorded; --abort records it, and the edit then rejects the retry.
+PB11="$T/pb11"; phrepo "$PB11" '# Plan\n## Phase 1 - x\nExecutor: deepseek-flash\nFiles: a.py\nAcceptance:\n- `grep -q y a.py`\n' a.py 'x = 1\n' t.py 'assert 1\n'
+FAKE_ACTIONS="printf 'assert 0\n' > t.py; : > '$T/k1.edited'; sleep 30" \
+  $DP 1 --plan PLAN_T.md --via qwen --model fake/m --repo "$PB11" > "$T/k1.txt" 2>&1 & K1P=$!
+w=0; while [ ! -f "$T/k1.edited" ] && [ $w -lt 300 ]; do sleep 0.1; w=$((w+1)); done
+K1=$(ls -t "$PB11/.git/concord" | grep -- '-p1$' | head -1)
+G11=$(mj "$PB11/.git/concord/$K1/launch.json" 'm["harness_group"]')
+kill -KILL "$K1P"; wait "$K1P" 2> /dev/null; kill -KILL -- "-$G11" 2> /dev/null   # the dispatcher first, so it closes nothing
+pbrun "$PB11" "true"; K2=$RUN; cp "$T/out.txt" "$T/k2.txt"
+$DP --abort "$K1" --repo "$PB11" > "$T/k1a.txt" 2>&1; RA=$?
+pbrun "$PB11" "true"; K3=$RUN; cp "$T/out.txt" "$T/k3.txt"
+[ -z "$K2" ] && grep -q "still open.*--abort $K1" "$T/k2.txt" && [ $RA -eq 0 ] \
+  && grep -q "^REJECTED.*t\.py (out of scope, changed by $K1" "$T/k3.txt" \
+  && ok "an open attempt whose processes died refuses the retry until --abort, which records its change: its out-of-scope edit then rejects the retry" \
+  || { bad "an attempt with no closing record: retry '$K2', --abort rc=$RA"; tail -2 "$T/k2.txt"; grep -E '^(REJECTED|OUT OF)' "$T/k3.txt"; }
 
 finish

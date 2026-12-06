@@ -5,9 +5,11 @@ build_command (executors.py) puts it in front of the sandboxed pi command:
     python3 -I -B keyproxy.py --models PATH --upstream URL --key-file PATH --port N -- COMMAND...
 It reads the key (the key file's text without whitespace, else OPENCODE_API_KEY of its own environment), listens on
 127.0.0.1:N (0: a free port), points the OpenCode providers of the models.json at PATH at itself with a per-run token
-for their key, runs COMMAND with OPENCODE_API_KEY removed from its environment, and exits as COMMAND exits. It runs
-outside the sandbox and in the executor's process group, so the cleanup of run_process (the end, the wall limit, the
-watchdog, an interrupt and --abort's SIGTERM) ends it with the executor.
+for their key, and becomes COMMAND (exec) with OPENCODE_API_KEY removed from its environment, while a forked child
+serves the proxy until COMMAND is gone. COMMAND so keeps the pid that the dispatcher launched and records as the
+executor, and the run shows its executor running exactly while COMMAND runs. The proxy runs outside the sandbox and in
+the executor's process group, so the cleanup of run_process (the end, the wall limit, the watchdog, an interrupt and
+--abort's SIGTERM) ends it with the executor.
 
 It forwards a request only to the upstream origin, only under a provider's API base, and only when the request carries
 the token, which it replaces with the key: it relays nothing to another host or path, and a local process without
@@ -15,19 +17,17 @@ the token cannot use the key through it. The token sits in the run's scratch mod
 process of the same account) can read: the proxy keeps the key itself out of reach, not the model calls it pays for.
 Python's standard library only."""
 import argparse
-import contextlib
 import http.client
 import http.server
 import json
 import os
 import re
 import secrets
-import signal
 import socketserver
 import ssl
-import subprocess
 import sys
 import threading
+import time
 import urllib.parse
 from pathlib import Path
 
@@ -41,6 +41,7 @@ DROP_HEADERS = {"connection", "keep-alive", "proxy-authenticate", "proxy-authori
                 "trailer", "transfer-encoding", "upgrade", "host", "content-length"}
 ENCODED = re.compile(r"%(2e|2f|5c)|\\", re.I)    # an encoded dot, slash or backslash could step out of the API base
 TIMEOUT_S = 600              # one read or write on the upstream connection; the run's wall limit bounds the whole call
+PARENT_POLL_S = 0.2          # how often the proxy's process looks whether COMMAND is still its parent
 CHUNK = 64 * 1024
 
 
@@ -230,6 +231,21 @@ def fail(why):
     return 2
 
 
+def serve_until_gone(proxy, parent):
+    """The proxy's side of the fork in main: serve until COMMAND, the parent process that became it, is gone, then
+    exit. An orphan's parent pid changes, so polling it notices the end of COMMAND without COMMAND's cooperation."""
+    def watch():
+        while os.getppid() == parent:
+            time.sleep(PARENT_POLL_S)
+        os._exit(0)
+
+    threading.Thread(target=watch, name="concord-key-proxy-watch", daemon=True).start()
+    try:
+        proxy.server.serve_forever()
+    finally:
+        os._exit(0)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="keyproxy.py", description="Run COMMAND with pi's OpenCode providers "
                                      "behind a loopback proxy that adds the OpenCode key.")
@@ -254,20 +270,26 @@ def main(argv=None):
     except OSError as exc:
         return fail(f"cannot listen on 127.0.0.1:{args.port} ({exc}); a sandbox that refuses local port binding "
                     "stops the key proxy (allow local binding there, or set pi.key_proxy = no in executors.conf)")
-    with proxy:
-        try:
-            point_models(args.models, proxy)
-        except (OSError, ValueError) as exc:
-            return fail(f"cannot point pi's models.json at the proxy: {exc}")
-        try:
-            rc = subprocess.call(command, env=env)
-        except OSError as exc:
-            return fail(f"cannot run {Path(command[0]).name}: {exc}")
-    if rc < 0:                    # the command died of a signal: die of it too, so the caller reads the same status
-        with contextlib.suppress(OSError, ValueError):     # SIGKILL keeps its default and needs no reset
-            signal.signal(-rc, signal.SIG_DFL)
-        os.kill(os.getpid(), -rc)
-    return rc
+    try:
+        point_models(args.models, proxy)
+    except (OSError, ValueError) as exc:
+        proxy.server.server_close()
+        return fail(f"cannot point pi's models.json at the proxy: {exc}")
+    # The socket listens already, so COMMAND's first call waits in its backlog until the child serves it. No thread runs
+    # before the fork.
+    parent = os.getpid()
+    try:
+        child = os.fork()
+    except OSError as exc:
+        proxy.server.server_close()
+        return fail(f"cannot start the proxy's process ({exc})")
+    if child == 0:
+        serve_until_gone(proxy, parent)
+    proxy.server.server_close()               # the child's copy of the socket serves; COMMAND holds none
+    try:
+        os.execvpe(command[0], command, env)
+    except OSError as exc:
+        return fail(f"cannot run {Path(command[0]).name}: {exc}")
 
 
 if __name__ == "__main__":

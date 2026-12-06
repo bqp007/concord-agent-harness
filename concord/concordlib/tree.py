@@ -587,23 +587,40 @@ def phase_base(rec):
     return rec.get("phase_base") or rec.get("start_tree")
 
 
+def observed_change(repo, rec):
+    """The files a closed run (`rec`: its meta.json, or the abort.json that --abort wrote) was seen to change: the
+    changed, created and deleted files its snapshots found, and the files that differ between its start tree and the
+    tree it left (`end_tree`, else its candidate) while git stores both, which also catches a change that git status
+    misses. A file of a run that held the lock beside it (beside) is that run's."""
+    files = {f for key in ("changed", "created", "deleted") for f in rec.get(key) or []}
+    start, left = rec.get("start_tree"), rec.get("end_tree") or rec.get("candidate")
+    if start and left and trees_stored(repo, start, left):
+        other = beside(rec)
+        files.update(p for p in tree_paths(repo, start, left) if not other(p))
+    return sorted(files)
+
+
 def phase_owned(rec, path, concurrent=()):
-    """Whether a change of `path` since the phase base is the work of the run's phase: a file of its scope, or one that
-    no other run claims (a run beside this one, `concurrent`, or beside or between the phase's attempts,
-    `phase_foreign`)."""
-    return in_scope(path, rec["files"]) or not in_scope(path, [*concurrent, *(rec.get("phase_foreign") or [])])
+    """Whether a change of `path` since the phase base is the work of the run's phase: a file of its Files: or its
+    write scope, or a file that an earlier attempt of the phase was seen to change (`phase_changes`, observed_change)
+    and that no run beside this one (`concurrent`) claims. A file that only another run, the owner or any other process
+    changed is not the phase's, whatever Files: name it: a declared scope says what a run may change, not what it
+    changed."""
+    return (in_scope(path, rec["files"]) or in_write_scope(rec, path)
+            or (path in (rec.get("phase_changes") or {}) and not in_scope(path, concurrent)))
 
 
 def phase_leftovers(repo, rec, tree, concurrent=()):
-    """The files outside the run's write scope that the phase's earlier attempts changed and `tree` still holds
-    changed: they differ between the phase base and `tree` but not between the run's start tree and `tree` (that is
-    the run's own change), and no other run claims them. [] for a run that is its phase's first attempt."""
-    base = phase_base(rec)
-    if base == rec["start_tree"]:
+    """The files outside the run's write scope that an earlier attempt of the phase changed (`phase_changes`) and that
+    `tree` still holds changed: they differ between the phase base and `tree` but not between the run's start tree and
+    `tree` (that is the run's own change), and no run beside this one claims them. [] for a run with no earlier
+    attempt to measure from."""
+    changes, base = rec.get("phase_changes") or {}, phase_base(rec)
+    if not changes or base == rec["start_tree"]:
         return []
     own = set(tree_paths(repo, rec["start_tree"], tree))
     return [p for p in tree_paths(repo, base, tree)
-            if p not in own and not in_write_scope(rec, p) and phase_owned(rec, p, concurrent)]
+            if p in changes and p not in own and not in_write_scope(rec, p) and not in_scope(p, concurrent)]
 
 
 def scope_ignored(st, snap):
