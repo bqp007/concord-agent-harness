@@ -87,6 +87,12 @@ def review_counts(review):
     return review.get("verdict") in REVIEW_VERDICTS
 
 
+def reviewed_base(review, meta):
+    """The tree a recorded review's diff started from: its `base`, or, for a review recorded before reviews named one,
+    the run's start tree, which every packet diffed from then."""
+    return review.get("base") or meta.get("start_tree")
+
+
 def reviewer_rank(reviewer):
     """Tier rank of a recorded reviewer: reviewer-opus55 -> 3 (with or without the `concord:` prefix), any other
     (a flash model) -> 1."""

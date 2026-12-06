@@ -2,17 +2,19 @@
 revision, and the drift brakes."""
 import ast
 import contextlib
+import fnmatch
 import hashlib
 import json
 import os
 import re
+import shlex
 import sys
 import time
 from pathlib import Path
 
 from . import records
 from .plan import (MARKED, acceptance_lines, acceptance_tails, approval_text, command_spans, current_revision,
-                   field_block, parse_files, phase_spans, plan_number, verified_hash)
+                   field_block, parse_files, parse_scope, phase_spans, plan_number, verified_hash)
 from .base import (NOTES_DIR, checkout_id, die, extract_phase, file_hash, git, pid_alive, read_plan, repo_name,
                    repo_root, run_git, runs_root, ticket_checkout, ticket_hash, ticket_id, write_atomic)
 from .executors import ANSI, parse_wall
@@ -68,6 +70,108 @@ def acceptance_lint(repo, phase_text, files):
             out.append("git inside $( ) is refused by the Claude Code worktree guard; use git diff --quiet HEAD -- "
                        "<paths> (exit 1 on a diff): " + cmd)
     return out
+
+
+DIFF_CONTROL = {"&&", "||", "|", ";", "&", "(", ")", "|&", ";;"}
+DIFF_SKIP_FLAGS = ("--cached", "--staged", "--no-index", "--merge-base", "--diff-filter", "-S", "-G", "--find-object")
+
+
+def unchanged_pathspecs(cmd):
+    """The pathspecs of each `git diff` in an acceptance command that makes the command fail when they differ from
+    HEAD or from the index: `--quiet` or `--exit-code`, no revision but HEAD, nothing that narrows which changes
+    count, and an exit status that is the command's (first, or after `&&` or `;`, and last or before `&&`).
+    [] stands for the whole tree. A negated, guarded or piped git diff and pathspec magic (`:(exclude)...`) are no
+    such requirement: this reads one shape of command, it does not interpret shell."""
+    try:
+        lexer = shlex.shlex(cmd, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        tokens = list(lexer)
+    except ValueError:
+        return []
+    out, segment, before = [], [], None
+    for tok in tokens + [None]:
+        if tok is not None and tok not in DIFF_CONTROL:
+            segment.append(tok)
+            continue
+        if segment[:2] == ["git", "diff"] and before in (None, "&&", ";") and tok in (None, "&&"):
+            specs = diff_specs(segment[2:])
+            if specs is not None:
+                out.append(specs)
+        segment, before = [], tok
+    return out
+
+
+def diff_specs(args):
+    """The pathspecs of `git diff ARGS` when it fails on any change against HEAD or the index; None otherwise."""
+    if not any(a in ("--quiet", "--exit-code") for a in args):
+        return None
+    if any(a.startswith(DIFF_SKIP_FLAGS) for a in args):
+        return None
+    if "--" in args:
+        cut = args.index("--")
+        words, specs = [a for a in args[:cut] if not a.startswith("-")], args[cut + 1:]
+        if words not in ([], ["HEAD"]):
+            return None
+    else:
+        words = [a for a in args if not a.startswith("-")]
+        specs = words[1:] if words[:1] == ["HEAD"] else words
+    if any(s.startswith(":") for s in specs):
+        return None
+    specs = [s[2:] if s.startswith("./") else s for s in specs]
+    return [] if "." in specs else specs
+
+
+def spec_covers(spec, path):
+    """Whether the git pathspec `spec` (relative to the repository root) matches the file `path`."""
+    if any(ch in spec for ch in "*?["):
+        return fnmatch.fnmatchcase(path, spec)
+    spec = spec.rstrip("/")
+    return path == spec or path.startswith(spec + "/")
+
+
+def acceptance_conflicts(repo, plan_text):
+    """{phase: [(command, [(file, phase that changes it)])]} for the acceptance commands that require an unchanged
+    copy of a file this phase or an earlier one (in plan order) must change: a file named exactly in that phase's
+    `Files:` and present in HEAD. The ticket's changes stay uncommitted (the owner commits), so such a command fails on
+    correct work. Folders and globs in `Files:` are left out: a phase may only add files there."""
+    spans, seen = [], set()
+    for key, start, end in phase_spans(plan_text):
+        if key not in seen:
+            seen.add(key)
+            spans.append((key, plan_text[start:end]))
+    exact = {key: [f for f in parse_scope(text)[0] if not f.endswith("/") and not any(c in f for c in "*?[")]
+             for key, text in spans}
+    names = sorted({f for files in exact.values() for f in files})
+    tracked = set()
+    if names:
+        res = run_git(["cat-file", "--batch-check=%(objecttype)"], repo, stdin="".join(f"HEAD:{n}\n" for n in names))
+        if res.returncode == 0:
+            kinds = res.stdout.splitlines()
+            tracked = {n for n, kind in zip(names, kinds) if kind == "blob"}
+    out, changed = {}, []
+    for key, text in spans:
+        changed += [(f, key) for f in exact[key] if f in tracked]
+        for cmd, _tail in acceptance_tails(text):
+            required = unchanged_pathspecs(cmd)
+            hits = [(f, k) for f, k in changed
+                    if any(not specs or any(spec_covers(s, f) for s in specs) for specs in required)]
+            if hits:
+                out.setdefault(key, []).append((cmd, hits))
+    return out
+
+
+def conflict_lines(conflicts, phase=None):
+    """One `phase N: ...` line per conflicting command, of one phase or of all of them."""
+    lines = []
+    for key, items in conflicts.items():
+        if phase is not None and key != phase:
+            continue
+        for cmd, hits in items:
+            lines.append(f"phase {key}: `{cmd}` fails on correct work: "
+                         + ", ".join(f"{f} (phase {k})" for f, k in hits)
+                         + " must change, and the ticket's changes stay uncommitted. Check only paths no phase up to "
+                           "this one changes")
+    return lines
 
 
 def repo_notes(repo):
@@ -531,6 +635,10 @@ def cmd_plan_verdict(args):
     if verified_hash(text) != h:
         die(f"the verdict quotes the plan read {h}, but {plan_rel} now hashes to {verified_hash(text)}: run --lint on "
             "this plan and have that read judged")
+    conflicts = conflict_lines(acceptance_conflicts(repo, approval_text(text)))
+    if conflicts:
+        die("REFUSED: nothing recorded; an acceptance check fails on correct work. Fix the plan, run --lint and have "
+            "the new read judged:\n" + "\n".join(f"ACCEPTANCE CONFLICT: {line}" for line in conflicts))
     with drift_update(root) as data:
         tid, entry = ticket_entry(data, repo, plan_rel, create=True)
         rev = next((r for r in reversed(entry["revisions"]) if r["hash"] == h), None)

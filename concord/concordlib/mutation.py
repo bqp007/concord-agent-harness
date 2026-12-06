@@ -349,7 +349,7 @@ def mutant_outcome(rc, expect):
 
 
 def change_mutants(repo, meta, limit):
-    """C/C++ text operators and Python AST mutants on the lines the run changed from its start tree to its candidate,
+    """C/C++ text operators and Python AST mutants on the lines the phase changed from its phase base to the candidate,
     sampled with seed 0. Returns (the sample, how many there are)."""
     candidates = []
     start_tree, cand = stored_trees(repo, meta)

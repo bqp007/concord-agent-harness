@@ -133,6 +133,63 @@ line "PLAN LINT: Tests: +60" "half of Size" "$T/out2.txt" && ! line "PLAN LINT: 
   && ok "lint flags Tests: +60 against Size: ~100 and lets +40 pass" \
   || { bad "test budget lint"; grep LINT "$T/out.txt" "$T/out2.txt"; }
 
+echo "== an acceptance check that requires an unchanged copy of a file a phase changes"
+# conflicts FILES1 CHECK2 [PHASE] [CHECK1]: a fresh repository with a tracked tests/t.py and a two-phase plan (phase 1
+# changes FILES1 and runs CHECK1, phase 2 changes a.py and runs CHECK2); --lint PHASE (default 2); its ACCEPTANCE
+# CONFLICT lines. The ticket's changes stay uncommitted, so `git diff --quiet HEAD -- tests/` fails on correct work
+# once phase 1 has changed the tracked tests/t.py (django-12708, django-12713, sphinx-7590 in the benchmark).
+conflicts(){ newrepo ''
+  mkdir -p "$R/tests" && printf 'pass\n' > "$R/tests/t.py" && git -C "$R" add -A && git -C "$R" commit -qm t || setup_failed "tests/t.py"
+  printf '# Plan\n## Phase 1 - tests\nExecutor: planner\nFiles: %s\nAcceptance:\n- `%s`\n## Phase 2 - fix\nFiles: a.py\nAcceptance:\n- `%s` (characterization)\n' \
+    "$1" "${4:-true}" "$2" > "$R/PLAN_T.md"
+  lint "${3:-2}"; sed -n 's/^ACCEPTANCE CONFLICT: //p' "$T/out.txt"; }
+C1=$(conflicts tests/t.py 'git diff --quiet HEAD -- tests/'); RC=$?
+C2=$(conflicts 'tests/, tests/test_new.py' 'git diff --quiet HEAD -- tests/')
+C3=$(conflicts tests/t.py 'git diff --quiet HEAD -- tests/other/ b.py')
+[ "$(printf '%s\n' "$C1" | wc -l | tr -d ' ')" = 1 ] && case "$C1" in "phase 2: \`git diff --quiet HEAD -- tests/\`"*"tests/t.py (phase 1)"*) true;; *) false;; esac \
+  && [ -z "$C2" ] && [ -z "$C3" ] \
+  && ok "--lint names a check needing tests/ unchanged after phase 1 changes the tracked tests/t.py; not one where phase 1 only adds files or the check covers other paths" \
+  || bad "conflict lines: tracked '$C1', new files only '$C2', other paths '$C3'"
+C4=$(conflicts tests/test_new.py 'git diff --exit-code HEAD -- a.py')
+C5=$(conflicts tests/test_new.py 'git diff --quiet HEAD')
+C6=$(conflicts tests/t.py 'git diff --quiet -- tests')
+case "$C4|$C5|$C6" in *"a.py (phase 2)"*"|"*"a.py (phase 2)"*"|"*"tests/t.py (phase 1)"*) ok "the phase's own Files count, a whole-tree check and a check against the index too";;
+  *) bad "own phase '$C4', whole tree '$C5', index '$C6'";; esac
+N=""; for chk in '! git diff --quiet HEAD -- tests/' 'git diff --quiet HEAD~1 -- tests/' 'git diff --quiet HEAD -- tests/ || true' \
+  'git diff --cached --quiet -- tests/' 'git diff --quiet HEAD -- ":(exclude)tests/t.py"' 'git diff HEAD -- tests/'; do
+  N="$N$(conflicts tests/t.py "$chk")"; done
+L1=$(conflicts tests/test_new.py true 1 'git diff --quiet HEAD -- a.py')
+[ -z "$N" ] && [ -z "$L1" ] \
+  && ok "no conflict for a negated, guarded, index-only or other-revision check, pathspec magic, a plain git diff, or a file only a later phase changes" \
+  || bad "false conflicts: '$N' (phase 1 before phase 2 changes a.py: '$L1')"
+conflicts tests/t.py 'git diff --quiet HEAD -- tests/' > /dev/null; $DP --lint 1 --plan PLAN_T.md --repo "$R" > "$T/lint1.txt" 2>&1
+printf 'VERDICT: APPROVE\nPLAN-HASH: %s\n' "$(vhash "$R/PLAN_T.md")" > "$T/v.txt"
+$DP --plan-verdict "$T/v.txt" --plan PLAN_T.md --repo "$R" > "$T/out.txt" 2>&1; R1=$?
+$DP --begin 1 --label planner --plan PLAN_T.md --repo "$R" > "$T/out2.txt" 2>&1; R2=$?
+[ $R1 -eq 2 ] && has "tests/t.py (phase 1)" && [ $R2 -eq 11 ] \
+  && ok "--plan-verdict records no APPROVE of a plan with an acceptance conflict (exit 2, naming it; --begin exit 11)" \
+  || { bad "--plan-verdict of a conflicting plan: rc $R1, then --begin $R2"; tail -3 "$T/out.txt"; [ $R2 -eq 0 ] && $DP --abort last --repo "$R" > /dev/null 2>&1; }
+
+echo "== the ticket record reaches the executor and the reviewer; --lint asks for it"
+TICKET='# Plan\n## Ticket\nTICKET-WORDS: the header shows the current year.\n## Settled\n- Q1 which clock? Owner: UTC.\n## Defaults taken\n- Q2 cache the year? Alternatives: yes | no. Evidence: none. Default: no.\n  Source: planner default\n'
+newrepo "$TICKET"'## Design\n- DESIGN-WORDS\n## Phase 1 - a\nFiles: a.py\nAcceptance:\n- `grep -q z a.py`\n'
+lint 1; L1=$(grep -c '^PLAN LINT: .*Ticket\|^PLAN LINT: .*Source:' "$T/out.txt")
+approve PLAN_T.md "$R"; dry qwen; PROMPT=$(sed -n 's/^prompt: //p' "$T/out.txt")
+grep -q 'TICKET-WORDS' "$PROMPT" && grep -q 'Owner: UTC' "$PROMPT" && grep -q 'Source: planner default' "$PROMPT" \
+  && grep -q 'STATUS: BLOCKED' "$PROMPT" \
+  && ok "the executor's task holds the approved ticket record (ticket, owner answers, defaults with their source) and how to raise a conflict" \
+  || bad "the executor's task lacks the ticket record ($PROMPT)"
+run 'echo z >> a.py'; $DP --review "$(rid)" --packet --repo "$R" > "$T/out.txt" 2>&1; PK=$(pkt)
+[ -f "$PK" ] && grep -q 'TICKET-WORDS' "$PK" && grep -q 'Owner: UTC' "$PK" && grep -q 'no owner authority' "$PK" \
+  && grep -q 'DESIGN-WORDS' "$PK" && ! grep -q 'the change must follow it' "$PK" \
+  && ok "the review packet holds the ticket record as the first authority, and the design no longer binds above it" \
+  || { bad "review packet ticket record ($PK)"; tail -2 "$T/out.txt"; }
+newrepo '# Plan\n## Defaults taken\n- Q2 cache the year? Default: no.\n## Phase 1 - a\nFiles: a.py\nAcceptance:\n- `grep -q z a.py`\n'
+lint 1
+[ "$L1" = 0 ] && line "PLAN LINT" '## Ticket' && line "PLAN LINT" 'Q2 cache the year' \
+  && ok "--lint names a plan with no ## Ticket and a default with no Source:; a plan with both draws neither line" \
+  || { bad "ticket lint: $L1 lines for the full record"; grep LINT "$T/out.txt"; }
+
 echo "== the plan read and the verdict file"
 newrepo '# Plan\n## Phase 1 - a\nFiles: a.py\nAcceptance:\n- `grep -q y a.py`\n'
 approve PLAN_T.md "$R"; HV=$(vhash "$R/PLAN_T.md"); PR="$R/.git/concord/plan-reads/$HV.md"

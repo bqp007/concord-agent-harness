@@ -580,6 +580,32 @@ def in_write_scope(rec, path):
     return in_scope(path, rec["files"]) and path not in rec["grading_files"] and path != rec["plan"]
 
 
+def phase_base(rec):
+    """The tree a phase run's change is measured from (`rec`, its state or meta): the start tree of the first of the
+    phase's attempts since its last PASS, which the run recorded as it started (`phase_base`), else its own start
+    tree."""
+    return rec.get("phase_base") or rec.get("start_tree")
+
+
+def phase_owned(rec, path, concurrent=()):
+    """Whether a change of `path` since the phase base is the work of the run's phase: a file of its scope, or one that
+    no other run claims (a run beside this one, `concurrent`, or beside or between the phase's attempts,
+    `phase_foreign`)."""
+    return in_scope(path, rec["files"]) or not in_scope(path, [*concurrent, *(rec.get("phase_foreign") or [])])
+
+
+def phase_leftovers(repo, rec, tree, concurrent=()):
+    """The files outside the run's write scope that the phase's earlier attempts changed and `tree` still holds
+    changed: they differ between the phase base and `tree` but not between the run's start tree and `tree` (that is
+    the run's own change), and no other run claims them. [] for a run that is its phase's first attempt."""
+    base = phase_base(rec)
+    if base == rec["start_tree"]:
+        return []
+    own = set(tree_paths(repo, rec["start_tree"], tree))
+    return [p for p in tree_paths(repo, base, tree)
+            if p not in own and not in_write_scope(rec, p) and phase_owned(rec, p, concurrent)]
+
+
 def scope_ignored(st, snap):
     """{path: snapshot entry} of the gitignored files a snapshot (`snap`) holds in a run's write scope (`st`, its state)
     that are not build or cache output: part of the run's change that no tree holds."""
@@ -771,9 +797,10 @@ def line_count(path):
 
 
 def stored_trees(repo, meta):
-    """(start tree, candidate) of a graded run; exit 2 when git no longer holds them: --grade grades the current files
-    while the start tree is stored, else the phase runs again."""
-    start, cand = meta["start_tree"], meta["candidate"]
+    """(phase base, candidate) of a graded run: its graded change is measured from the phase base (phase_base). Exit 2
+    when git no longer holds them: --grade grades the current files while the start tree is stored, else the phase
+    runs again."""
+    start, cand = phase_base(meta), meta["candidate"]
     if not trees_stored(repo, start, cand):
         run = meta.get("run_id") or "the run"
         die(f"the trees of {run} are no longer stored (git gc prunes unreferenced objects after gc.pruneExpire): "

@@ -431,6 +431,33 @@ def plan_section(text, name, fences=False):
     return body
 
 
+TICKET_SECTIONS = ("Ticket", "Settled", "Defaults taken")
+
+
+def ticket_record(plan_text):
+    """The plan's ticket record: its `## Ticket` (the ticket verbatim), `## Settled` (the owner's answers) and
+    `## Defaults taken` (the planner's defaults, each with its alternatives, evidence and source) sections, in that
+    order, each under its heading; "" when the plan has none of them. All three are approval text, so the record is
+    bound to the approved revision like the phases."""
+    parts = []
+    for name in TICKET_SECTIONS:
+        body = plan_section(plan_text, name, fences=True)
+        if body:
+            parts.append(f"## {name}\n" + "\n".join(body))
+    return "\n\n".join(parts)
+
+
+def default_entries(plan_text):
+    """The entries of `## Defaults taken`: each list item with its continuation lines, as one string."""
+    entries = []
+    for line in plan_section(plan_text, "Defaults taken", fences=True):
+        if LIST_ITEM.match(line):
+            entries.append(line.strip())
+        elif entries and line.strip():
+            entries[-1] += " " + line.strip()
+    return entries
+
+
 def phase_requirements(phase_text):
     """What a PASS of the phase stands for: its text without its Executor:, Size:, After: and Notes: fields (who writes
     it, how large it is, when it runs and where its code is, not what it must do or how it is checked), trailing spaces

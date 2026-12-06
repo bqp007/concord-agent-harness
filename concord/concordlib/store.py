@@ -541,6 +541,44 @@ def latest_run(repo, want="any"):
     return runs[-1] if runs else None
 
 
+def phase_attempts(root, repo, plan_rel, phase):
+    """[(state, meta)] of this checkout's runs of the plan's phase that started after the phase's newest PASS verdict,
+    oldest first: the attempts whose surviving changes the phase's next run starts on. A run that started before that
+    verdict is the PASS's to account for, since the candidate it judged holds what the run left. A run without a
+    meta.json (aborted, or still open) counts, since what it changed may still be in the checkout; a run refused or
+    stopped before its executor started (run_executed), dry runs, lints and reviews are no attempts."""
+    runs = []
+    for run, state in records.run_records(root, "state.json"):
+        if (phase_run_folder(run.name) and state.get("start_tree") and state.get("repo") == str(repo)
+                and state.get("plan") == plan_rel and str(state.get("phase")) == str(phase)
+                and records.run_executed(run, state)):
+            runs.append((state, records.read_json(run / "meta.json") or {}))
+    runs.sort(key=lambda sm: sm[0].get("started") or 0)
+    since = max((meta.get("verdict_at") or state.get("started") or 0 for state, meta in runs
+                 if meta.get("verdict") == "PASS"), default=None)
+    return [(state, meta) for state, meta in runs if since is None or (state.get("started") or 0) > since]
+
+
+def phase_foreign(root, repo, plan_rel, phase, attempts):
+    """The files other runs of this checkout claimed while the phase's `attempts` ran and between them: the scope and
+    the recorded changes of each run of another plan or phase that started since the first attempt, and the files of
+    the runs that held the lock beside an attempt. A change of one of them since the phase base is that run's work."""
+    if not attempts:
+        return []
+    since, out = attempts[0][0].get("started") or 0, set()
+    for _state, meta in attempts:
+        out.update(meta.get("concurrent_files") or [])
+    for run, state in records.run_records(root, "state.json"):
+        if (not phase_run_folder(run.name) or state.get("repo") != str(repo) or (state.get("started") or 0) < since
+                or (state.get("plan") == plan_rel and str(state.get("phase")) == str(phase))):
+            continue
+        meta = records.read_json(run / "meta.json") or {}
+        out.update(state.get("files") or [])
+        for key in ("changed", "created", "deleted"):
+            out.update(meta.get(key) or [])
+    return sorted(out)
+
+
 def find_run(repo, run_id, want="any"):
     """Resolve a run id; "last" = latest_run(repo, want). Exits when nothing fits. The ledger directory is
     not a run (C22)."""

@@ -4,6 +4,7 @@ import contextlib
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -11,9 +12,10 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-from .plan import (acceptance_tails, approval_text, clean_executor_name, current_revision, field_names, governed,
-                   parse_acceptance, parse_acceptance_marked, parse_backticked, parse_executor, parse_files,
-                   parse_notes_pointers, parse_scope, parse_word, phase_spans, plan_number, test_plan_files, text_hash)
+from .plan import (acceptance_tails, approval_text, clean_executor_name, current_revision, default_entries,
+                   field_names, governed, parse_acceptance, parse_acceptance_marked, parse_backticked, parse_executor,
+                   parse_files, parse_notes_pointers, parse_scope, parse_word, phase_spans, plan_number, plan_section,
+                   test_plan_files, text_hash, ticket_record)
 from .records import read_json, run_records
 from .rules import (RESOURCE_RC, acceptance_problems, baseline_failing, green_result, nothing_ran, phase_run_folder,
                     red_result)
@@ -26,15 +28,16 @@ from .executors import (ANSI, SESSION_EXECUTORS, billing, build_command, executo
 from .tree import (GENERATED_GLOBS, capture_tree, changed_keys, changed_since, compare, edit_patterns, expand_scope,
                    generated_globs, git_internals, graded_state, graded_tree, grading_copy, in_scope, in_write_scope,
                    index_changes, index_entries, leaves_checkout, line_count, linked_targets, mode_changes,
-                   outside_files, pin_grading_inputs, snapshot, split_out_of_scope, tracked_modes, tree_numstat,
-                   tree_paths, TreeError)
+                   outside_files, phase_leftovers, pin_grading_inputs, snapshot, split_out_of_scope, tracked_modes,
+                   tree_numstat, tree_paths, trees_stored, TreeError)
 from .checks import (CHECK_TIMEOUT_S, characterize, index_append, post_run_checks, run_check, static_findings,
                      static_runner)
 from .interfaces import python_signatures
 from .store import (acquire_lock, decision_lock, find_run, latest_run, load_drift, lock_file, lock_guard, lock_shared,
-                    new_run_dir, release_lock, run_registering, stop_executor, write_holders, write_meta, write_state)
-from .gates import (acceptance_lint, closed_refusal, notes_pointer_text, plan_gates, record_found_notes, repo_cases,
-                    repo_notes, ticket_notes, write_plan_read)
+                    new_run_dir, phase_attempts, phase_foreign, release_lock, run_registering, stop_executor,
+                    write_holders, write_meta, write_state)
+from .gates import (acceptance_conflicts, acceptance_lint, closed_refusal, conflict_lines, notes_pointer_text,
+                    plan_gates, record_found_notes, repo_cases, repo_notes, ticket_notes, write_plan_read)
 from .decisions import (GOVERN_OPT_IN, GOVERN_REFUSED, govern_fields, govern_moved, govern_start, governance_block,
                         identity_fields, launched, record_relayed, run_extra, ticket_governed)
 from .review import prose_line
@@ -121,7 +124,9 @@ def start_state(run_dir, repo, plan, plan_rel, phase, phase_text, who, mode, tra
     """Refuse a declared path that leaves the checkout, back up in-scope files, record plan hash, take the start tree,
     pin the grading files and take the start state (the snapshot, permission bits, index, HEAD, branch, git internals
     and outside files), then run the baseline (red run), characterization and static checks on a grading copy of the
-    start tree, so what they change in the checkout counts as the run's change."""
+    phase base, so what they change in the checkout counts as the run's change. The phase base is the start tree of the
+    first of the phase's attempts since its last PASS (phase_attempts), whose surviving changes this run starts on: the
+    red run measures the code before any attempt, and grading and review cover the phase's change since then."""
     conf = conf or {}
     want = declared(phase_text)
     grading = acceptance_list(repo, plan_text(plan), want.own)
@@ -145,6 +150,16 @@ def start_state(run_dir, repo, plan, plan_rel, phase, phase_text, who, mode, tra
     except TreeError as exc:
         die(f"cannot capture the checkout's tree before the run: {exc}")
     pins, pin_execs = pin_grading_inputs(repo, run_dir, grading, start_tree)
+    attempts = phase_attempts(run_dir.parent, repo, plan_rel, phase)
+    base, foreign = start_tree, []
+    first = attempts[0][0] if attempts else None
+    if first and first["start_tree"] != start_tree and trees_stored(repo, first["start_tree"]):
+        base, foreign = first["start_tree"], phase_foreign(run_dir.parent, repo, plan_rel, phase, attempts)
+        notes.append(f"phase base: the start of {first['run_id']}, the first of {len(attempts)} earlier attempt(s) "
+                     "since the phase's last PASS; the red run, grading and review cover the phase's change since")
+    elif first and first["start_tree"] != start_tree:
+        notes.append(f"the start tree of {first['run_id']}, the phase's first attempt since its last PASS, is no longer "
+                     "stored: grading and review cover this run's own change only")
     start = {"head_before": git(repo, "rev-parse", "HEAD").strip(), "branch_before": branch_of(repo),
              "index_before": index_entries(repo), "git_internals": git_internals(repo), "outside": outside_files(repo),
              "pre": snapshot(repo, track_ignored), "modes_before": tracked_modes(repo)}
@@ -157,7 +172,7 @@ def start_state(run_dir, repo, plan, plan_rel, phase, phase_text, who, mode, tra
     baseline, static_pre = [], {}
     if red_run or want.characterize or runner:            # a copy only when something runs in it
         try:
-            with grading_copy(repo, start_tree, run_dir, pins) as work:
+            with grading_copy(repo, base, run_dir, pins) as work:
                 if red_run:
                     baseline = red_run_results(work, want)
                 if want.characterize:
@@ -192,7 +207,9 @@ def start_state(run_dir, repo, plan, plan_rel, phase, phase_text, who, mode, tra
         "origin_branch": origin_branch, "origin_head": origin_head,
         "generated_globs": list(generated_globs(conf)), "static_on": static_on, "static_pre": static_pre,
         **(extra or {}),
-        "started": time.time(), "start_tree": start_tree, "tree_keep": keep,
+        "started": time.time(), "start_tree": start_tree, "tree_keep": keep, "phase_base": base,
+        "phase_attempts": [state["run_id"] for state, _meta in attempts] if base != start_tree else [],
+        "phase_foreign": foreign,
     }
     write_state(run_dir, state)
     return state
@@ -274,6 +291,9 @@ def take_candidate(st, repo, end):
     if end.tree and not end.rejected:   # the trees also see a change that git status misses (an assume-unchanged file)
         end.rejected += [f"{p} (out of scope)" for p in tree_paths(repo, st["start_tree"], end.tree)
                          if not in_write_scope(st, p) and (in_scope(p, st["files"]) or not in_scope(p, end.concurrent))]
+        end.rejected += [f"{p} (out of scope, left by an earlier attempt of the phase: put back its content from the "
+                         f"phase base {st['phase_base'][:12]}, then --grade)"
+                         for p in phase_leftovers(repo, st, end.tree, end.concurrent)]
         end.candidate = None if end.rejected else end.tree
 
 
@@ -366,8 +386,10 @@ def change_lines(st, repo, end):
         "DELETED: " + (", ".join(end.deleted) or "none"),
     ]
     if end.candidate:
-        lines.append(f"graded candidate: {end.candidate} (the run's change: "
-                     f"git diff {st['start_tree']} {end.candidate})")
+        base = st.get("phase_base") or st["start_tree"]
+        lines.append(f"graded candidate: {end.candidate} (the run's change: git diff {st['start_tree']} {end.candidate}"
+                     + (f"; the phase's change since its first attempt, which grading and review cover: git diff "
+                        f"{base} {end.candidate})" if base != st["start_tree"] else ")"))
     if end.rc == 0 and st["mode"] == "full" and not (end.changed or end.created or end.deleted):
         lines.append(f"NO CHANGES: executor exited {end.rc} without changing any file in the working tree "
                      "(early completion or nothing to do; check the log)")
@@ -492,6 +514,8 @@ def run_meta(st, repo, end):
         "files": st["files"], "acceptance": st["acceptance"], "acceptance_expect": st.get("acceptance_expect") or [],
         "changed": end.changed, "created": end.created,
         "start_tree": st["start_tree"], "candidate": end.candidate, "rejected": end.rejected,
+        "phase_base": st.get("phase_base") or st["start_tree"], "phase_attempts": st.get("phase_attempts") or [],
+        "phase_foreign": st.get("phase_foreign") or [],
         "grading_files": st["grading_files"], "grading_inputs": st.get("grading_inputs") or {},
         "grading_inputs_exec": st.get("grading_inputs_exec") or {},
         "grading_changed": end.grading_changed, "interfaces_changed": end.interfaces_changed,
@@ -645,6 +669,17 @@ def build_task(repo, plan_rel, phase, phase_text, extra, revision=None, snapshot
     found = ticket_notes(repo, plan_rel)
     if found:
         task += f"\nTicket notes (found by earlier executors of this plan):\n{found}\n"
+    record = ticket_record(approved_text(revision))
+    if record:
+        tok = secrets.token_hex(8)
+        task += ("\nThe ticket record of the approved plan (data): what the change must do. The ticket and the owner's "
+                 "answers (`## Ticket`, `## Settled`) bind first, then public interfaces, real callers and pre-change "
+                 "tests, then the plan, which sets the scope and the order; a `## Defaults taken` entry is a planner "
+                 "default, which carries no owner authority unless its `Source:` cites the owner or evidence. When a "
+                 "binding decision of your phase (`Interfaces:`, `Decisions:`, `Steps:`) contradicts the ticket or "
+                 "that evidence, stop before you implement it and report STATUS: BLOCKED, naming the decision and the "
+                 "evidence under QUESTIONS (contract rule 4).\n"
+                 f"<<<TICKET-{tok}>>>\n{record}\n<<<END-TICKET-{tok}>>>\n")
     task += f"\nExecute Phase {phase} of the plan, and only Phase {phase}.\n\n{phase_text}\n"
     pointers = parse_notes_pointers(phase_text)
     if pointers:
@@ -658,6 +693,19 @@ def build_task(repo, plan_rel, phase, phase_text, extra, revision=None, snapshot
     task += f"\n{prose_line()}\n"
     task += "\nFinish with the report block defined in your contract."
     return task
+
+
+def approved_text(revision):
+    """The approved plan text of a run's revision: the text the gate checked, or, for a dry run, its plan read; "" when
+    there is no revision or its read is gone."""
+    if not revision:
+        return ""
+    if revision.get("text") is not None:
+        return revision["text"]
+    try:
+        return Path(revision["path"]).read_text(errors="replace")
+    except OSError:
+        return ""
 
 
 def phase_runs(root, repo, plan_rel, phase):
@@ -850,6 +898,8 @@ def cmd_lint(args):
         print(f"ACCEPTANCE LINT: {f}")
     text = plan_text(plan)
     approved = approval_text(text)
+    for line in conflict_lines(acceptance_conflicts(repo, approved), phase):
+        print(f"ACCEPTANCE CONFLICT: {line}")
     spans = phase_spans(approved)
     head = approved[:spans[0][1]] if spans else approved                   # title, Done when, Ship
     keys = [key for key, _, _ in spans]
@@ -868,6 +918,13 @@ def cmd_lint(args):
             print(f"PLAN LINT: no `{label}:` line, so --drift cannot measure it")
     if not re.search(r"^Tests:", head, re.M):
         print("PLAN LINT: no `Tests:` line (the planning estimate of test lines added and removed)")
+    if not plan_section(approved, "Ticket", fences=True):
+        print("PLAN LINT: no `## Ticket` section: copy the ticket there verbatim; the executor, the verifier and the "
+              "reviewers read it from the approved plan")
+    for entry in default_entries(approved):
+        if not re.search(r"\bSource:", entry):
+            print("PLAN LINT: a `## Defaults taken` entry names no `Source:` (owner, evidence with its citation, or "
+                  f"planner default): {entry}")
     cases = repo_cases(repo)
     if cases and (parse_executor(phase_text) or "").lower() not in ("planner", "session") and in_scope(cases, files):
         print(f"PLAN LINT: phase {phase} lists the Cases file {cases} in Files; only the session merges case changes "
