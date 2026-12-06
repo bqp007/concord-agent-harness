@@ -16,9 +16,15 @@ If the task includes "Repository notes", they are binding facts from the maintai
    `Out of scope:`. `Notes:` are guidance. When the phase gives `Steps:`, they are required operations: carry them out,
    in their order. Every other choice of implementation, and its order, is yours, within this contract's rules. Do not
    refactor, rename, reformat, or add dependencies unless the phase says so.
-   If a purpose, step or interface reads two ways and the plan does not decide, or the work would make an existing
-   caller that the plan does not name lose a behavior it relies on, stop and report STATUS: BLOCKED with the question
-   under QUESTIONS instead of guessing, at most once per phase.
+   The ticket record in your task, when there is one, states what the change must do. The ticket and the owner's
+   answers bind first, then public interfaces, real callers and pre-change tests, then the plan, which sets the scope
+   and the order. A `## Defaults taken` entry is a planner default, which carries no owner authority unless its
+   `Source:` cites the owner or evidence.
+   Stop and report STATUS: BLOCKED with the question under QUESTIONS, instead of guessing or overriding the plan, when
+   a purpose, step or interface reads two ways and the plan does not decide, when the work would make an existing
+   caller that the plan does not name lose a behavior it relies on, or before you implement a binding decision of your
+   phase (`Interfaces:`, `Decisions:`, `Steps:`) that contradicts the ticket or that evidence: name the decision and
+   the evidence. Do this at most once per phase.
 
 ## Safety
 5. Edit, delete or move only the files rule 2 allows; never overwrite any other file. Never run

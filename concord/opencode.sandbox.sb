@@ -10,7 +10,10 @@
 
 ;; Q1=A: Seatbelt cannot filter egress by hostname, so the network stays open; the guarantee is
 ;; filesystem + credential confinement (no ~/.ssh or ~/.aws to exfiltrate, no writes outside).
+;; It can filter by address and port: with pi.egress = proxy, a pi run behind the key proxy gets the
+;; block below, which allows outbound connections only to the proxy's port on the loopback interface.
 (allow network*)
+{{EGRESS}}
 
 ;; Reads: everything the bun binary, its node_modules and the toolchain need, minus the credential
 ;; stores and any repository roots listed in opencode.sandbox_deny.

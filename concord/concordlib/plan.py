@@ -280,9 +280,10 @@ def test_plan_files(plan_text):
     """The paths in the Home column of the plan's `## Test plan` table. These files grade each phase, so an
     implementer must not edit them: start_state hashes them before the run and finish_run compares them after.
     Backticks are stripped, a comma-separated cell splits into its paths, and a `-` or `<...>` placeholder names no
-    file. A table without a `Home` header names no file."""
+    file. A table without a `Home` header names no file. A `## Test plan` heading inside a closed code fence (an
+    example, or a heading of the fenced ticket) starts no section."""
     header, out = None, []
-    for line in plan_section(plan_text, "Test plan"):
+    for line in plan_section(plan_text, "Test plan", fences=True):
         if not line.strip().startswith("|"):
             if header is not None:
                 break
@@ -429,6 +430,53 @@ def plan_section(text, name, fences=False):
     while body and not body[0].strip():
         body.pop(0)
     return body
+
+
+TICKET_SECTIONS = ("Ticket", "Settled", "Defaults taken")
+
+
+def ticket_record(plan_text):
+    """The plan's ticket record: its `## Ticket` (the ticket verbatim, in a code fence), `## Settled` (the owner's
+    answers) and `## Defaults taken` (the planner's defaults, each with its alternatives, evidence and source)
+    sections, in that order, each under its heading; "" when the plan has none of them. All three are approval text, so
+    the record is bound to the approved revision like the phases. A ticket outside a fence ends at its own first `## `
+    heading (ticket_outside_fence)."""
+    parts = []
+    for name in TICKET_SECTIONS:
+        body = plan_section(plan_text, name, fences=True)
+        if body:
+            parts.append(f"## {name}\n" + "\n".join(body))
+    return "\n\n".join(parts)
+
+
+def ticket_outside_fence(plan_text):
+    """Where the record's copy of a ticket that stands outside a code fence ends: the `## ` heading that ends the
+    plan's `## Ticket` section, in backticks, or "the end of the plan"; None when every line of the section that holds
+    text is inside a closed fence, or when no `## Ticket` section holds text. A ticket pasted bare loses everything
+    after its own first `## ` heading, which every plan reader takes for part of the plan (a phase, the Test plan, a
+    section the approval skips); a fence keeps the whole ticket in the ticket record."""
+    lines = plan_text.splitlines()
+    fenced = fenced_lines(lines)
+    heads = [i for i, line in enumerate(lines) if line.startswith("## ") and i not in fenced]
+    for k, i in enumerate(heads):
+        if not lines[i].casefold().startswith("## ticket"):
+            continue
+        end = heads[k + 1] if k + 1 < len(heads) else len(lines)
+        text = [j for j in range(i + 1, end) if lines[j].strip()]
+        if text and not all(j in fenced for j in text):
+            return f"`{lines[end].strip()}`" if end < len(lines) else "the end of the plan"
+    return None
+
+
+def default_entries(plan_text):
+    """The entries of `## Defaults taken`: each list item with its continuation lines, as one string."""
+    entries = []
+    for line in plan_section(plan_text, "Defaults taken", fences=True):
+        if LIST_ITEM.match(line):
+            entries.append(line.strip())
+        elif entries and line.strip():
+            entries[-1] += " " + line.strip()
+    return entries
 
 
 def phase_requirements(phase_text):

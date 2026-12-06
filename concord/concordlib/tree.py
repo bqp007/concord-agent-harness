@@ -362,10 +362,9 @@ def read_blobs(repo, shas, timeout=None):
     return blobs
 
 
-def tree_states(repo, old, new):
-    """{path: [start hash, start mode, end hash, end mode]} for each file that differs between two trees: the SHA-256 of
-    its content (a symlink's is its target text, as file_identity hashes a link) and its Git mode, "missing" with no
-    mode where a tree lacks the file, "other" for an entry that is no file or link. Raises TreeError when git fails."""
+def raw_diff(repo, old, new):
+    """[(path, old mode, old object id, new mode, new object id)] for each file that differs between two trees; a tree
+    that lacks the file gives mode 000000 and the null object id. Raises TreeError when git fails."""
     res = run_git(["diff-tree", "-r", "--raw", "--no-renames", "--no-abbrev", "-z", old, new], repo, text=False)
     if res.returncode != 0:
         raise TreeError(res.stderr.decode(errors="replace").strip() or f"git diff-tree exited {res.returncode}")
@@ -378,6 +377,51 @@ def tree_states(repo, old, new):
         old_mode, new_mode, old_sha, new_sha, _status = rec[1:].decode().split()
         entries.append((tokens[i + 1].decode("utf-8", "surrogateescape"), old_mode, old_sha, new_mode, new_sha))
         i += 2
+    return entries
+
+
+def revert_to(repo, tree, base, pick):
+    """`tree` with each file that differs from `base` and that `pick(path)` selects as `base` holds it (left out where
+    `base` lacks it). Raises TreeError when git fails."""
+    entries = [e for e in raw_diff(repo, tree, base) if pick(e[0])]
+    if not entries:
+        return tree
+    with temporary_index(repo) as run:
+        run("read-tree", tree)
+        run("update-index", "-z", "--index-info",
+            stdin="".join(f"{mode} {sha}\t{path}\0" for path, _old_mode, _old_sha, mode, sha in entries))
+        return run("write-tree").strip()
+
+
+def files_as_left(repo, tree, left):
+    """The paths of `left` ({path: the tree a run left}) that `tree` holds as that run left them: the same mode and
+    object, or absent from both. A path whose left tree is unknown or no longer stored is not one of them. Raises
+    TreeError when git fails."""
+    def entries(t, paths):
+        res = run_git(["--literal-pathspecs", "ls-tree", "-r", "-z", t, "--", *paths], repo, text=False)
+        if res.returncode != 0:
+            raise TreeError(res.stderr.decode(errors="replace").strip() or f"git ls-tree exited {res.returncode}")
+        found = {}
+        for rec in filter(None, res.stdout.split(b"\0")):   # "<mode> <type> <object>\t<path>"
+            fields, path = rec.split(b"\t", 1)
+            mode, _type, sha = fields.decode().split()
+            found[path.decode("utf-8", "surrogateescape")] = (mode, sha)
+        return found
+    if not left:
+        return set()
+    now, held = entries(tree, sorted(left)), set()
+    for t in {t for t in left.values() if t and trees_stored(repo, t)}:
+        paths = sorted(p for p, lt in left.items() if lt == t)
+        then = entries(t, paths)
+        held.update(p for p in paths if now.get(p) == then.get(p))
+    return held
+
+
+def tree_states(repo, old, new):
+    """{path: [start hash, start mode, end hash, end mode]} for each file that differs between two trees: the SHA-256 of
+    its content (a symlink's is its target text, as file_identity hashes a link) and its Git mode, "missing" with no
+    mode where a tree lacks the file, "other" for an entry that is no file or link. Raises TreeError when git fails."""
+    entries = raw_diff(repo, old, new)
     digest = {sha: hashlib.sha256(data).hexdigest() for sha, data in
               read_blobs(repo, [sha for _p, om, osha, nm, nsha in entries for mode, sha in ((om, osha), (nm, nsha))
                                 if mode in ("100644", "100755", "120000")]).items()}
@@ -580,6 +624,71 @@ def in_write_scope(rec, path):
     return in_scope(path, rec["files"]) and path not in rec["grading_files"] and path != rec["plan"]
 
 
+def phase_base(rec):
+    """The tree a phase run's change is measured from (`rec`, its state or meta): the start tree of the first of the
+    phase's attempts since its last PASS, which the run recorded as it started (`phase_base`), else its own start
+    tree."""
+    return rec.get("phase_base") or rec.get("start_tree")
+
+
+def observed_change(repo, rec):
+    """The files a closed run (`rec`: its meta.json, or the abort.json of the changes that --abort observed at recovery)
+    was seen to change: the changed, created and deleted files its snapshots found, and the files that differ between
+    its start tree and the tree it left (`end_tree`, else its candidate) while git stores both, which also catches a
+    change that git status misses. A file of a run that held the lock beside it (beside) is that run's."""
+    files = {f for key in ("changed", "created", "deleted") for f in rec.get(key) or []}
+    start, left = rec.get("start_tree"), rec.get("end_tree") or rec.get("candidate")
+    if start and left and trees_stored(repo, start, left):
+        other = beside(rec)
+        files.update(p for p in tree_paths(repo, start, left) if not other(p))
+    return sorted(files)
+
+
+PHASE_RECORDS = ("phase_changes", "phase_recovered", "phase_unmatched")
+
+
+def phase_owned(rec, path, concurrent=()):
+    """Whether a change of `path` since the phase base belongs to the run's phase, so grading and review cover it: a
+    file of its Files: or its write scope, or a file that a record of an earlier attempt names (`phase_changes`,
+    `phase_recovered`, `phase_unmatched`: phase_changes in store), whoever made its content, and that no run beside
+    this one (`concurrent`) claims. Any other file is not the phase's, whatever another run's Files: name: a declared
+    scope says what a run may change, not what it changed."""
+    named = any(path in (rec.get(key) or {}) for key in PHASE_RECORDS)
+    return in_scope(path, rec["files"]) or in_write_scope(rec, path) or (named and not in_scope(path, concurrent))
+
+
+def unknown_authors(recovered, unmatched, files=None):
+    """The files a record of an earlier attempt names but whose current content no record attributes, each with its
+    evidence, for a message: the ones that the changes observed at recovery name (`recovered`) and the ones whose
+    closing record does not show their current content (`unmatched`), only `files` when given; "" when none."""
+    keep = lambda p: files is None or p in files
+    return ", ".join([f"{p} (observed at recovery by --abort of {', '.join(ids)})"
+                      for p, ids in sorted(recovered.items()) if keep(p)]
+                     + [f"{p} (named by the closing record of {ids[-1]}, which does not show its current content)"
+                        for p, ids in sorted(unmatched.items()) if keep(p)])
+
+
+def earlier_change(changes, recovered, unmatched):
+    """The files that the phase's earlier attempts' records name, for a message: the ones whose content a closing record
+    shows (`changes`), then the others with their evidence (unknown_authors); "" when no record names a file."""
+    unknown = unknown_authors(recovered, unmatched)
+    return "; ".join(filter(None, [", ".join(sorted(changes)), unknown and "who made it is not known: " + unknown]))
+
+
+def phase_leftovers(repo, rec, tree, concurrent=()):
+    """The files outside the run's write scope whose content an earlier attempt's closing record shows
+    (`phase_changes`) and that `tree` still holds changed: they differ between the phase base and `tree` but not
+    between the run's start tree and `tree` (that is the run's own change), and no run beside this one claims them.
+    The files whose author no record shows (`phase_recovered`, `phase_unmatched`) never count. [] for a run with no
+    earlier attempt to measure from."""
+    changes, base = rec.get("phase_changes") or {}, phase_base(rec)
+    if not changes or base == rec["start_tree"]:
+        return []
+    own = set(tree_paths(repo, rec["start_tree"], tree))
+    return [p for p in tree_paths(repo, base, tree)
+            if p in changes and p not in own and not in_write_scope(rec, p) and not in_scope(p, concurrent)]
+
+
 def scope_ignored(st, snap):
     """{path: snapshot entry} of the gitignored files a snapshot (`snap`) holds in a run's write scope (`st`, its state)
     that are not build or cache output: part of the run's change that no tree holds."""
@@ -771,9 +880,10 @@ def line_count(path):
 
 
 def stored_trees(repo, meta):
-    """(start tree, candidate) of a graded run; exit 2 when git no longer holds them: --grade grades the current files
-    while the start tree is stored, else the phase runs again."""
-    start, cand = meta["start_tree"], meta["candidate"]
+    """(phase base, candidate) of a graded run: its graded change is measured from the phase base (phase_base). Exit 2
+    when git no longer holds them: --grade grades the current files while the start tree is stored, else the phase
+    runs again."""
+    start, cand = phase_base(meta), meta["candidate"]
     if not trees_stored(repo, start, cand):
         run = meta.get("run_id") or "the run"
         die(f"the trees of {run} are no longer stored (git gc prunes unreferenced objects after gc.pruneExpire): "
