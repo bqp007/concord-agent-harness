@@ -25,11 +25,12 @@ from .base import (CONF, HERE, NOTES_DIR, branch_of, conf_flag, die, extract_pha
 from .executors import (ANSI, SESSION_EXECUTORS, billing, build_command, executor_blocked, executor_tier, executor_tokens,
                         guard, norm, opencode_tool_calls, opencode_usage, parse_wall, pi_usage, provider_refusals,
                         redact_cmd, resolve_bin, resolve_target, run_process, tail, try_resolve, usage_line)
-from .tree import (GENERATED_GLOBS, capture_tree, changed_keys, changed_since, compare, earlier_change, edit_patterns,
-                   expand_scope, generated_globs, git_internals, graded_state, graded_tree, grading_copy, in_scope,
-                   in_write_scope, index_changes, index_entries, leaves_checkout, line_count, linked_targets,
-                   mode_changes, observed_change, outside_files, phase_leftovers, pin_grading_inputs, snapshot,
-                   split_out_of_scope, tracked_modes, tree_numstat, tree_paths, trees_stored, TreeError)
+from .tree import (GENERATED_GLOBS, PHASE_RECORDS, capture_tree, changed_keys, changed_since, compare, earlier_change,
+                   edit_patterns, expand_scope, generated_globs, git_internals, graded_state, graded_tree, grading_copy,
+                   in_scope, in_write_scope, index_changes, index_entries, leaves_checkout, line_count,
+                   linked_targets, mode_changes, observed_change, outside_files, phase_leftovers, pin_grading_inputs,
+                   revert_to, snapshot, split_out_of_scope, tracked_modes, tree_numstat, tree_paths, trees_stored,
+                   unknown_authors, TreeError)
 from .checks import (CHECK_TIMEOUT_S, characterize, index_append, post_run_checks, run_check, static_findings,
                      static_runner)
 from .interfaces import python_signatures
@@ -124,9 +125,12 @@ def start_state(run_dir, repo, plan, plan_rel, phase, phase_text, who, mode, tra
     """Refuse a declared path that leaves the checkout, back up in-scope files, record plan hash, take the start tree,
     pin the grading files and take the start state (the snapshot, permission bits, index, HEAD, branch, git internals
     and outside files), then run the baseline (red run), characterization and static checks on a grading copy of the
-    phase base, so what they change in the checkout counts as the run's change. The phase base is the start tree of the
-    first of the phase's attempts since its last PASS (phase_attempts), whose surviving changes this run starts on: the
-    red run measures the code before any attempt, and grading and review cover the phase's change since then."""
+    checkout with the phase's change undone, so what they change in the checkout counts as the run's change. The phase
+    base is the start tree of the first of the phase's attempts since its last PASS (phase_attempts), whose surviving
+    changes this run starts on; grading and review cover the phase's change since then. The red run's copy holds the
+    phase base's content in the phase's write scope and in the files whose content a closing record of the phase shows
+    (phase_changes), and every other file as the checkout holds it, so the red run reads the grading files that grading
+    reads."""
     conf = conf or {}
     want = declared(phase_text)
     grading = acceptance_list(repo, plan_text(plan), want.own)
@@ -151,33 +155,42 @@ def start_state(run_dir, repo, plan, plan_rel, phase, phase_text, who, mode, tra
         die(f"cannot capture the checkout's tree before the run: {exc}")
     pins, pin_execs = pin_grading_inputs(repo, run_dir, grading, start_tree)
     attempts = phase_attempts(run_dir.parent, repo, plan_rel, phase)
-    changes, recovered, still_open, unrecorded = phase_changes(run_dir.parent, repo, attempts)
-    if still_open:
-        die(f"{', '.join(still_open)}, an earlier attempt of phase {phase} since its last PASS, is still open with no "
-            f"closing record: close it with --abort {still_open[0]}, which stops any executor of it still running and "
-            "records the changes it observes at recovery, then run the phase again")
-    if unrecorded:
-        notes.append(f"{', '.join(unrecorded)}, an earlier attempt of the phase, was aborted before --abort recorded "
-                     "the changes it observes: none of its changes count as the phase's")
-    base, lost = start_tree, []
+    try:
+        seen = phase_changes(run_dir.parent, repo, attempts, start_tree)
+    except TreeError as exc:
+        die(f"cannot compare the checkout with the trees that the phase's earlier attempts left: {exc}")
+    if seen.still_open:
+        die(f"{', '.join(seen.still_open)}, an earlier attempt of phase {phase} since its last PASS, is still open "
+            f"with no closing record: close it with --abort {seen.still_open[0]}, which stops any executor of it "
+            "still running and records the changes it observes at recovery, then run the phase again")
+    if seen.unrecorded:
+        notes.append(f"{', '.join(seen.unrecorded)}, an earlier attempt of the phase, was aborted before --abort "
+                     "recorded the changes it observes: none of its changes count as the phase's")
+    base, lost, red, kept = start_tree, [], start_tree, []
     first = attempts[0][0] if attempts else None
     if first and first["start_tree"] != start_tree and trees_stored(repo, first["start_tree"]):
         base = first["start_tree"]
         notes.append(f"phase base: the start of {first['run_id']}, the first of {len(attempts)} earlier attempt(s) "
                      "since the phase's last PASS; the red run, grading and review cover the phase's change since")
-        if recovered:
-            aborted = sorted({r for ids in recovered.values() for r in ids})
-            notes.append(f"changes observed at recovery: {', '.join(sorted(recovered))}, which --abort of "
-                         f"{', '.join(aborted)} found changed since that attempt started; who changed them is not "
-                         "known, so the review shows the ones still changed with the phase's change, and nothing asks "
-                         "to put them back")
+        # The phase's change lies in its write scope and in the files whose content a closing record of the phase
+        # shows; any other change is rejected or not the phase's. The red run measures the checkout with that change
+        # undone, so every other file, a grading file or script included, is the one that grading reads.
+        scope = {"executor": executor, "files": want.files, "grading_files": grading, "plan": plan_rel}
+        try:
+            red = revert_to(repo, start_tree, base, lambda p: in_write_scope(scope, p) or p in seen.changes)
+        except TreeError as exc:
+            die(f"cannot build the tree that the red run measures: {exc}")
+        kept = tree_paths(repo, base, red)              # named if the red run passes (refuse_green)
+        if unknown := unknown_authors(seen.recovered, seen.unmatched):
+            notes.append(f"who made the content of these files is not known: {unknown}; the review shows the ones "
+                         "still changed with the phase's change, and nothing asks to put them back")
     elif first and first["start_tree"] != start_tree:
         lost = [state["run_id"] for state, _meta in attempts]
         notes.append(f"phase base lost: the start tree of {first['run_id']}, the phase's first attempt since its last "
                      "PASS, is no longer stored (git gc prunes unreferenced objects), so the red run, grading and "
                      f"review cover this run's own change only; what the earlier attempt(s) changed "
-                     f"({earlier_change(changes, recovered) or 'nothing they recorded'}) is neither graded nor "
-                     "reviewed, and the run's review coverage and the report's Overrides say so")
+                     f"({earlier_change(seen.changes, seen.recovered, seen.unmatched) or 'nothing they recorded'}) "
+                     "is neither graded nor reviewed, and the run's review coverage and the report's Overrides say so")
     start = {"head_before": git(repo, "rev-parse", "HEAD").strip(), "branch_before": branch_of(repo),
              "index_before": index_entries(repo), "git_internals": git_internals(repo), "outside": outside_files(repo),
              "pre": snapshot(repo, track_ignored), "modes_before": tracked_modes(repo)}
@@ -190,7 +203,7 @@ def start_state(run_dir, repo, plan, plan_rel, phase, phase_text, who, mode, tra
     baseline, static_pre = [], {}
     if red_run or want.characterize or runner:            # a copy only when something runs in it
         try:
-            with grading_copy(repo, base, run_dir, pins) as work:
+            with grading_copy(repo, red, run_dir, pins) as work:
                 if red_run:
                     baseline = red_run_results(work, want)
                 if want.characterize:
@@ -210,6 +223,7 @@ def start_state(run_dir, repo, plan, plan_rel, phase, phase_text, who, mode, tra
     if char_failed:
         notes.append("characterization command failed before the change: " + "; ".join(char_failed))
     origin_branch, origin_head = fork_origin(repo)
+    named = base != start_tree or lost                  # the earlier attempts' records count only from a phase base
     state = {
         "run_id": run_dir.name, "repo": str(repo), "plan": plan_rel, "plan_hash": text_hash(plan_text(plan)),
         "ticket": revision["ticket"], "revision": revision["n"], "revision_hash": revision["hash"],
@@ -227,8 +241,8 @@ def start_state(run_dir, repo, plan, plan_rel, phase, phase_text, who, mode, tra
         **(extra or {}),
         "started": time.time(), "start_tree": start_tree, "tree_keep": keep, "phase_base": base,
         "phase_attempts": [state["run_id"] for state, _meta in attempts] if base != start_tree else [],
-        "phase_changes": changes if base != start_tree or lost else {},
-        "phase_recovered": recovered if base != start_tree or lost else {}, "phase_base_lost": lost,
+        "phase_changes": seen.changes if named else {}, "phase_recovered": seen.recovered if named else {},
+        "phase_unmatched": seen.unmatched if named else {}, "phase_base_lost": lost, "red_run_kept": kept,
     }
     write_state(run_dir, state)
     return state
@@ -534,7 +548,7 @@ def run_meta(st, repo, end):
         "changed": end.changed, "created": end.created,
         "start_tree": st["start_tree"], "candidate": end.candidate, "rejected": end.rejected,
         "phase_base": st.get("phase_base") or st["start_tree"], "phase_attempts": st.get("phase_attempts") or [],
-        "phase_changes": st.get("phase_changes") or {}, "phase_recovered": st.get("phase_recovered") or {},
+        **{key: st.get(key) or {} for key in PHASE_RECORDS},
         "phase_base_lost": st.get("phase_base_lost") or [], "end_tree": end.tree,
         "grading_files": st["grading_files"], "grading_inputs": st.get("grading_inputs") or {},
         "grading_inputs_exec": st.get("grading_inputs_exec") or {},
@@ -814,12 +828,16 @@ def print_dry_run(run_dir, repo, who, phase_text, shown, env, notes):
     print(f"prompt: {run_dir / 'prompt.txt'}")
 
 
-def refuse_green(run_dir, green):
-    """Close a run whose acceptance already passes before the change; no executor starts."""
+def refuse_green(run_dir, green, kept=()):
+    """Close a run whose acceptance already passes before the change; no executor starts. `kept`: the files that differ
+    from the phase base outside the phase's change, which the red run measured as the checkout holds them."""
+    shown = ", ".join(kept[:8]) + (f" and {len(kept) - 8} more" if len(kept) > 8 else "")
     msg = (f"NOT RUN {run_dir.name}: these acceptance commands already pass BEFORE the change: "
            f"{'; '.join(green)}. Mark each (characterization) if it guards existing behaviour, or fix the "
            f"test (TEST_DEFECT); set Baseline: pass if the whole phase preserves behaviour; --force runs "
-           f"anyway. Baseline output: {run_dir / 'baseline.txt'}")
+           f"anyway. Baseline output: {run_dir / 'baseline.txt'}"
+           + (f". The red run measured these files, which differ from the phase base outside the phase's change, as "
+              f"the checkout holds them: {shown}; check them first" if kept else ""))
     (run_dir / "report.md").write_text(msg + "\n")
     (run_dir / "aborted").write_text(f"{time.time()}\n")     # terminal, no executor verdict: the report skips it
     print(msg)
@@ -883,7 +901,7 @@ def cmd_run(args, target, phase):
                          revision=revision, extra=run_extra(gov))
         green = st.get("baseline_green_unmarked") or []
         if green and not args.force:
-            return refuse_green(run_dir, green)
+            return refuse_green(run_dir, green, st.get("red_run_kept") or [])
         if green:
             st["notes"].append("forced: acceptance already green before the change: " + "; ".join(green))
             st["baseline_forced"] = green                       # the report lists it under Overrides
@@ -1063,8 +1081,9 @@ def record_abort_change(repo, run_dir):
     """abort.json of a run that --abort closes before it wrote its meta.json, the changes observed at recovery: the
     files the checkout shows changed since the run started (its start snapshot against the checkout now, the files of
     a run beside it aside) and the tree the checkout holds. It is no closing record: a change that the owner or any
-    other process made after the run stopped looks the same, so phase_changes keeps these files apart
-    (`phase_recovered`), and a later attempt of the phase reviews them and is never rejected for them. Returns the
+    other process made after the run stopped looks the same, so phase_changes counts no file it names as the run's
+    work (`phase_recovered` while it is the newest record of the file), and a later attempt of the phase reviews those
+    files and is never rejected for them. Returns the
     files it records. A run whose state holds no start tree or start snapshot (refused or stopped before start_state
     wrote them) changed nothing and gets none. A tree that cannot be captured leaves the snapshot's files alone in
     the record."""
