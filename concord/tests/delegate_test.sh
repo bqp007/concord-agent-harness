@@ -156,14 +156,14 @@ $DP --end "$BID" --repo "$R" > "$T/out.txt" 2>&1
 line "changed in scope:" "a.py" && ! has "OUTSIDE CHECKOUT CHANGED" && ok "no stored hashes -> no OUTSIDE line (no flood of '(new)' entries)" \
   || { bad "old-state run ($BID): $(grep -o '(new)' "$T/out.txt" | wc -l | tr -d ' ') '(new)' entries"; grep '^OUTSIDE' "$T/out.txt" | cut -c1-160; }
 
-echo "== pi adapter (kit-pi): key file, offline, own agent folder, session in the run, :thinking suffix, cost"
-mkdir -p "$HOME/.config/concord-keys" "$HOME/.pi/agent"; printf 'test-key-\n   123 \n' > "$HOME/.config/concord-keys/opencode.key"    # a wrapped paste
+echo "== pi adapter (kit-pi): offline, own agent folder, session in the run, :thinking suffix, cost"
+mkdir -p "$HOME/.pi/agent"       # no OpenCode key here: the key and its proxy are keyproxy_test's
 for f in models.json models-store.json settings.json; do printf '{}\n' > "$HOME/.pi/agent/$f"; done
 cat > "$T/bin/pi" <<'PI'
 #!/bin/sh
 d=""; prev=""; for a in "$@"; do [ "$prev" = "--session-dir" ] && d="$a"; prev="$a"; done
 mkdir -p "$d" && printf '%s\n' "$@" > "$d/argv.txt"
-{ [ "$OPENCODE_API_KEY" = test-key-123 ] && echo key-ok; echo "offline=$PI_OFFLINE"; [ -f "$PI_CODING_AGENT_DIR/models.json" ] && [ -f "$PI_CODING_AGENT_DIR/models-store.json" ] && [ -f "$PI_CODING_AGENT_DIR/settings.json" ] && echo agent-ok; } > "$d/env.txt"
+{ [ -z "${OPENCODE_API_KEY+x}" ] && echo no-key; echo "offline=$PI_OFFLINE"; [ -f "$PI_CODING_AGENT_DIR/models.json" ] && [ -f "$PI_CODING_AGENT_DIR/models-store.json" ] && [ -f "$PI_CODING_AGENT_DIR/settings.json" ] && echo agent-ok; } > "$d/env.txt"
 printf '{"type":"message","message":{"role":"assistant","usage":{"input":100,"output":20,"cacheRead":5,"cacheWrite":0,"totalTokens":125,"cost":{"input":0.01,"output":0.0023,"cacheRead":0,"cacheWrite":0,"total":0.0123}}}}\n' > "$d/s.jsonl"
 [ -z "${FAKE_USAGE:-}" ] || printf '%s\n' "$FAKE_USAGE" >> "$d/s.jsonl"
 sh -c "${FAKE_ACTIONS:-true}"
@@ -203,16 +203,24 @@ newrepo; FAKE_ACTIONS="echo 'y = 9' >> a.py" $DP 1 --plan PLAN_T.md --via pi --m
 X="$R/.git/concord/$(rid)"; S="$X/pi"
 grep -qxF "opencode-go/x:high" "$S/argv.txt" 2>/dev/null && [ -L "$S" ] && grep -qxF -- "$(readlink "$S")" "$S/argv.txt" && ! grep -qx -- "--no-session" "$S/argv.txt" \
   && ok "pi gets --model provider/id:high and a --session-dir outside the run folder that <run>/pi links to" || { bad "pi argv rc=$RC"; cat "$S/argv.txt" 2>/dev/null | head -20; tail -3 "$T/out.txt"; }
-[ "$(tr '\n' ' ' < "$S/env.txt" 2>/dev/null)" = "key-ok offline=1 agent-ok " ] && ! grep -rqF test-key-123 "$X" \
-  && ok "pi gets the key file's key, PI_OFFLINE=1 and its own agent folder with models.json; the run folder never holds the key" \
-  || { bad "pi env: $(tr '\n' ' ' < "$S/env.txt" 2>/dev/null)"; grep -rlF test-key-123 "$X"; }
+[ "$(tr '\n' ' ' < "$S/env.txt" 2>/dev/null)" = "no-key offline=1 agent-ok " ] \
+  && ok "pi without an OpenCode key runs as before: no OPENCODE_API_KEY, PI_OFFLINE=1 and its own agent folder with models.json" \
+  || bad "pi env: $(tr '\n' ' ' < "$S/env.txt" 2>/dev/null)"
 grep -qF '$0.0123' "$X/report.md" "$T/out.txt" 2>/dev/null && ok "the report shows the pi session's cost" || { bad "pi cost"; grep -iE 'cost|token' "$X/report.md" | head -3; }
-unit "a failed pi run's bare lines are errors, a passed pi run's answer never is; OpenCode counts only Error: lines; another provider on pi is billed on pi's own login" <<'EOF'
+unit "a failed pi run's bare lines are errors, a passed pi run's answer never is; pi's own transport errors are whole messages; OpenCode counts only Error: lines; another provider on pi is billed on pi's own login" <<'EOF'
 import sys
 from concordlib.executors import billing, review_refusals, transport_error
 limit = "Free usage limit reached. Free models work in OpenCode"
 assert review_refusals(limit, "pi", 1) and transport_error("fetch failed", "pi", 1), "bare lines of a failed pi run"
 assert not review_refusals(f"429: {limit}\nError: {limit}", "pi", 0) and not transport_error("Error: fetch failed", "pi", 0), "pi answer"
+# what pi 0.85 prints once its own retries run out: refused or unreachable, timed out, the stream cut mid-answer, and
+# the key proxy's 502 when the model endpoint does not answer it
+for said in ("Connection error.", "Request timed out.", "terminated",
+             "502 concord key proxy: the model endpoint did not answer (ConnectionRefusedError)\n"):
+    assert transport_error(said, "pi", 1), said
+    assert not transport_error(said, "pi", 0), f"a passed pi run's answer: {said}"
+for said in ("The worker terminated before the reply.", "400 Model not found: opencode-go/x"):
+    assert not transport_error(said, "pi", 1), f"not a dropped connection: {said}"
 assert review_refusals("Error: " + limit) and not review_refusals("429: " + limit), "OpenCode: only Error: lines"
 assert "own login" in billing("pi", "github-copilot/gpt-5"), billing("pi", "github-copilot/gpt-5")
 EOF
@@ -222,6 +230,12 @@ MJ=$(python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); print(bool(
 [ $RC -eq 9 ] && has "PROVIDER LIMIT" && [ "$MJ" = "False 0" ] \
   && ok "a pi review that fails with a bare provider limit is a refusal (exit 9, nothing recorded: no review field or entry on the run)" \
   || { bad "pi review refusal rc=$RC meta='$MJ'"; tail -4 "$T/out.txt"; }
+rm -f "$T/dropped"
+CONCORD_TRANSPORT_WAIT_S=0 FAKE_ACTIONS='if [ -f "$T/dropped" ]; then cat "$T/clean.txt"; else : > "$T/dropped"; echo "Connection error." >&2; exit 1; fi' \
+  $DP --review "$(basename "$X")" --via pi --model opencode-go/x --repo "$R" > "$T/out.txt" 2>&1; RC=$?
+[ $RC -eq 0 ] && has "connection dropped during the review; rerunning the same prompt (1/2)" && has "verdict CLEAN, blockers 0)" \
+  && ok "a pi review whose model call drops (pi prints Connection error.) is rerun on the same prompt, and the rerun's answer counts" \
+  || { bad "pi transport retry rc=$RC"; tail -5 "$T/out.txt"; }
 
 echo "== model names: the harness and the billing (Zen free models answer pi with 429, so they stay on OpenCode)"
 printf 'zz-free = opencode opencode/zz-free#high\nzz-go, zz = pi opencode-go/zz#high\n' >> "$T/concord/models.conf"

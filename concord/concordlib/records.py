@@ -24,6 +24,12 @@ def read_json(path):
     return None
 
 
+def run_executed(run_dir, st):
+    """Whether a run may have changed its checkout: a session run past its registration, or an executor run whose
+    launch record exists. A run refused or stopped before its executor started changed nothing."""
+    return not st.get("registering") and (st.get("mode") == "session" or (Path(run_dir) / "launch.json").exists())
+
+
 def run_records(root, name="meta.json", pattern="*"):
     """[(run folder, record)] of the folders of `root` that match `pattern` and hold a readable `name`, by name."""
     found = ((path.parent, read_json(path)) for path in sorted(Path(root).glob(f"{pattern}/{name}")))

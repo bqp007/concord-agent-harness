@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 from .plan import governed, parse_files, phase_key, phase_spans
-from .records import read_json, read_jsonl, run_records
+from .records import read_json, read_jsonl, run_executed, run_records
 from .rules import committed, derive as _derive, phase_run_folder, phase_states, scope_line, stale_reason, superseded
 from .base import _trim, die, extract_phase, git_dir, repo_root, runs_root, test_pause, ticket_id, write_atomic
 from .executors import ANSI
@@ -522,12 +522,6 @@ def fork_governed_runs(repo, since):
                    if phase_run_folder(run.name) and st.get("repo") == str(repo) and st.get("assignment")
                    and st.get("ticket") and (st.get("started") or 0) >= since),
                   key=lambda r: r[1].get("started") or 0)
-
-
-def run_executed(run_dir, st):
-    """Whether a run may have changed its checkout: a session run past its registration, or an executor run whose
-    launch record exists. A run refused or stopped before its executor started changed nothing."""
-    return not st.get("registering") and (st.get("mode") == "session" or (Path(run_dir) / "launch.json").exists())
 
 
 def run_passed(run_dir):

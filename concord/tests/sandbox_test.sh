@@ -142,7 +142,8 @@ fi
 fi
 
 if sel E; then echo "== E. the executor's environment is an allow-list"
-printf '#!/bin/sh\nenv > "$T/seen_qwen"\n' > "$T/bin/qwen"; printf '#!/bin/sh\nenv > "$T/seen_pi"\n' > "$T/bin/pi"; chmod +x "$T/bin/qwen" "$T/bin/pi"
+# each stub also changes a.py: a PASS needs a change, since the phase's acceptance is not marked (characterization)
+printf '#!/bin/sh\nenv > "$T/seen_qwen"\necho "# q" >> a.py\n' > "$T/bin/qwen"; printf '#!/bin/sh\nenv > "$T/seen_pi"\necho "# q" >> a.py\n' > "$T/bin/pi"; chmod +x "$T/bin/qwen" "$T/bin/pi"
 AWS_SECRET_ACCESS_KEY=leak-aws-7 MY_PRIVATE_TOKEN=leak-tok-8 LC_ALL=C XDG_CACHE_HOME="$T/xdg" \
   $DP 1 --plan PLAN_OC.md --via qwen --model fake/m --no-baseline --repo "$R" > "$T/out.txt" 2>&1
 grep -q '^DELEGATE RESULT' "$T/out.txt" && [ -f "$T/seen_qwen" ] || setup_failed "the qwen run did not start" "$T/out.txt"

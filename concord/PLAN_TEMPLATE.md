@@ -6,8 +6,20 @@ Tests: +<A>/−<D> lines
 Done when: <the result and the command or number showing it>
 Ship: <PR to <branch>, or no PR and why>
 
+## Ticket
+```text
+<the ticket as the owner gave it, verbatim; a longer fence, such as ````text, when the ticket holds a fence>
+```
+
+## Settled
+- <the question>: <the owner's answer, in the owner's words> (or "none")
+
+## Defaults taken
+- <the choice>: <the default>. Alternatives: <the other outcomes>. Evidence: <what supports each, with its
+  citation>. Source: <owner | evidence <citation> | planner default> (or "none")
+
 ## Open questions
-- Q1 <what the code cannot settle, or "none">
+- Q1 <a question that no phase depends on, or "none">
 
 ## Design
 - <the change by workflow stage, one line each>
@@ -49,7 +61,7 @@ Decisions: <choices not to revisit>
 Acceptance:
 - `pytest tests/test_module.py -q`
 - `pytest tests/test_existing.py -q` (characterization)
-- `git diff --quiet HEAD -- include/` (characterization: only Files change)
+- `git diff --quiet HEAD -- include/` (characterization: no phase changes include/)
 Out of scope: <tempting edits>
 
 ## Passes
@@ -65,6 +77,16 @@ ETA: <N> min, lands at <hh:mm> local
 - <settled decisions, what the investigation learned>
 
 <!--
+- The ticket record (`## Ticket`, `## Settled`, `## Defaults taken`) is approved text: the executor, the verifier and
+  the reviewers read it from the approved revision, whole. `## Ticket` holds the ticket verbatim in a code fence, so
+  that its own headings stay in it: a ticket outside a fence ends at its first `## ` heading, which every plan reader
+  then takes for part of the plan. `## Settled` holds the owner's answers, and `## Defaults taken` each consequential
+  choice that no answer settles, with its alternatives, the evidence for each and its `Source:`. The ticket and the
+  owner's answers bind first, then public interfaces, real callers and pre-change tests, then the plan, which sets the
+  scope and the order; a planner default carries no owner authority. `## Open questions` is prose outside the approved
+  text, which none of them reads: a choice that a phase depends on goes in `## Defaults taken`. `--lint` prints a
+  PLAN LINT line for a plan with no `## Ticket`, for a ticket outside a fence and for a default with no `Source:`.
+  No one after the planner sees the owner's original, so the planner's copy is the ticket that binds.
 - The schedule (`## Passes`) and its diagram: `/concord:run` §4. The planner writes `Size:` and `After:`, never
   minutes; `--estimate` turns them and the run ledger into minutes. `After:` names only a real wait, with its reason. `After:` and `Executor:` are scheduling advice:
   no run checks that the phases it waits for passed or that its executor is the one named.
@@ -89,7 +111,9 @@ ETA: <N> min, lands at <hh:mm> local
   method is the executor's, and an assisted executor (not in models.conf `frontier`) gets it as `Steps:` too. `Steps:` is
   optional and binds executor and reviewer: for a frontier executor write it only for operations that must
   happen, or must happen in that order (readers accept both formats before a writer uses the new one). The `Steps:` of
-  an approved plan stay required, in their order.
+  an approved plan stay required, in their order. A `Decisions:` clause that fixes an internal method needs a cited
+  source (the ticket, a public interface, a real caller or a pre-change test); a planner default goes in `Notes:` as
+  a hint.
 - Split: a ticket whose parts can land and be reviewed apart gets a `## Split` table instead of phases,
   `| Child | Done when | Files | Interface it gives the others | After |`, one row per child ticket. It is verified
   and approved once; each child then gets its own plan and run (`/concord:run`, "A large ticket").
@@ -105,7 +129,10 @@ ETA: <N> min, lands at <hh:mm> local
   that check behaviour, not wiring, tell right from plausible wrong code, and fail on the untouched code (red run) unless marked `(characterization)`. A
   behaviour-preserving phase sets `Baseline: pass`, optionally `Characterize: <command>` (output diffed before and
   after). Acceptance leaves the checkout as it found it (exit 7 otherwise): output goes to ignored paths or to
-  cache output (built-in names and the `generated` setting).
+  cache output (built-in names and the `generated` setting). The ticket's changes stay uncommitted, so a check that
+  needs paths unchanged (`git diff --quiet HEAD -- <paths>`) names only paths that no phase up to its own changes;
+  one that covers a tracked file of such a phase's `Files:` fails on correct work: `--lint` prints an ACCEPTANCE
+  CONFLICT line for it and `--plan-verdict` records no APPROVE.
 - Test plan: the rows and actions follow the `concord:lean-testing` skill, within its budget of new cases per behaviour
   (low 1, medium 2, high 4 by the phase's Risk); `--lint` flags a `Tests:` estimate above half of `Size:`. `Tests:` is a planning estimate: the report
   prints it beside the actual test lines and it decides nothing. Home names the test file: an executor phase that changes a Home file its Files: does

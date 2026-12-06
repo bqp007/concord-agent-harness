@@ -9,13 +9,14 @@ import signal
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 from . import records
 from .records import pr_key, RecordError
 from .rules import _flat, phase_run_folder
 from .base import die, file_lock, git_dir, pid_alive, runs_root, test_pause, write_atomic
 from .executors import norm
-from .tree import in_scope
+from .tree import files_as_left, in_scope, observed_change
 
 
 def lock_holders(lock):
@@ -539,6 +540,58 @@ def latest_run(repo, want="any"):
 
     runs = sorted(filter(fits, runs_root(repo, make=False).glob("*")), key=created_at)
     return runs[-1] if runs else None
+
+
+def phase_attempts(root, repo, plan_rel, phase):
+    """[(state, meta)] of this checkout's runs of the plan's phase that started after the phase's newest PASS verdict,
+    oldest first: the attempts whose surviving changes the phase's next run starts on. A run that started before that
+    verdict is the PASS's to account for, since the candidate it judged holds what the run left. A run without a
+    meta.json (aborted, or still open) counts, since what it changed may still be in the checkout; a run refused or
+    stopped before its executor started (run_executed), dry runs, lints and reviews are no attempts."""
+    runs = []
+    for run, state in records.run_records(root, "state.json"):
+        if (phase_run_folder(run.name) and state.get("start_tree") and state.get("repo") == str(repo)
+                and state.get("plan") == plan_rel and str(state.get("phase")) == str(phase)
+                and records.run_executed(run, state)):
+            runs.append((state, records.read_json(run / "meta.json") or {}))
+    runs.sort(key=lambda sm: sm[0].get("started") or 0)
+    since = max((meta.get("verdict_at") or state.get("started") or 0 for state, meta in runs
+                 if meta.get("verdict") == "PASS"), default=None)
+    return [(state, meta) for state, meta in runs if since is None or (state.get("started") or 0) > since]
+
+
+def phase_changes(root, repo, attempts, tree):
+    """What the phase's earlier `attempts` (phase_attempts, oldest first) were seen to change, read against `tree`, the
+    checkout as a new run starts. Each attempt leaves one record: its closing record (meta.json) or, for an attempt
+    that --abort closed without one, the changes that --abort observed at recovery (abort.json), which compare the
+    checkout then with the attempt's start, so a change that the owner or any other process made after the attempt
+    stopped looks the same. For each file the newest record that names it (observed_change) decides, and the files go
+    into three maps of {file: [run ids of the newest records that name it]}:
+    changes: that record is a closing record, and `tree` holds the file as the last of those runs left it, so its
+    content is the attempts' work; recovered: that record is the changes observed at recovery; unmatched: that record
+    is a closing record, but `tree` does not hold the file as that run left it (the file changed afterwards, or git no
+    longer stores the tree it left). Recovered and unmatched files show what changed, not who made their content.
+    Still open: the attempts with neither record and no aborted marker, whose change nobody has observed yet.
+    Unrecorded: the attempts aborted before --abort recorded the changes it observes. No run's declared Files: count:
+    they say what a run may change, not what it changed, and a run refused before its executor started changed
+    nothing. Raises TreeError when git fails."""
+    newest, still_open, unrecorded = {}, [], []          # file: (closing?, run ids, the tree the newest of them left)
+    for state, meta in attempts:
+        run_id, run = state["run_id"], Path(root) / state["run_id"]
+        record = meta or records.read_json(run / "abort.json")
+        if not record:
+            (unrecorded if (run / "aborted").exists() else still_open).append(run_id)
+            continue
+        closing, left = bool(meta), meta.get("end_tree") or meta.get("candidate")
+        for path in observed_change(repo, record):
+            was, ids, _left = newest.get(path, (closing, [], None))
+            newest[path] = (closing, (ids if was == closing else []) + [run_id], left)
+    held = files_as_left(repo, tree, {p: left for p, (closing, _ids, left) in newest.items() if closing})
+    pick = lambda keep: {p: ids for p, (closing, ids, _left) in newest.items() if keep(closing, p in held)}
+    return SimpleNamespace(changes=pick(lambda closing, as_left: closing and as_left),
+                           recovered=pick(lambda closing, _as_left: not closing),
+                           unmatched=pick(lambda closing, as_left: closing and not as_left),
+                           still_open=still_open, unrecorded=unrecorded)
 
 
 def find_run(repo, run_id, want="any"):

@@ -27,7 +27,8 @@ FULL = (RUN_ALL, PACKAGE, DEMO)
 # superseded assignment in verdicts, report and wt.py are govern_steer's. The tier lint lives in
 # executors (plan_dispatch), the signature gate in checks and verdicts (guards section T).
 MODULE_SUITES = {
-    "executors": ("delegate", "sandbox", "plan_dispatch"),
+    "executors": ("delegate", "sandbox", "plan_dispatch", "keyproxy"),
+    "keyproxy": ("keyproxy", "delegate", "sandbox"),
     "checks": ("testquality", "papers", "run_lifecycle", "guards"),
     "interfaces": ("guards", "run_lifecycle"),
     "verdicts": ("papers", "grading_state", "run_lifecycle", "worktree", "govern_steer", "guards"),

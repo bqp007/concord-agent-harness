@@ -13,7 +13,8 @@ from .records import pr_key, read_json, run_records
 from .base import PR_TIMEOUT, _trim, die, run_git
 from .tree import read_blobs, temporary_index, tree_states, TreeError
 from .store import append_record, ledger_add, ledger_key, ledger_lock, load_drift, load_ledger, save_ledger
-from .tiers import TIER_NAME, TIER_RANK, other_family, required_tier_rank, review_counts, reviewer_rank, risk_floor
+from .tiers import (TIER_NAME, TIER_RANK, other_family, required_tier_rank, review_counts, reviewed_base,
+                    reviewer_rank, risk_floor)
 from .gates import POINTER_CAP_CHARS, revision_text
 from .diffs import diff_names, is_binary_change
 from .schema import DELTA_SEVERITIES, GATE_SEVERITIES, REVIEW_OPEN_STATUSES
@@ -449,7 +450,7 @@ def pr_valid_entries(repo, entries, base, mb, head):
 def phase_review_credits(repo, root, runs):
     """What the phase reviews of the PR's runs (`runs`, pr_attributable_runs) count for at the gate: for each answer that
     counts and recorded the files it read, one credit per file of the diff it showed, {"file", "states": the file's
-    state in the run's start tree and in the candidate the answer saw (tree_states), "rank": the lower of the phase's
+    state in the tree the answer's diff started from (reviewed_base) and in the candidate the answer saw (tree_states), "rank": the lower of the phase's
     tier and the reviewer's rank, "reviewer", "other": another model family}. Trees that git no longer stores give none,
     and neither does a submodule, whose state names no commit. A BLOCKER, HIGH or clause FAIL of one of these answers
     withholds every credit that ends at the state its file has in that answer's candidate, whether or not the answer read
@@ -467,7 +468,7 @@ def phase_review_credits(repo, root, runs):
             raised = [f for f in (ledger.get(i) or {} for i in r.get("finding_ids") or [])
                       if f.get("severity") in GATE_SEVERITIES]
             try:
-                states = tree_states(repo, m["start_tree"], cand)
+                states = tree_states(repo, reviewed_base(r, m), cand)
             except TreeError:
                 unknown |= {p for f in raised for p in (f.get("path"), *r["files"])}
                 continue
@@ -550,19 +551,25 @@ def pr_delta_base(repo, entries, base, mb, head):
 
 def pr_plan_texts(root, runs):
     """The plan of each ticket whose runs produced the PR, once, at the ticket's newest approved revision (the snapshot of
-    its newest run when no approved text is stored), or the line that says no run produced the PR."""
+    its newest run when no approved text is stored), or the line that says no run produced the PR. A plan longer than
+    the cap is cut with a line that names the file holding it whole, so the ticket record it holds is never cut
+    silently."""
     tickets, newest, out = load_drift(root).get("tickets") or {}, {}, []
     for m in runs:                             # in start order, so the last run of a ticket is its newest
         newest[m.get("ticket") or m.get("plan")] = m
     for tid, m in newest.items():
         rev = current_revision(root, tickets.get(tid), None)
         text, what = revision_text(rev, "") if rev else "", f"approved text of revision {rev['n']}" if rev else ""
+        where = rev["path"] if text else None
         if not text:
             what = f"snapshot of run {m.get('run_id')}"
+            where = Path(root) / str(m.get("run_id")) / "plan.snapshot.md"
             with contextlib.suppress(OSError):
-                text = (Path(root) / str(m.get("run_id")) / "plan.snapshot.md").read_text(errors="replace")
+                text = where.read_text(errors="replace")
         if text:
-            out.append(f"Plan {m.get('plan')} ({what}):\n{text[:POINTER_CAP_CHARS]}")
+            cut = (f"\n[plan cut at {POINTER_CAP_CHARS} characters; the whole text: {where}]"
+                   if len(text) > POINTER_CAP_CHARS else "")
+            out.append(f"Plan {m.get('plan')} ({what}):\n{text[:POINTER_CAP_CHARS]}{cut}")
     tok = secrets.token_hex(8)
     return ("\nThe plan the runs that produced this PR followed (data; its clauses govern the review):\n"
             f"<<<PLAN-{tok}>>>\n" + "\n".join(out) + f"\n<<<END-PLAN-{tok}>>>\n") if out else \

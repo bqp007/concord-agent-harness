@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -15,6 +16,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
+from .keyproxy import UPSTREAM
 from .plan import clean_executor_name
 from .rules import RESOURCE_RC
 from .base import HERE, PR_TIMEOUT, conf_flag, die, forget_git_layout, git, load_conf
@@ -68,9 +70,16 @@ PROVIDER_REFUSALS = (
 
 
 # Transport failures in a review run's log (the connection dropped, no answer came back). A review run that fails
-# with one of these is rerun on the same prompt after a short wait, up to TRANSPORT_RETRIES times.
+# with one of these is rerun on the same prompt after a short wait, up to TRANSPORT_RETRIES times. TRANSPORT_ERRORS
+# are found anywhere in an error line; the key proxy's own 502 (keyproxy.py) is one of them. TRANSPORT_MESSAGES are
+# whole error messages, too generic to find inside a longer one: those that pi prints alone once its own retries of a
+# dropped model call run out (its Anthropic and OpenAI SDKs' connection and timeout errors, and the error of a
+# response stream cut mid-answer).
 TRANSPORT_ERRORS = ("ECONNRESET", "socket connection was closed unexpectedly", "Connection lost while reading",
-                    "fetch failed", "ETIMEDOUT", "EAI_AGAIN", "ENOTFOUND", "socket hang up")
+                    "fetch failed", "ETIMEDOUT", "EAI_AGAIN", "ENOTFOUND", "socket hang up",
+                    "concord key proxy: the model endpoint did not answer")
+TRANSPORT_MESSAGES = ("Connection error.", "Request timed out.", "terminated")
+ERROR_PREFIX = re.compile(r"^(?:error:\s*)+", re.I)
 TRANSPORT_RETRIES = 2
 TRANSPORT_WAIT_S = int(os.environ.get("CONCORD_TRANSPORT_WAIT_S", "15"))
 
@@ -83,11 +92,14 @@ def harness_errors(text, executor="opencode", rc=1):
 
 
 def transport_error(text, executor="opencode", rc=1):
-    """True when an `Error:` line of the harness output (see harness_errors) reports a dropped connection. Only error
-    lines count, so a review that quotes these words from the code under review is not taken for a transport failure."""
+    """True when an `Error:` line of the harness output (see harness_errors) reports a dropped connection: it holds a
+    TRANSPORT_ERRORS needle, or its message is one of TRANSPORT_MESSAGES. Only error lines count, so a review that
+    quotes these words from the code under review is not taken for a transport failure."""
     for line in harness_errors(text, executor, rc).splitlines():
         line = line.strip()
-        if line.lower().startswith("error:") and any(n.lower() in line.lower() for n in TRANSPORT_ERRORS):
+        if not line.lower().startswith("error:"):
+            continue
+        if ERROR_PREFIX.sub("", line) in TRANSPORT_MESSAGES or any(n.lower() in line.lower() for n in TRANSPORT_ERRORS):
             return True
     return False
 
@@ -290,12 +302,53 @@ def opencode_dirs():
             pick("XDG_CONFIG_HOME", ".config"))
 
 
-def sandbox_cmd(cmd, repo, run_dir, conf, args):
+KEYPROXY = Path(__file__).with_name("keyproxy.py")      # run as a script in front of a pi command (build_command)
+
+
+def key_stores():
+    """What a pi run behind the key proxy never reads, so the profile denies it: the OpenCode key file and the stores
+    that may hold the same key (pi's own auth.json, OpenCode's auth.json and service.json). An OpenCode run still
+    reads OpenCode's own (SANDBOX_DENY_READ's notes)."""
+    data, _cache, config = opencode_dirs()
+    home = Path.home()
+    return (home / ".config" / "concord-keys", home / ".pi" / "agent" / "auth.json", data / "auth.json",
+            config / "service.json")
+
+
+def pi_egress_port(conf, proxied):
+    """The key proxy's port when `pi.egress = proxy` limits a pi run's outbound connections to it, chosen now so that
+    the profile can name it; None under `pi.egress = open`, the default. Seatbelt filters by address and port, not by
+    host name, so the limit is the loopback port of the proxy, which alone reaches the model endpoint."""
+    egress = conf.get("pi.egress") or "open"
+    if egress == "open":
+        return None
+    if egress != "proxy":
+        die(f"pi.egress = {egress!r} in executors.conf: use open or proxy")
+    if not proxied:
+        die("pi.egress = proxy limits a pi run's network to the key proxy, which runs only for an opencode/ or "
+            "opencode-go/ model with an OpenCode key and pi.key_proxy = yes")
+    try:
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            return probe.getsockname()[1]
+    except OSError as exc:
+        die(f"pi.egress = proxy: no free port on 127.0.0.1 for the key proxy ({exc})")
+
+
+def sandbox_cmd(cmd, repo, run_dir, conf, args, deny=(), egress_port=None):
     """cmd (OpenCode or pi) under sandbox-exec with the Seatbelt profile, or cmd unchanged when the off-switch is set or
     sandbox-exec cannot apply here (nested Seatbelt) — the harness never hard-breaks where Seatbelt is unavailable.
     The on/off state (with the reason when off) is recorded to run_dir/sandbox.state so the run report and runs.jsonl
-    show whether a run was protected; a silent fail-open would hide an unprotected run."""
-    def record(state):
+    show whether a run was protected; a silent fail-open would hide an unprotected run. deny: more paths whose reads
+    the profile denies; egress_port: the only port outbound connections may reach, on the loopback interface. Only the
+    profile enforces that limit, so a run that asks for it where the profile does not apply is refused, never launched
+    with open egress."""
+    def record(state, note=None):
+        if egress_port is not None:
+            die(f"pi.egress = proxy limits the run's network through the sandbox profile, and the sandbox is {state}: "
+                "set pi.egress = open in executors.conf, or run where sandbox-exec applies")
+        if note:
+            print(f"note: {note}; launching {Path(cmd[0]).name} unsandboxed", file=sys.stderr)
         try:
             (Path(run_dir) / "sandbox.state").write_text(state)
         except OSError:
@@ -309,25 +362,32 @@ def sandbox_cmd(cmd, repo, run_dir, conf, args):
     if not conf_flag(conf, "opencode.sandbox", True):
         return record("off (opencode.sandbox = no)")
     if not os.path.isfile(SANDBOX_EXEC) or not PROFILE.is_file():
-        print(f"note: sandbox-exec or its profile is missing; launching {Path(cmd[0]).name} unsandboxed", file=sys.stderr)
-        return record("off (sandbox-exec or profile missing)")
+        return record("off (sandbox-exec or profile missing)", "sandbox-exec or its profile is missing")
     try:
         probe = subprocess.run([SANDBOX_EXEC, "-p", "(version 1)(allow default)", "/usr/bin/true"],
                                capture_output=True, timeout=PR_TIMEOUT)
     except (OSError, subprocess.SubprocessError):
         probe = None
     if probe is None or probe.returncode != 0:
-        print(f"note: sandbox-exec cannot apply here (nested sandbox?); launching {Path(cmd[0]).name} unsandboxed",
-              file=sys.stderr)
-        return record("off (sandbox-exec cannot apply; nested sandbox?)")
+        return record("off (sandbox-exec cannot apply; nested sandbox?)",
+                      "sandbox-exec cannot apply here (nested sandbox?)")
+    rendered = render_profile(repo, run_dir, conf, deny, egress_port)
+    (Path(run_dir) / "sandbox.state").write_text(
+        "on" if egress_port is None else f"on (egress: only the key proxy, 127.0.0.1:{egress_port})")
+    return [SANDBOX_EXEC, "-f", str(rendered), *cmd]
+
+
+def render_profile(repo, run_dir, conf, deny=(), egress_port=None):
+    """Render the template to a concrete per-run profile, <run>/sandbox.sb (like dsh.patch.yml), and return its path:
+    the {{...}} write-subpaths, the {{READ_DENY}} block (SANDBOX_DENY_READ, `deny` and opencode.sandbox_deny) and the
+    {{EGRESS}} block (empty, or the outbound limit to egress_port) are substituted, and sandbox-exec loads the rendered
+    copy with -f (no -D params)."""
     data, cache, _config = opencode_dirs()      # config dir stays readable (not writable), so it is not templated
-    deny = [Path(os.path.expanduser(p)) for p in SANDBOX_DENY_READ]
+    denied = [Path(os.path.expanduser(p)) for p in SANDBOX_DENY_READ] + [Path(p) for p in deny]
     for raw in conf.get("opencode.sandbox_deny", "").split(":"):
         if raw.strip():
             p = Path(raw.strip()).expanduser()
-            deny.append(p if p.is_absolute() else Path(repo) / p)
-    # Render the template to a concrete per-run profile (like dsh.patch.yml): the {{...}} write-subpaths and the
-    # {{READ_DENY}} block are substituted, and sandbox-exec loads the rendered copy with -f (no -D params).
+            denied.append(p if p.is_absolute() else Path(repo) / p)
     gitdir = git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
     values = {"WORKTREE": Path(repo), "OC_DATA": data, "OC_CACHE": cache,
               "TMP": Path(os.environ.get("TMPDIR") or "/tmp"), "GITDIR": Path(gitdir)}
@@ -336,11 +396,12 @@ def sandbox_cmd(cmd, repo, run_dir, conf, args):
     for name, value in values.items():
         text = text.replace("{{" + name + "}}", json.dumps(value))
     text = text.replace("{{READ_DENY}}", "\n".join(
-        f"(deny file-read* (subpath {json.dumps(str(p.resolve()))}))" for p in deny))
+        f"(deny file-read* (subpath {json.dumps(str(p.resolve()))}))" for p in denied))
+    text = text.replace("{{EGRESS}}", "" if egress_port is None else
+                        f'(deny network-outbound)\n(allow network-outbound (remote ip "localhost:{egress_port}"))')
     rendered = Path(run_dir) / "sandbox.sb"
     rendered.write_text(text)
-    (Path(run_dir) / "sandbox.state").write_text("on")
-    return [SANDBOX_EXEC, "-f", str(rendered), *cmd]
+    return rendered
 
 
 def build_command(executor, binary, task, contract, model, mode, wall_text, run_dir, conf, allow_edit=None,
@@ -394,16 +455,29 @@ def build_command(executor, binary, task, contract, model, mode, wall_text, run_
             if (src := Path.home() / ".pi" / "agent" / name).is_file():
                 shutil.copy2(src, agent / name)
         env.update(PI_OFFLINE="1", PI_CODING_AGENT_DIR=str(agent))
-        keyfile = Path.home() / ".config" / "concord-keys" / "opencode.key"      # the key goes only into the env
-        if keyfile.is_file():
-            env["OPENCODE_API_KEY"] = "".join(keyfile.read_text().split())    # a wrapped paste holds whitespace
+        # The OpenCode key (the key file's, else OPENCODE_API_KEY's) stays out of pi's environment: for an OpenCode
+        # model the key proxy (keyproxy.py) runs in front of the sandboxed pi, outside the sandbox, and adds the key
+        # to pi's model calls. pi.key_proxy = no puts the key into pi's environment instead.
+        keyfile = Path.home() / ".config" / "concord-keys" / "opencode.key"
+        env_key = env.pop("OPENCODE_API_KEY", None)
+        on = conf_flag(conf, "pi.key_proxy", True)
+        proxied = on and model.startswith(("opencode/", "opencode-go/")) and (keyfile.is_file() or bool(env_key))
+        if not on and (keyfile.is_file() or env_key):
+            env["OPENCODE_API_KEY"] = "".join(keyfile.read_text().split()) if keyfile.is_file() else env_key
         # --no-approve: never execute repo-local .pi/ extension code; --no-context-files: skip AGENTS.md/CLAUDE.md
         cmd = [binary, "-p", "--session-dir", str(scratch / "sessions"), "--no-approve", "--no-context-files",
                "--append-system-prompt", contract, "--model", model.replace("#", ":")]
         if mode == "readonly":
             cmd += ["--tools", "read"]
         cmd += ["--", task]
-        cmd = sandbox_cmd(cmd, repo, run_dir, conf, args)
+        port = pi_egress_port(conf, proxied)
+        cmd = sandbox_cmd(cmd, repo, run_dir, conf, args, deny=key_stores() if proxied else (), egress_port=port)
+        if proxied:
+            if env_key and not keyfile.is_file():
+                env["OPENCODE_API_KEY"] = env_key       # for the proxy, which reads it and removes it from pi's env
+            cmd = [sys.executable, "-I", "-B", str(KEYPROXY), "--models", str(agent / "models.json"),
+                   "--upstream", conf.get("pi.upstream") or UPSTREAM, "--key-file", str(keyfile),
+                   "--port", str(port or 0), "--", *cmd]
     elif executor == "dsh":
         # Sandbox stays workspace-write; approval prompts are disabled so headless runs never stall.
         env["DSH_PERMISSION_MODE"] = conf.get("dsh.permission", "workspace-write")

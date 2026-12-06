@@ -59,7 +59,7 @@ printf '#!/bin/sh\n%s\n' "$WORKER" > "$T/bin/qwen"
 printf '#!/bin/sh\nd=""; prev=""; for a in "$@"; do [ "$prev" = "--session-dir" ] && d="$a"; prev="$a"; done\n[ -z "$d" ] || mkdir -p "$d"\n%s\n' \
   "$WORKER" > "$T/bin/pi"
 chmod +x "$T/bin/qwen" "$T/bin/pi"
-mkdir -p "$T/home/.config/concord-keys" "$T/home/.pi/agent"; printf 'test-key\n' > "$T/home/.config/concord-keys/opencode.key"
+mkdir -p "$T/home/.pi/agent"      # no OpenCode key: a keyed pi run starts the key proxy, which needs local port binding
 for f in models.json models-store.json settings.json; do printf '{}\n' > "$T/home/.pi/agent/$f"; done
 for v in $(env | sed -n 's/^\(CMUX[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done   # the channel reason must not see a real cmux
 PY="$(command -v python3)"
@@ -474,6 +474,9 @@ $DP --abort "$BP" --repo "$W" > /dev/null 2>&1
 $DP --begin 2 --label implementer --plan PLAN_G.md --repo "$W" > "$T/out.txt" 2>&1; BI=$(bid); sts "$W" "$SD" "$T/sts.bi.json"
 $DP --abort "$BI" --repo "$W" > /dev/null 2>&1
 FAKE_FILE=c1.txt FAKE_TAG=spi $DP 2 --plan PLAN_G.md --via pi --model opencode-go/x#high --no-baseline --repo "$W" > "$T/out.txt" 2>&1; RPI=$(rid)
+# the pi run's change is accepted, so the next run of phase 2 starts after that PASS and its red run finds the acceptance
+# already passing (exit 6); before the PASS, its red run would measure the phase base, the code before the pi run
+$DP --verdict "$RPI" PASS --repo "$W" > "$T/v.txt" 2>&1 || setup_failed "PASS of the pi run $RPI" "$T/v.txt"
 FAKE_FILE=c1.txt FAKE_TAG=sg $DP 2 --plan PLAN_G.md --via qwen --model fake/m --repo "$W" > "$T/out.txt" 2>&1; RCG=$?; RG=$(nrid)
 conf 'disk_floor_gib = 1000000'
 FAKE_FILE=c1.txt FAKE_TAG=sd $DP 2 --plan PLAN_G.md --via qwen --model fake/m --no-baseline --repo "$W" > "$T/out.txt" 2>&1; RCD=$?; RDK=$(srid); conf
