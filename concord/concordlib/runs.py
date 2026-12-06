@@ -25,11 +25,11 @@ from .base import (CONF, HERE, NOTES_DIR, branch_of, conf_flag, die, extract_pha
 from .executors import (ANSI, SESSION_EXECUTORS, billing, build_command, executor_blocked, executor_tier, executor_tokens,
                         guard, norm, opencode_tool_calls, opencode_usage, parse_wall, pi_usage, provider_refusals,
                         redact_cmd, resolve_bin, resolve_target, run_process, tail, try_resolve, usage_line)
-from .tree import (GENERATED_GLOBS, capture_tree, changed_keys, changed_since, compare, edit_patterns, expand_scope,
-                   generated_globs, git_internals, graded_state, graded_tree, grading_copy, in_scope, in_write_scope,
-                   index_changes, index_entries, leaves_checkout, line_count, linked_targets, mode_changes,
-                   outside_files, phase_leftovers, pin_grading_inputs, snapshot, split_out_of_scope, tracked_modes,
-                   tree_numstat, tree_paths, trees_stored, TreeError)
+from .tree import (GENERATED_GLOBS, capture_tree, changed_keys, changed_since, compare, earlier_change, edit_patterns,
+                   expand_scope, generated_globs, git_internals, graded_state, graded_tree, grading_copy, in_scope,
+                   in_write_scope, index_changes, index_entries, leaves_checkout, line_count, linked_targets,
+                   mode_changes, observed_change, outside_files, phase_leftovers, pin_grading_inputs, snapshot,
+                   split_out_of_scope, tracked_modes, tree_numstat, tree_paths, trees_stored, TreeError)
 from .checks import (CHECK_TIMEOUT_S, characterize, index_append, post_run_checks, run_check, static_findings,
                      static_runner)
 from .interfaces import python_signatures
@@ -151,27 +151,33 @@ def start_state(run_dir, repo, plan, plan_rel, phase, phase_text, who, mode, tra
         die(f"cannot capture the checkout's tree before the run: {exc}")
     pins, pin_execs = pin_grading_inputs(repo, run_dir, grading, start_tree)
     attempts = phase_attempts(run_dir.parent, repo, plan_rel, phase)
-    changes, still_open, unrecorded = phase_changes(run_dir.parent, repo, attempts)
+    changes, recovered, still_open, unrecorded = phase_changes(run_dir.parent, repo, attempts)
     if still_open:
-        die(f"{', '.join(still_open)}, an earlier attempt of phase {phase} since its last PASS, is still open, so what "
-            f"it changed is not recorded: close it with --abort {still_open[0]}, which records its change, then run "
-            "the phase again")
+        die(f"{', '.join(still_open)}, an earlier attempt of phase {phase} since its last PASS, is still open with no "
+            f"closing record: close it with --abort {still_open[0]}, which stops any executor of it still running and "
+            "records the changes it observes at recovery, then run the phase again")
     if unrecorded:
         notes.append(f"{', '.join(unrecorded)}, an earlier attempt of the phase, was aborted before --abort recorded "
-                     "what a run changed: none of its changes count as the phase's")
+                     "the changes it observes: none of its changes count as the phase's")
     base, lost = start_tree, []
     first = attempts[0][0] if attempts else None
     if first and first["start_tree"] != start_tree and trees_stored(repo, first["start_tree"]):
         base = first["start_tree"]
         notes.append(f"phase base: the start of {first['run_id']}, the first of {len(attempts)} earlier attempt(s) "
                      "since the phase's last PASS; the red run, grading and review cover the phase's change since")
+        if recovered:
+            aborted = sorted({r for ids in recovered.values() for r in ids})
+            notes.append(f"changes observed at recovery: {', '.join(sorted(recovered))}, which --abort of "
+                         f"{', '.join(aborted)} found changed since that attempt started; who changed them is not "
+                         "known, so the review shows the ones still changed with the phase's change, and nothing asks "
+                         "to put them back")
     elif first and first["start_tree"] != start_tree:
         lost = [state["run_id"] for state, _meta in attempts]
         notes.append(f"phase base lost: the start tree of {first['run_id']}, the phase's first attempt since its last "
                      "PASS, is no longer stored (git gc prunes unreferenced objects), so the red run, grading and "
                      f"review cover this run's own change only; what the earlier attempt(s) changed "
-                     f"({', '.join(sorted(changes)) or 'nothing they recorded'}) is neither graded nor reviewed, and "
-                     "the run's review coverage and the report's Overrides say so")
+                     f"({earlier_change(changes, recovered) or 'nothing they recorded'}) is neither graded nor "
+                     "reviewed, and the run's review coverage and the report's Overrides say so")
     start = {"head_before": git(repo, "rev-parse", "HEAD").strip(), "branch_before": branch_of(repo),
              "index_before": index_entries(repo), "git_internals": git_internals(repo), "outside": outside_files(repo),
              "pre": snapshot(repo, track_ignored), "modes_before": tracked_modes(repo)}
@@ -221,7 +227,8 @@ def start_state(run_dir, repo, plan, plan_rel, phase, phase_text, who, mode, tra
         **(extra or {}),
         "started": time.time(), "start_tree": start_tree, "tree_keep": keep, "phase_base": base,
         "phase_attempts": [state["run_id"] for state, _meta in attempts] if base != start_tree else [],
-        "phase_changes": changes if base != start_tree or lost else {}, "phase_base_lost": lost,
+        "phase_changes": changes if base != start_tree or lost else {},
+        "phase_recovered": recovered if base != start_tree or lost else {}, "phase_base_lost": lost,
     }
     write_state(run_dir, state)
     return state
@@ -527,8 +534,8 @@ def run_meta(st, repo, end):
         "changed": end.changed, "created": end.created,
         "start_tree": st["start_tree"], "candidate": end.candidate, "rejected": end.rejected,
         "phase_base": st.get("phase_base") or st["start_tree"], "phase_attempts": st.get("phase_attempts") or [],
-        "phase_changes": st.get("phase_changes") or {}, "phase_base_lost": st.get("phase_base_lost") or [],
-        "end_tree": end.tree,
+        "phase_changes": st.get("phase_changes") or {}, "phase_recovered": st.get("phase_recovered") or {},
+        "phase_base_lost": st.get("phase_base_lost") or [], "end_tree": end.tree,
         "grading_files": st["grading_files"], "grading_inputs": st.get("grading_inputs") or {},
         "grading_inputs_exec": st.get("grading_inputs_exec") or {},
         "grading_changed": end.grading_changed, "interfaces_changed": end.interfaces_changed,
@@ -1053,14 +1060,17 @@ def cmd_end(args):
 
 
 def record_abort_change(repo, run_dir):
-    """abort.json of a run that --abort closes before it wrote its meta.json: the files the checkout shows it changed
-    since it started (its start snapshot against the checkout now, the files of a run beside it aside) and the tree it
-    left, the record that phase_changes reads for an earlier attempt of the phase. A run whose state holds no start
-    tree or start snapshot (refused or stopped before start_state wrote them) changed nothing and gets none. A tree
-    that cannot be captured leaves the snapshot's files alone in the record."""
+    """abort.json of a run that --abort closes before it wrote its meta.json, the changes observed at recovery: the
+    files the checkout shows changed since the run started (its start snapshot against the checkout now, the files of
+    a run beside it aside) and the tree the checkout holds. It is no closing record: a change that the owner or any
+    other process made after the run stopped looks the same, so phase_changes keeps these files apart
+    (`phase_recovered`), and a later attempt of the phase reviews them and is never rejected for them. Returns the
+    files it records. A run whose state holds no start tree or start snapshot (refused or stopped before start_state
+    wrote them) changed nothing and gets none. A tree that cannot be captured leaves the snapshot's files alone in
+    the record."""
     st = read_json(run_dir / "state.json") or {}
     if not st.get("start_tree") or "pre" not in st or (run_dir / "meta.json").exists():
-        return
+        return []
     changed, created, deleted = compare(st["pre"], snapshot(repo, st.get("track_ignored", True)), repo)
     changed = sorted(set(changed) | (set(mode_changes(repo, st.get("modes_before"))) - set(created) - set(deleted)))
     shared, files = lock_shared(repo, run_dir.name), st.get("files") or []
@@ -1071,10 +1081,12 @@ def record_abort_change(repo, run_dir):
         tree = None
         print(f"note: the tree {run_dir.name} left could not be captured ({exc}); its record holds the files the "
               "checkout shows it changed", file=sys.stderr)
-    write_atomic(run_dir / "abort.json", json.dumps({
-        "run_id": run_dir.name, "start_tree": st["start_tree"], "end_tree": tree, "files": files,
-        "grading_files": st.get("grading_files") or [], "concurrent_files": shared, "changed": mine(changed),
-        "created": mine(created), "deleted": mine(deleted), "at": time.time()}, indent=1))
+    rec = {"record": "changes observed at recovery", "run_id": run_dir.name, "start_tree": st["start_tree"],
+           "end_tree": tree, "files": files, "grading_files": st.get("grading_files") or [],
+           "concurrent_files": shared, "changed": mine(changed), "created": mine(created), "deleted": mine(deleted),
+           "at": time.time()}
+    write_atomic(run_dir / "abort.json", json.dumps(rec, indent=1))
+    return observed_change(repo, rec)
 
 
 def cmd_abort(args):
@@ -1089,7 +1101,7 @@ def cmd_abort(args):
         if str(made_in) not in ("", ".") and made_in.is_dir() and made_in.resolve() != repo.resolve():
             die(f"{run_dir.name} was begun in {made_in}, not in {repo}; run --abort there")
     stop_executor(repo, run_dir.name)
-    record_abort_change(repo, run_dir)
+    observed = record_abort_change(repo, run_dir)
     lock = lock_file(repo)
     if lock.exists():
         with lock_guard(lock) as holders:                   # the dispatcher of a stopped run released its own holder
@@ -1097,6 +1109,9 @@ def cmd_abort(args):
                 write_holders(lock, [h for h in holders if h.get("run") != run_dir.name])
     (run_dir / "aborted").write_text(f"{time.time()}\n")     # the report no longer waits for this run
     print(f"aborted {run_dir.name}; lock released. Backup (if any): {run_dir / 'backup'}")
+    if observed:
+        print(f"changes observed at recovery: {', '.join(observed)} (recorded in {run_dir / 'abort.json'}); who "
+              "changed them is not known, so a later attempt of the phase reviews them and is not rejected for them")
     return 0
 
 

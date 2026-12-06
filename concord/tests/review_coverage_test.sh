@@ -347,7 +347,9 @@ grep -q '^note: phase base lost' "$T/h2.txt" && grep -qx 'Files changed: a.py' "
   && ok "a lost phase base narrows the retry's review to its own change, and its packet, coverage record and the report's Overrides say so" \
   || { bad "a lost phase base narrowed the coverage silently"; grep -E '^note: phase' "$T/h2.txt"; grep -E '^(Files changed|The diff)' "$PKF"; cat "$T/ov.txt"; }
 # 10. An attempt's dispatcher and executor die after an out-of-scope edit of t.py. While the attempt is open the retry
-#     is refused, since what it changed is not recorded; --abort records it, and the edit then rejects the retry.
+#     is refused, since it has no closing record. --abort records the changes it observes at recovery, labeled so; who
+#     changed t.py is not known, so the retry is not rejected for it and nothing asks to put it back, and its review
+#     packet shows t.py with the phase's change, labeled as observed at recovery.
 PB11="$T/pb11"; phrepo "$PB11" '# Plan\n## Phase 1 - x\nExecutor: deepseek-flash\nFiles: a.py\nAcceptance:\n- `grep -q y a.py`\n' a.py 'x = 1\n' t.py 'assert 1\n'
 FAKE_ACTIONS="printf 'assert 0\n' > t.py; : > '$T/k1.edited'; sleep 30" \
   $DP 1 --plan PLAN_T.md --via qwen --model fake/m --repo "$PB11" > "$T/k1.txt" 2>&1 & K1P=$!
@@ -357,10 +359,16 @@ G11=$(mj "$PB11/.git/concord/$K1/launch.json" 'm["harness_group"]')
 kill -KILL "$K1P"; wait "$K1P" 2> /dev/null; kill -KILL -- "-$G11" 2> /dev/null   # the dispatcher first, so it closes nothing
 pbrun "$PB11" "true"; K2=$RUN; cp "$T/out.txt" "$T/k2.txt"
 $DP --abort "$K1" --repo "$PB11" > "$T/k1a.txt" 2>&1; RA=$?
-pbrun "$PB11" "true"; K3=$RUN; cp "$T/out.txt" "$T/k3.txt"
+pbrun "$PB11" "printf 'y = 1\n' > a.py"; K3=$RUN; cp "$T/out.txt" "$T/k3.txt"
+$DP --verdict "$K3" PASS --repo "$PB11" > "$T/v.txt" 2>&1; RC=$?
+packet "$PB11" "$K3"
 [ -z "$K2" ] && grep -q "still open.*--abort $K1" "$T/k2.txt" && [ $RA -eq 0 ] \
-  && grep -q "^REJECTED.*t\.py (out of scope, changed by $K1" "$T/k3.txt" \
-  && ok "an open attempt whose processes died refuses the retry until --abort, which records its change: its out-of-scope edit then rejects the retry" \
-  || { bad "an attempt with no closing record: retry '$K2', --abort rc=$RA"; tail -2 "$T/k2.txt"; grep -E '^(REJECTED|OUT OF)' "$T/k3.txt"; }
+  && grep -q '^changes observed at recovery: t\.py' "$T/k1a.txt" \
+  && [ "$(mj "$PB11/.git/concord/$K1/abort.json" 'm["record"]')" = "changes observed at recovery" ] \
+  && [ -n "$K3" ] && ! grep -qE '^REJECTED|put back' "$T/k3.txt" && [ $RC -eq 0 ] \
+  && grep -qx 'Files changed: a.py, t.py' "$PKF" && grep -q "^Changes observed at recovery: t\.py\. --abort of $K1" "$PKF" \
+  && ok "an open attempt with no closing record refuses the retry until --abort, whose changes observed at recovery the retry reviews, labeled, and is never rejected for" \
+  || { bad "an attempt with no closing record: retry '$K2', --abort rc=$RA, PASS rc=$RC"; tail -2 "$T/k2.txt"; cat "$T/k1a.txt"
+       grep -E '^(REJECTED|OUT OF)' "$T/k3.txt"; grep -E '^(Files changed|Changes observed)' "$PKF"; }
 
 finish

@@ -560,22 +560,25 @@ def phase_attempts(root, repo, plan_rel, phase):
 
 
 def phase_changes(root, repo, attempts):
-    """What the phase's earlier `attempts` (phase_attempts) were seen to change: ({file: [run ids of the attempts that
-    changed it]}, still open, unrecorded). An attempt's change is what its closing record observed (observed_change):
-    its meta.json, or for a run closed by --abort the abort.json that --abort wrote. Still open: the attempts with
-    neither record and no aborted marker, whose change nobody has observed yet. Unrecorded: the attempts aborted
-    before --abort recorded what a run changed. No run's declared Files: count: they say what a run may change, not
-    what it changed, and a run refused before its executor started changed nothing."""
-    changes, still_open, unrecorded = {}, [], []
+    """What the phase's earlier `attempts` (phase_attempts) were seen to change: (changes, recovered, still open,
+    unrecorded). Changes: {file: [run ids of the attempts that changed it]}, from each attempt's closing record, its
+    meta.json (observed_change). Recovered: {file: [run ids]} of the files that only the changes observed at recovery
+    name, the abort.json that --abort wrote for an attempt with no closing record. That record compares the checkout,
+    when someone recovered the attempt, with the attempt's start; a change that the owner or any other process made
+    after the attempt stopped looks the same, so it shows what changed, not who changed it. Still open: the attempts
+    with neither record and no aborted marker, whose change nobody has observed yet. Unrecorded: the attempts aborted
+    before --abort recorded the changes it observes. No run's declared Files: count: they say what a run may change,
+    not what it changed, and a run refused before its executor started changed nothing."""
+    changes, recovered, still_open, unrecorded = {}, {}, [], []
     for state, meta in attempts:
         run = Path(root) / state["run_id"]
-        record = meta or records.read_json(run / "abort.json")
+        found, record = (changes, meta) if meta else (recovered, records.read_json(run / "abort.json"))
         if not record:
             (unrecorded if (run / "aborted").exists() else still_open).append(state["run_id"])
             continue
         for path in observed_change(repo, record):
-            changes.setdefault(path, []).append(state["run_id"])
-    return changes, still_open, unrecorded
+            found.setdefault(path, []).append(state["run_id"])
+    return changes, {p: ids for p, ids in recovered.items() if p not in changes}, still_open, unrecorded
 
 
 def find_run(repo, run_id, want="any"):
