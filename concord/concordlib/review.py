@@ -20,7 +20,8 @@ from .base import HERE, die, extract_phase, load_conf, load_models, read_kv_line
 from .executors import (ANSI, MODE_ENFORCED, SESSION_EXECUTORS, TRANSPORT_RETRIES, TRANSPORT_WAIT_S, billing,
                         build_command, guard, norm, opencode_usage, parse_wall, pi_usage, resolve_bin, resolve_target,
                         review_refusals, run_process, tail, transport_error, try_resolve, usage_line)
-from .tree import compare, in_scope, phase_base, phase_owned, snapshot, stored_trees, tree_paths, trees_stored
+from .tree import (compare, earlier_change, in_scope, phase_base, phase_owned, snapshot, stored_trees, tree_paths,
+                   trees_stored)
 from .store import (find_run, ledger_add, ledger_key, ledger_lock, ledger_text, load_drift, load_ledger, meta_lock,
                     new_run_dir, save_ledger, write_meta)
 from .tiers import (APPROVE_ONLY, TIER_NAME, TIER_RANK, other_family, print_floor_note, required_tier_rank,
@@ -201,8 +202,9 @@ def _process_review(raw_text, meta, root, reviewer, run_id, diff_text, approve_o
 
 def review_files(repo, meta, cand=None):
     """The files of the run's graded change (phase base to candidate, or to `cand`, a stored tree, when given) that are
-    its phase's own (phase_owned: its Files: and write scope, and what the phase's earlier attempts were seen to
-    change, not the work of a run beside it, of another run or of the owner) and not what the report classed as
+    its phase's own (phase_owned: its Files: and write scope, what the closing records of the phase's earlier attempts
+    saw change and the changes observed at recovery, not the work of a run beside it, of another run or of the owner
+    that no record names) and not what the report classed as
     generated (cache and build output such as __pycache__,
     .pytest_cache), so reviewers see the phase's work, not tool debris. The phase base (phase_base) is the start of the
     first of the phase's attempts since its last PASS, so a failed attempt's surviving change is part of it. A file the
@@ -253,8 +255,22 @@ def phase_coverage(repo, meta):
 
 
 def lost_files(meta):
-    """The files that the earlier attempts of a run whose phase base was lost were seen to change (`phase_changes`)."""
-    return ", ".join(sorted(meta.get("phase_changes") or {})) or "no file they recorded"
+    """The files that the earlier attempts of a run whose phase base was lost were seen to change (earlier_change)."""
+    return earlier_change(meta.get("phase_changes") or {}, meta.get("phase_recovered") or {}) or "no file they recorded"
+
+
+def recovered_line(meta, files):
+    """The packet's line for the reviewed `files` that only the changes observed at recovery name (`phase_recovered`):
+    they are part of the candidate, and who changed them is not known."""
+    recovered = meta.get("phase_recovered") or {}
+    found = [f for f in files if f in recovered]
+    if not found:
+        return ""
+    aborted = sorted({r for f in found for r in recovered[f]})
+    return (f"Changes observed at recovery: {', '.join(found)}. --abort of {', '.join(aborted)}, an earlier attempt "
+            "with no closing record, found them changed since that attempt started; who changed them (its executor, "
+            "the owner or another process) is not known. They are part of the candidate: review them with the rest "
+            "of the diff.\n")
 
 
 def lost_base_line(meta):
@@ -451,6 +467,7 @@ def review_context(args, repo, root, with_diff=True, packet=False):
                else "The diff shows the phase's whole change, from the checkout when its first attempt since its last "
                     f"PASS started to the graded candidate: the earlier attempts ({', '.join(meta.get('phase_attempts') or [])}) "
                     "left changes that no review read, and this run started on them.\n")
+            + recovered_line(meta, files)
             + (f"\nRepository notes (binding; written by the maintainers):\n{notes}\n" if notes else "")
             + (f"\nTicket notes (found by earlier executors of this plan):\n{found}\n" if found else "")
             + ticket_block(run_dir)

@@ -149,6 +149,30 @@ for name, args, env, conf, binary in cases:
         for k in env:
             del os.environ[k]
 PY
+unit "U.8 a key proxy that cannot listen on its loopback port (taken, or binding refused) stops with the configuration hint; COMMAND never runs, so pi never falls back to holding the key" "$T" <<'PY'
+import os, pathlib, socket, subprocess, sys
+from concordlib import keyproxy
+rd = pathlib.Path(sys.argv[1]) / "units" / "nobind"
+rd.mkdir(parents=True)
+(rd / "models.json").write_text("{}\n")
+(rd / "opencode.key").write_text("fake-key-bind-3K8\n")
+blocker = socket.socket()
+try:
+    blocker.bind(("127.0.0.1", 0))
+    blocker.listen(1)
+    port = blocker.getsockname()[1]
+except OSError:
+    port = 0                                  # binding is refused here (a sandbox): every port fails the same way
+ran = rd / "ran"
+proc = subprocess.run([sys.executable, "-I", "-B", keyproxy.__file__, "--models", str(rd / "models.json"),
+                       "--upstream", "http://127.0.0.1:9", "--key-file", str(rd / "opencode.key"), "--port", str(port),
+                       "--", "/bin/sh", "-c", f": > '{ran}'"], capture_output=True, text=True, timeout=30,
+                      env={k: v for k, v in os.environ.items() if k != "OPENCODE_API_KEY"})
+blocker.close()
+assert proc.returncode != 0 and not ran.exists(), (proc.returncode, proc.stderr)
+assert "cannot listen on 127.0.0.1" in proc.stderr and "pi.key_proxy = no" in proc.stderr, proc.stderr
+assert "fake-key-bind-3K8" not in proc.stderr + proc.stdout
+PY
 fi
 
 if sel P; then echo "== P. the proxy: what reaches the upstream, what it refuses, streaming, stop"
