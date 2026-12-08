@@ -30,6 +30,10 @@ Usage:
   concord.py --report [--plan PLAN.md] [--repo DIR]                       # test report for the owner's acceptance test; stops the drift clock
   concord.py --verdict RUN_ID|last PASS|FAIL [--cause EXECUTOR|PLAN_GAP|TEST_DEFECT|FLAKY|PROVIDER|BLOCKED] [--note TEXT]
               [--tokens N]
+  concord.py --suite [--base REV] [--plan PLAN.md] [--repo DIR]          # old-test check: the base's tests on the base and
+                                              # on the checkout (exit 1 when a regression or lost test is undeclared)
+  concord.py --route direct|repair|ask|needs-decision|plan --note REASON (--plan PLAN.md | --label TICKET)
+              [--outcome delivered|withheld|rerouted|stopped] [--repo DIR]   # record a route of /concord:run
   concord.py --resolve "MODEL WORDS"
   concord.py --models [--verify]
   concord.py --list | --check
@@ -61,9 +65,10 @@ not the expected one or the checkout no longer holds the graded candidate and st
 Before the executor starts, the acceptance commands run once on a grading copy of the untouched tree (red run): a
 phase whose acceptance already passes is not run (exit 6), because its tests do not test it.
 Exit codes: 1 --pr-status short of REVIEWED, --plan-verdict REVISE, a partial --restore, --fork-graded with no run or no
-PASS for the fork; 2 usage, plan, lock or run state (a declared path that leaves the checkout, a lock that cannot be
-read, --grade or --restore beside a live run, a run id that does not fit the command, a verifier or review answer that
-does not hold one answer, a closed or empty PR, --mutate of a run with no candidate); 3 a Claude model on the run path,
+PASS for the fork, --suite with an undeclared regression or lost test; 2 usage, plan, lock or run state (a declared
+path that leaves the checkout, a lock that cannot be read, --grade or --restore beside a live run, a run id that does
+not fit the command, a verifier or review answer that does not hold one answer, a closed or empty PR, --mutate of a run
+with no candidate, a --suite that cannot run); 3 a Claude model on the run path,
 a tool (git, gh) missing or failing, a model review that ended with no usable answer, --check with a required tool
 missing; 4 unknown model (--fork-graded: a run in the fork or --dest is open); 5 billing guard; 6 baseline; 7 PASS
 refused (an acceptance result missing or not the expected one, a rejected run, a checkout that no longer holds the
@@ -103,6 +108,8 @@ from concordlib.prreview import cmd_pr_status, cmd_review_pr
 from concordlib.runs import cmd_abort, cmd_begin, cmd_end, cmd_lint, cmd_run
 from concordlib.verdicts import CAUSES, cmd_fork_graded, cmd_grade, cmd_verdict
 from concordlib.report import cmd_estimate, cmd_phases, cmd_report
+from concordlib.routes import OUTCOMES, ROUTES, cmd_route
+from concordlib.suite import cmd_suite
 
 
 def cmd_resolve(text):
@@ -144,8 +151,6 @@ def cmd_models(verify):
         print(f"{names:32s} {e['executor']:9s} {e['model']:32s} {billing(e['executor'], e['model'])}{mark}")
     for note in notes:
         print(note)
-    frontier = ", ".join(x.strip() for x in (settings.get("frontier") or "").split(",") if x.strip())
-    print(f"tiers: frontier = {frontier or 'none'}; assisted = every other model")
     return 0
 
 
@@ -313,7 +318,8 @@ def plan_options(modes):
 def record_options(parser, modes):
     """The life of a run: open, close, judge and grade it, join its fork, show, restore or mutate it."""
     modes.add_argument("--begin", metavar="PHASE", type=phase_arg, help="open a session run (Claude implementer or planner)")
-    parser.add_argument("--label", help="with --begin: executor label for the report (default: plan's Executor)")
+    parser.add_argument("--label", help="with --begin: executor label for the report (default: plan's Executor); "
+                        "with --route: the ticket of a route that has no plan")
     parser.add_argument("--parent", metavar="ASSIGNMENT", help="governed ticket (`Governance: on`), with --begin or a "
                         "dispatch: the parent of the phase's assignment, recorded at its first run (default: none)")
     modes.add_argument("--end", metavar="RUN_ID", help="close a session run and write its report")
@@ -324,7 +330,7 @@ def record_options(parser, modes):
                         "failing test (not a timeout 124, a command that cannot run 126 or 127, or a signal other than an "
                         "abort, which a failed C or C++ assertion gives). Acceptance "
                         "commands run under /bin/sh -c without pipefail: a pipeline's exit is its last command's")
-    parser.add_argument("--note", help="with --verdict: short reason")
+    parser.add_argument("--note", help="with --verdict: short reason; with --route: why the session took that route")
     parser.add_argument("--cause", choices=CAUSES, help="with --verdict: why a FAIL failed (only EXECUTOR counts as an attempt)")
     parser.add_argument("--tokens", metavar="N|auto",
                         help="with --verdict: Claude-session tokens for this phase; 'auto' sums the repository's newest "
@@ -379,6 +385,20 @@ def review_options(parser, modes):
                              "value below a file's needed tier is refused)")
 
 
+def ticket_options(parser, modes):
+    """A ticket's old-test check and its route records."""
+    modes.add_argument("--suite", action="store_true", help="the old-test check: run the repo notes' `Suite:` command "
+                        "on the base and on the checkout with the base's test files, decide each base test (regression, "
+                        "lost, pre-existing, fixed, kept) and record the result; with --plan, the approved Test plan's "
+                        "REPLACE and DELETE rows with a Source declare changed tests (exit 1: an undeclared regression or "
+                        "lost test)")
+    parser.add_argument("--base", metavar="REV", help="with --suite: the base commit (default HEAD; a PR's merge base "
+                        "when the checkout holds the PR head)")
+    modes.add_argument("--route", choices=ROUTES, help="record the route the session took for a ticket (the rows of "
+                        "/concord:run's routing table), with --note REASON and --plan or --label TICKET")
+    parser.add_argument("--outcome", choices=OUTCOMES, help="with --route: how the route ended")
+
+
 def registry_options(parser, modes):
     """The models, the executors and the installed tools."""
     modes.add_argument("--resolve", metavar="MODEL", help="print how a model name resolves, then exit")
@@ -408,6 +428,8 @@ MODES = {
     "review_record": cmd_review_record,
     "review_pr": cmd_review_pr,
     "pr_status": cmd_pr_status,
+    "suite": cmd_suite,
+    "route": cmd_route,
     "resolve": lambda args: cmd_resolve(args.resolve),
     "models": lambda args: cmd_models(args.verify),
     "list": lambda args: cmd_list(),
@@ -422,7 +444,7 @@ def main():
     modes = parser.add_mutually_exclusive_group()          # one command per call: argparse refuses two (exit 2)
     run_options(parser)
     plan_options(modes)
-    for options in (record_options, review_options, registry_options):
+    for options in (record_options, review_options, ticket_options, registry_options):
         options(parser, modes)
     args = parser.parse_intermixed_args()   # allows: kimi --via dsh 2
     for name in ("reviewer", "label"):     # plugin agents are named concord:<agent>; record the bare name
