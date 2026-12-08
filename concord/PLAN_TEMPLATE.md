@@ -98,7 +98,9 @@ ETA: <N> min, lands at <hh:mm> local
   input, scores or thresholds, security, money, data deletion or concurrency.
 - Files: every changed file with behavior, exact paths, comma-separated; a path in backticks is one path, spaces
   included; an entry ending in `/` covers a folder and what it will hold; a glob's `*` also crosses `/`; an absolute
-  path or one with a `..` part refuses the run (exit 2). Scope is enforced during the run only on
+  path or one with a `..` part refuses the run (exit 2). `Files:` is the planner's estimate, not an owner limit:
+  an executor that finds the defect's real source elsewhere reports it (BLOCKED), and the session widens
+  `Files:` within the ticket. Scope is enforced during the run only on
   OpenCode, and every run's report checks it (OUT OF SCOPE); the run lock lets phases whose Files and Follow-through
   are disjoint run in one checkout at once. Only planner phases list the repo's `Cases:` file.
 - Follow-through: patterns for the files that change only because the phase's change requires it and carry no

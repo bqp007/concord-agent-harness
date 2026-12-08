@@ -79,8 +79,8 @@ run's start outside its write scope); 8 PR review-round cap; 9 provider refusal;
 timeout; 125 resource limit (run watchdog, or free disk below the floor); 130 a delegate run interrupted (its executor
 stopped and its lock released).
 Run artifacts live in <git-common-dir>/concord/<run-id>/ (outside the working tree).
-Repository notes for executors: ~/.claude/concord/repo-notes/<repo-dir-name>.md (binding facts,
-kept short; prepended to every task for that repository).
+Repository notes for executors: ~/.claude/concord/repo-notes/<repo-dir-name>.md (the owner rules bind, the
+observations below them are advisory; kept short; prepended to every task for that repository).
 """
 import argparse
 import json

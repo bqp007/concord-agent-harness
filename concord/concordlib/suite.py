@@ -13,7 +13,7 @@ import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from .base import NOTES_DIR, die, git, repo_name, repo_root, run_git
+from .base import NOTES_DIR, die, git, owner_rules, repo_name, repo_root, run_git
 from .checks import run_check
 from .tree import TreeError, capture_tree, grading_copy, path_matches, temporary_index
 
@@ -24,10 +24,9 @@ ADDRESS = re.compile(r"(?<= at )0x[0-9a-fA-F]+")     # a memory address in an ob
 
 
 def repo_suite(repo):
-    """(command, test globs) from the repo notes' `Suite: `<command>` (tests: <globs>)` line, or None when the notes
-    have no Suite line. A Suite line in another form exits 2."""
-    path = NOTES_DIR / f"{repo_name(repo)}.md"
-    notes = path.read_text(errors="replace") if path.is_file() else ""
+    """(command, test globs) from the `Suite: `<command>` (tests: <globs>)` line of the repo notes' owner rules, or
+    None when they have no Suite line. A Suite line in another form exits 2."""
+    notes = owner_rules(repo)
     if not re.search(r"^\s*(?:[-*]\s+)?Suite:", notes, re.M):
         return None
     m = re.search(r"^\s*(?:[-*]\s+)?Suite:\s*`([^`\n]+)`\s*\(tests:\s*([^)\n]+)\)", notes, re.M)
