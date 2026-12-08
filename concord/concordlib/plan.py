@@ -385,13 +385,16 @@ def verified_hash(text):
 
 def current_revision(root, entry, text):
     """The ticket's revision that the plan text on disk (`text`) holds, as {"n", "hash", "path"} (path: its plan read):
-    the newest revision with that approval text, else (edits nobody approved, or no text) the newest revision; None
-    for a ticket with no revision. The gate admits only the first kind, so a run and every reader of the revision
-    (drift, the hook, the report, the review packet) agree on it, also after the plan is put back to an earlier
-    approved text."""
+    the newest revision with that approval text, else (edits nobody approved, or no text) the newest approved revision;
+    None for a ticket with no revision. The newest approved revision is the one approved last (`last_approved`), also
+    when its text was approved before and that approval added no revision; an entry that names none (recorded before
+    approvals named it) takes its last revision. The gate admits only the first kind, so a run and every reader of the
+    revision (drift, the hook, the report, the review packet) agree on it, also after the plan is put back to an
+    earlier approved text."""
     revs = (entry or {}).get("revisions") or []
     h = verified_hash(text) if text else None
-    rev = next((r for r in reversed(revs) if r["hash"] == h), revs[-1] if revs else None)
+    newest = next((r for r in revs if r["n"] == (entry or {}).get("last_approved")), revs[-1] if revs else None)
+    rev = next((r for r in reversed(revs) if r["hash"] == h), newest)
     return rev and {"n": rev["n"], "hash": rev["hash"], "path": root / "plan-reads" / f"{rev['hash']}.md"}
 
 

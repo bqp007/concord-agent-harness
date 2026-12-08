@@ -4,8 +4,10 @@
 # lost coverage, a pre-existing failure, a fix or kept behaviour, also for a test reported more than once (S). A
 # regression or a lost test counts as declared only when the ticket's approved Test plan names it in a REPLACE or DELETE
 # row with a Source (D). A suspect that a second run of both sides does not repeat is flaky and counts for nothing; one
-# the second run does not report stays; no run reuses another run's bytecode (F). A check that cannot run, a base run
-# that exits non-zero with no failing test, and a run that imports the code from the checkout exit 2 (E).
+# the second run does not report, or only skips, stays; no run reuses another run's bytecode (F). A check that cannot
+# run, a base run whose exit status does not match its results (0: every test passed, 1: a test failed), a test the
+# candidate fails that the base did not report, a run that imports the code under test from outside its grading copy,
+# and a run that hides its imports from the check's probe exit 2 (E).
 # --lint names a Test plan row without a Source (L). --route records a route, and --report lists the ticket's routes
 # (with those recorded under its name or a label linked to its plan) and its newest old-test result (R). With a `Suite:`
 # line in the repo notes, the PR gate withholds REVIEWED until this version of the check ran on the head under that
@@ -15,7 +17,8 @@
 . "$(dirname "$0")/lib.sh"; sections "S D F E L R G" "$@"; fixture
 
 # The repository's test runner: it imports each tests/test_*.py, runs its test_ functions and writes one JUnit XML file
-# into $CONCORD_SUITE_RESULTS. A module that does not import is one errored case named after the module. A module with
+# into $CONCORD_SUITE_RESULTS, exiting 1 when a test failed. A module that does not import is one errored case named
+# after the module. A module with
 # PATH_ID = True names its tests after the folder they run in (as pytest parameters built from file paths do), and one
 # with PID_ID = True after the runner's process id (a name that changes in every run).
 cat > "$T/runner.py" <<'PY'
@@ -45,6 +48,7 @@ for path in sorted(glob.glob("tests/test_*.py")):
 body = "".join("<testcase classname=%s name=%s>%s</testcase>" % (quoteattr(c), quoteattr(n), x) for c, n, x in cases)
 with open(os.path.join(os.environ["CONCORD_SUITE_RESULTS"], "junit.xml"), "w") as fh:
     fh.write("<testsuites><testsuite name='t'>" + body + "</testsuite></testsuites>")
+sys.exit(1 if any(x and x != "<skipped/>" for _c, _n, x in cases) else 0)
 PY
 # The base: calc.py and its tests. test_zero fails on the base and passes once add() adds one; test_old fails everywhere.
 BASE_FILES='cp "$T/runner.py" runner.py; mkdir tests
@@ -122,12 +126,14 @@ cat > "$T/reports.py" <<'PY'
 import os, sys
 sys.path.insert(0, os.getcwd())
 import calc
-for n, part in enumerate(os.environ["REPORTS_BASE" if calc.VERSION == 1 else "REPORTS_CAND"].split()):
+parts = os.environ["REPORTS_BASE" if calc.VERSION == 1 else "REPORTS_CAND"].split()
+for n, part in enumerate(parts):
     name, results = part.split(":")
     body = "".join('<testcase classname="tests.test_obj" name="test_obj[&lt;Obj at 0x7f00aa%d%d&gt;]">%s</testcase>'
                    % (n, i, "" if r == "p" else "<failure/>") for i, r in enumerate(results))
     with open(os.path.join(os.environ["CONCORD_SUITE_RESULTS"], name), "w") as fh:
         fh.write("<testsuites><testsuite name='t'>" + body + "</testsuite></testsuites>")
+sys.exit(1 if any("f" in part.split(":")[1] for part in parts) else 0)
 PY
 notes repo "Suite: \`python3 $T/reports.py\` (tests: tests/**)"
 export REPORTS_BASE="junit.xml:pf" REPORTS_CAND="junit.xml:ff"; suite; RC0=$RC; cp "$T/out.txt" "$T/dup0.txt"
@@ -143,7 +149,18 @@ REPORTS_BASE="sqlite.xml:p pg.xml:f" REPORTS_CAND="sqlite.xml:f pg.xml:p" suite
 [ $RC -eq 1 ] && line "  REGRESSION tests.test_obj::test_obj\[<Obj at 0x?>\] \[sqlite.xml\]" "fails on the candidate" \
   && line "  FIXED tests.test_obj::test_obj\[<Obj at 0x?>\] \[pg.xml\]" "passes on the candidate" \
   && ok "S.12 a test reported from two files (one run per backend) is one test per file: a swap of results shows" || show "S.12"
+REPORTS_BASE="sqlite.xml:p" REPORTS_CAND="sqlite.xml:p mysql.xml:p" suite
+[ $RC -eq 0 ] && line "OLD TESTS: CLEAN" "kept 1" \
+  && ok "S.13 a backend the candidate adds, whose run passes, keeps the test the base reported from one file" || show "S.13"
+REPORTS_BASE="sqlite.xml:p pg.xml:p" REPORTS_CAND="sqlite.xml:p" suite
+[ $RC -eq 1 ] && line "  LOST tests.test_obj::test_obj\[<Obj at 0x?>\] \[pg.xml\]" "is missing on the candidate" && has "lost 1, kept 1" \
+  && ok "S.14 a result file the candidate's run no longer writes loses only that file's tests" || show "S.14"
 unset REPORTS_BASE REPORTS_CAND
+unit "S.15 only an address in an object's repr is blanked: distinct hex parameters stay distinct tests" <<'PY'
+from concordlib.suite import ADDRESS
+assert ADDRESS.sub("0x?", "t[<Obj at 0x7f00aa12>]") == "t[<Obj at 0x?>]"
+assert ADDRESS.sub("0x?", "test_color[0xff0000]") == "test_color[0xff0000]"
+PY
 fi
 
 if sel D; then
@@ -186,6 +203,13 @@ assert n("`calc > adds one::adds one`", "calc > adds one::adds one") and n("`tes
 assert n("testAdd()", "com.x.CalcTest::testAdd()") and n("CalcTest.testAdd", "com.x.CalcTest::testAdd()")
 assert n("test_parse_0x1f", "tests.test_hex::test_parse_0x1f")
 assert not n("test_ad") and not n("TestMul.test_add") and not n("none") and not n("test_calc")
+PY
+unit "D.7 an id in backticks with parameters names only that test; a name without parameters covers all of them" <<'PY'
+from concordlib.suite import names_test
+tests = ["tests.test_calc::test_add[1-2]", "tests.test_calc::test_add[3-4]"]
+assert names_test("`tests.test_calc::test_add[1-2]`", tests[0], tests)
+assert not names_test("`tests.test_calc::test_add[1-2]`", tests[1], tests)
+assert names_test("test_add", tests[1], tests)
 PY
 VEC='printf "import calc\ndef test_add():\n    assert calc.add(2, 2) == 4\n" > tests/test_vec.py'
 mkrepo "$VEC"; plan REPLACE 'ticket'; approve PLAN_T.md "$R"
@@ -249,6 +273,21 @@ PYTHONPYCACHEPREFIX="$T/pyc" suite
 [ $RC -eq 1 ] && line "  REGRESSION tests.test_a_cache::test_version" "fails on the candidate" \
   && ok "F.4 each run has a bytecode cache of its own: the candidate never runs bytecode compiled from the base's files" \
   || show "F.4"
+cat > "$T/test_env.py" <<'PY'
+import os, unittest, calc
+def test_env():
+    mark = os.path.join(os.environ["SKIP_DIR"], "base-ran")
+    if calc.VERSION == 2:
+        assert False
+    if os.path.exists(mark):
+        raise unittest.SkipTest("an environment the second base run lacks")
+    open(mark, "w").close()
+PY
+mkrepo 'cp "$T/test_env.py" tests/'; mkdir -p "$T/skip"
+sed -i.bak 's/VERSION = 1/VERSION = 2/' "$R/calc.py" && rm "$R/calc.py.bak"
+SKIP_DIR="$T/skip" suite
+[ $RC -eq 1 ] && line "  REGRESSION tests.test_env::test_env" "fails on the candidate" \
+  && ok "F.5 a suspect that the second base run only skips stays: a skip is no evidence that the candidate keeps it" || show "F.5"
 fi
 
 if sel E; then
@@ -285,11 +324,14 @@ sys.path.insert(0, os.getcwd())
 import calc
 with open(os.path.join(os.environ["CONCORD_SUITE_RESULTS"], "junit.xml"), "w") as fh:
     fh.write('<testsuites><testsuite name="t"><testcase classname="tests.test_calc" name="test_add"/></testsuite></testsuites>')
-sys.exit(3 if calc.VERSION == 2 or os.environ.get("PARTIAL_ALWAYS") else 0)
+sys.exit(int(os.environ.get("PARTIAL_RC", "3")) if calc.VERSION == 2 or os.environ.get("PARTIAL_ALWAYS") else 0)
 PY
 mkrepo; notes repo "Suite: \`python3 $T/partial.py\` (tests: tests/**)"; PARTIAL_ALWAYS=1 suite
-[ $RC -eq 2 ] && has "exited 3 on the base but reported no failing test" && [ ! -e "$RUNS/suite" ] \
-  && ok "E.8 a base run that exits non-zero with no failing test (its results may be partial): exit 2, no record" || show "E.8"
+[ $RC -eq 2 ] && has "exited 3 on the base" && has "a run that did not finish" && [ ! -e "$RUNS/suite" ] \
+  && ok "E.8 a base run that exits other than 0 or 1 (a crash or an interruption): exit 2, no record" || show "E.8"
+PARTIAL_ALWAYS=1 PARTIAL_RC=1 suite
+[ $RC -eq 2 ] && has "exited 1 on the base but reported no failing test" && [ ! -e "$RUNS/suite" ] \
+  && ok "E.11 a base run that exits 1 with no failing test (a coverage threshold, say): exit 2, no record" || show "E.11"
 sed -i.bak 's/VERSION = 1/VERSION = 2/' "$R/calc.py" && rm "$R/calc.py.bak"; suite
 [ $RC -eq 0 ] && line "OLD TESTS: CLEAN" "kept 1" \
   && ok "E.9 a candidate run's exit status is no evidence: one that exits 3 but passes every old test keeps them" || show "E.9"
@@ -307,8 +349,66 @@ with open(os.path.join(os.environ["CONCORD_SUITE_RESULTS"], "junit.xml"), "w") a
 PY
 mkrepo; notes repo "Suite: \`python3 $T/leak.py\` (tests: tests/**)"; cp "$T/calc_add1.py" "$R/calc.py"
 CHECKOUT="$R" suite
-[ $RC -eq 2 ] && has "imported files of the checkout instead of its grading copy's (calc.py)" && [ ! -e "$RUNS/suite" ] \
+[ $RC -eq 2 ] && has "imported the tree's code from outside its grading copy (calc from " && has "/calc.py)" \
+  && [ ! -e "$RUNS/suite" ] \
   && ok "E.10 a run that imports the code under test from the checkout, not its grading copy: exit 2, no record" || show "E.10"
+notes repo "Suite: \`PYTHONDONTWRITEBYTECODE=1 python3 -B $T/leak.py\` (tests: tests/**)"; CHECKOUT="$R" suite
+[ $RC -eq 2 ] && has "imported the tree's code from outside its grading copy (calc from " \
+  && ok "E.12 the import check needs no bytecode: a run under python -B that imports from the checkout exits 2" || show "E.12"
+mkdir -p "$T/installed"; git -C "$R" show HEAD:calc.py > "$T/installed/calc.py"
+notes repo "Suite: \`python3 $T/leak.py\` (tests: tests/**)"; CHECKOUT="$T/installed" suite
+[ $RC -eq 2 ] && has "installed/calc.py)" \
+  && ok "E.13 a run that imports the code under test from any other folder (an installed copy, the main checkout) exits 2" \
+  || show "E.13"
+mkrepo; notes repo 'Suite: `python3 -I runner.py` (tests: tests/**)'; suite
+[ $RC -eq 2 ] && has "no Python process of it ran the check's import probe" && [ ! -e "$RUNS/suite" ] \
+  && ok "E.14 a run that reports Python tests without running the import probe (python -I): exit 2, no record" || show "E.14"
+mkdir -p "$T/site"; printf 'open(%s, "w").close()\n' "'$T/site/ran'" > "$T/site/sitecustomize.py"
+notes repo "$(printf 'Suite: `PYTHONPATH=$PYTHONPATH:%s python3 runner.py` (tests: tests/**)' "$T/site")"; suite
+[ $RC -eq 0 ] && line "OLD TESTS: CLEAN" "pre-existing 2" && [ -f "$T/site/ran" ] \
+  && ok "E.15 the import probe runs the sitecustomize it shadows" || show "E.15"
+mkrepo; notes repo 'Suite: `python3 runner.py; true` (tests: tests/**)'; suite
+[ $RC -eq 2 ] && has "exited 0 on the base although a test failed" && [ ! -e "$RUNS/suite" ] \
+  && ok "E.16 a base run that exits 0 although a test failed (a masked exit status): exit 2, no record" || show "E.16"
+# A run that stops with a crash after a pre-existing failure, on the base only, before it reports test_add
+cat > "$T/crash.py" <<'PY'
+import os, sys
+sys.path.insert(0, os.getcwd())
+import calc
+cases = [("test_mul", calc.mul(2, 3) == 6), ("test_old", False)] + ([("test_add", calc.add(1, 2) == 3)] if calc.VERSION == 2 else [])
+body = "".join('<testcase classname="tests.test_calc" name="%s">%s</testcase>' % (n, "" if ok else "<failure/>") for n, ok in cases)
+with open(os.path.join(os.environ["CONCORD_SUITE_RESULTS"], "junit.xml"), "w") as fh:
+    fh.write("<testsuites><testsuite name='t'>" + body + "</testsuite></testsuites>")
+sys.exit(134 if calc.VERSION == 1 else 1)
+PY
+mkrepo; notes repo "Suite: \`python3 $T/crash.py\` (tests: tests/**)"; cp "$T/calc_add1.py" "$R/calc.py"; suite
+[ $RC -eq 2 ] && has "exited 134 on the base" && [ ! -e "$RUNS/suite" ] \
+  && ok "E.17 a pre-existing failure does not hide a base run that crashed (exit 134): exit 2, no record" || show "E.17"
+# Two steps, `a; b`: on the base, step a crashes before it reports test_add and step b exits 0
+cat > "$T/step.py" <<'PY'
+import os, sys
+sys.path.insert(0, os.getcwd())
+import calc
+step = sys.argv[1]
+if step == "a" and calc.VERSION == 1:
+    sys.exit(3)
+name, ok = ("test_add", calc.add(1, 2) == 3) if step == "a" else ("test_mul", calc.mul(2, 3) == 6)
+with open(os.path.join(os.environ["CONCORD_SUITE_RESULTS"], step + ".xml"), "w") as fh:
+    fh.write('<testsuites><testsuite name="t"><testcase classname="tests.test_calc" name="%s">%s</testcase>'
+             '</testsuite></testsuites>' % (name, "" if ok else "<failure/>"))
+sys.exit(0 if ok else 1)
+PY
+notes repo "Suite: \`python3 $T/step.py a; python3 $T/step.py b\` (tests: tests/**)"; suite
+[ $RC -eq 2 ] && has "the candidate fails tests that the base run did not report (tests.test_calc::test_add)" \
+  && [ ! -e "$RUNS/suite" ] \
+  && ok "E.18 a test the candidate fails that the base run did not report (a step that crashed on the base): exit 2" \
+  || show "E.18"
+mkrepo 'printf "X = 1\n" > calendar.py'
+notes repo "$(printf 'Suite: `python3 -c "import sys; sys.path.remove(%s); import calendar"; python3 runner.py` (tests: tests/**)' "''")"
+suite
+[ $RC -eq 0 ] && line "OLD TESTS: CLEAN" "" \
+  && ok "E.19 the standard library's module of a name the tree also has (calendar) is no import from outside the copy" \
+  || show "E.19"
 fi
 
 if sel L; then
@@ -436,6 +536,50 @@ for f in "$RUNS"/suite/*.json; do
 st 71
 [ $RC -eq 1 ] && line "CURRENT HEAD" "OLD TESTS OPEN (run by an earlier version of the check)" \
   && ok "G.8 a record made by an earlier version of the check does not count" || show "G.8"
+# Ticket 72 now holds revision 2 (REPLACE) and revision 3 (KEEP). An approval of a text approved before adds no
+# revision; the revision of the text approved last is the newest approved one.
+rev_of(){ sed -n 's/^plan verdict APPROVE recorded: \(revision [0-9]*\) .*/\1/p' "$T/approve.out"; }   # of the last approve
+plan72 DELETE; approve .claude/PLAN_72.md "$C"; A1=$(rev_of); check_head 72 --plan .claude/PLAN_72.md; st 72; RC0=$RC
+cp "$T/out.txt" "$T/st0.txt"; plan72 KEEP; approve .claude/PLAN_72.md "$C"; A2=$(rev_of); st 72
+[ "$A1" = "revision 4" ] && [ $SRC_RC -eq 0 ] && [ $RC0 -eq 0 ] && line "CURRENT HEAD" "REVIEWED at low" "$T/st0.txt" \
+  && [ "$A2" = "revision 3" ] && [ $RC -eq 1 ] && line "CURRENT HEAD" "OLD TESTS OPEN (undeclared: tests.test_calc::test_add)" \
+  && line "  REGRESSION tests.test_calc::test_add" "no longer holds the row that declared it" \
+  && ok "G.9 the KEEP text approved again withdraws the declaration of the newer revision 4, though it adds no revision" \
+  || { show "G.9 ($A1, then $A2; suite rc $SRC_RC, first gate rc $RC0)"; cat "$T/st0.txt"; }
+plan72 REPLACE; approve .claude/PLAN_72.md "$C"; A1=$(rev_of); check_head 72 --plan .claude/PLAN_72.md; st 72
+[ "$A1" = "revision 2" ] && [ $SRC_RC -eq 0 ] && [ $RC -eq 0 ] && line "CURRENT HEAD" "REVIEWED at low" \
+  && has "declared by the Test plan (REPLACE, Source: ticket)" \
+  && ok "G.10 the REPLACE text approved again declares again, though the newer revisions 3 and 4 do not hold its row" \
+  || show "G.10 ($A1; suite rc $SRC_RC)"
+# PR 74 comes from a ticket in its own worktree, which declares test_add; /concord:run removes the worktree after the
+# push (wt.py done). Its calc.py differs from PR 72's, so no run of ticket 72 counts for it.
+W="$C/.claude/worktrees/T74"; git -C "$C" worktree add -q -b pr74 "$W" main || setup_failed "worktree T74"
+mkdir -p "$W/.claude"
+printf '# Plan\n## Phase 1 - run 74\nExecutor: deepseek-flash\nRisk: low\nPurpose: PLAN-MARK-74\nFiles: calc.py\nAcceptance:\n- `true`\n' > "$W/.claude/PLAN_74.md"
+printf '\n## Test plan\n| Behavior | Existing tests | Action | Home | Source |\n|---|---|---|---|---|\n| add counts from one | `test_add` | REPLACE | tests/test_calc.py | ticket |\n' \
+  >> "$W/.claude/PLAN_74.md"
+cp "$W/.claude/PLAN_74.md" "$T/plan74.md"; approve .claude/PLAN_74.md "$W"
+FAKE_ACTIONS='cp "$T/calc_add1.py" calc.py; printf "def neg(a):\n    return -a\n# 74\n" >> calc.py' \
+  $DP 1 --plan .claude/PLAN_74.md --via qwen --model fake/m --no-baseline --repo "$W" > "$T/out.txt" 2>&1
+RUNID=$(rid); [ -n "$RUNID" ] || setup_failed "run for PR 74" "$T/out.txt"
+$DP --verdict "$RUNID" PASS --repo "$W" > "$T/v.txt" 2>&1 || setup_failed "PASS of the run for PR 74" "$T/v.txt"
+( cd "$W" && git add -A && git commit -qm "run 74" && git push -qf origin "HEAD:refs/pull/74/head" ) || setup_failed "push of PR 74"
+prjson 74; FAKE_JSON="$T/clean.txt" flash 74 fake/m --tier low || setup_failed "review of PR 74" "$T/out.txt"
+$DP --suite --base main --plan .claude/PLAN_74.md --repo "$W" > "$T/suite.txt" 2>&1; SRC_RC=$?; st 74; RC0=$RC
+git -C "$C" worktree remove --force "$W" || setup_failed "removal of worktree T74"
+printf '# Plan\n## Phase 1 - other\nExecutor: planner\nFiles: other.py\nAcceptance:\n- `true`\n' > "$C/.claude/PLAN_other.md"
+approve .claude/PLAN_other.md "$C"; st 74                                       # another ticket's approval writes drift.json
+[ $SRC_RC -eq 0 ] && [ $RC0 -eq 0 ] && [ $RC -eq 0 ] && line "CURRENT HEAD" "REVIEWED at low" \
+  && has "declared by the Test plan (REPLACE, Source: ticket)" \
+  && ok "G.11 a ticket keeps its approvals when its worktree is removed: its declaration still counts after another ticket's approval" \
+  || show "G.11 (suite rc $SRC_RC, gate rc before the removal $RC0)"
+W2="$C/.claude/worktrees/T74b"; git -C "$C" worktree add -q --detach "$W2" "$(hd 74)" || setup_failed "worktree T74b"
+mkdir -p "$W2/.claude"; cp "$T/plan74.md" "$W2/.claude/PLAN_74.md"; approve .claude/PLAN_74.md "$W2"
+$DP --suite --base main --plan .claude/PLAN_74.md --repo "$W2" > "$T/suite.txt" 2>&1; SRC_RC=$?; st 74
+[ $SRC_RC -eq 0 ] && [ $RC -eq 0 ] && line "CURRENT HEAD" "REVIEWED at low" \
+  && has "declared by the Test plan (REPLACE, Source: ticket)" \
+  && ok "G.12 a check in a new checkout of the head (another ticket) counts while the newest approved Test plan of the PR's ticket holds its row" \
+  || show "G.12 (suite rc $SRC_RC)"
 fi
 
 finish

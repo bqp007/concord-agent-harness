@@ -24,9 +24,68 @@ SUITE_FORMAT = "Suite: `<command>` (tests: <globs>)"
 BAD = ("regression", "lost")            # the decisions that withhold the candidate unless the Test plan declares them
 ORDER = ("regression", "lost", "flaky", "pre-existing", "fixed", "skipped", "kept")
 LISTED = ("regression", "lost", "flaky", "fixed")      # the decisions a report lists by name; the others it counts
-SUITE_V = 2                             # the record version; the PR gate counts no record of another version
+SUITE_V = 3                             # the record version; the PR gate counts no record of another version
 SAID = {"pass": "passes", "fail": "fails", "skip": "is skipped", None: "is missing"}
-ADDRESS = re.compile(r"0x[0-9a-fA-F]{6,}")            # a memory address in a test's name, different in every run
+ADDRESS = re.compile(r"(?<= at )0x[0-9a-fA-F]+")     # a memory address in an object's repr, different in every run
+# The import probe, put first on each run's PYTHONPATH as sitecustomize.py: every Python process of the run marks that
+# it ran, and records each module of the tree's own code (CONCORD_SUITE_NAMES) that it imports from outside the grading
+# copy, from an installed copy, an editable install or any other folder alike, but not the standard library's module of
+# that name. It needs no bytecode. It then runs the sitecustomize it shadows, if there is one.
+PROBE = r'''import os, sys, sysconfig
+
+
+def _concord_probe():
+    out, copy = os.environ.get("CONCORD_SUITE_PROBE"), os.environ.get("CONCORD_SUITE_COPY")
+    if not out or not copy or not os.path.isdir(out):
+        return
+    names = set(filter(None, os.environ.get("CONCORD_SUITE_NAMES", "").split(",")))
+    copy = os.path.realpath(copy)
+    std = tuple(os.path.realpath(sysconfig.get_paths()[k]) + os.sep for k in ("stdlib", "platstdlib"))
+    log = os.path.join(out, "imports-%d.txt" % os.getpid())
+    open(log, "a").close()
+
+    def check(name, origin):
+        if name.partition(".")[0] in names and origin and os.path.isabs(origin):
+            real = os.path.realpath(origin)
+            if real.startswith(std) and "-packages" + os.sep not in real:
+                return
+            if real != copy and not real.startswith(copy + os.sep):
+                with open(log, "a") as fh:
+                    fh.write("%s\t%s\n" % (name, real))
+
+    class Watch:
+        @staticmethod
+        def find_spec(name, path=None, target=None):
+            if name.partition(".")[0] not in names:
+                return None
+            for finder in list(sys.meta_path):
+                find = None if finder is Watch else getattr(finder, "find_spec", None)
+                spec = find(name, path, target) if find else None
+                if spec is not None:
+                    check(name, spec.origin)
+                    return spec
+            return None
+
+    sys.meta_path.insert(0, Watch)
+    for name, module in list(sys.modules.items()):
+        check(name, getattr(module, "__file__", None))
+
+
+def _concord_chain():
+    here = os.path.dirname(os.path.abspath(__file__))
+    sys.path[:] = [p for p in sys.path if os.path.abspath(p or os.curdir) != here]
+    me = sys.modules.pop("sitecustomize", None)
+    try:
+        import sitecustomize  # noqa: F401 - the sitecustomize this one shadows
+    except ImportError as exc:
+        if exc.name != "sitecustomize":
+            raise
+        sys.modules["sitecustomize"] = me
+
+
+_concord_probe()
+_concord_chain()
+'''
 DECLARE_HINT = ("  A REPLACE or DELETE row of the approved Test plan, with a Source, declares a test by its id as shown "
                 "here (in backticks), by its test file, or by a name that no other old test has.")
 
@@ -47,12 +106,11 @@ def repo_suite(repo):
 
 
 def results_of(folder):
-    """{test id: {result: count}} from the JUnit XML files a run wrote into `folder`, each result pass, fail or skip. A
-    test id is `<classname>::<name>`, with memory addresses blanked so that the name is the same in every run. A test
-    reported more than once in one file (parameters that differ only in an address, say) counts each report; a test
-    the run reports from more than one file (the same tests run once per backend, say) is one test per file:
-    `<id> [<file>]`."""
-    reports = []
+    """{test id: {result file: {result: count}}} from the JUnit XML files a run wrote into `folder`, each result pass,
+    fail or skip. A test id is `<classname>::<name>`, with memory addresses blanked so that the name is the same in
+    every run. A test reported more than once in one file (parameters that differ only in an address, say) counts each
+    report."""
+    out = {}
     for path in sorted(Path(folder).rglob("*.xml")):
         try:
             root = ET.parse(path).getroot()
@@ -65,14 +123,23 @@ def results_of(folder):
                 continue
             kinds = {child.tag for child in case}
             result = "fail" if kinds & {"failure", "error"} else "skip" if "skipped" in kinds else "pass"
-            reports.append((ADDRESS.sub("0x?", f"{cls}::{name}" if cls else name), where, result))
-    files = {}
-    for test, where, _result in reports:
-        files.setdefault(test, set()).add(where)
+            test = ADDRESS.sub("0x?", f"{cls}::{name}" if cls else name)
+            counts = out.setdefault(test, {}).setdefault(where, {})
+            counts[result] = counts.get(result, 0) + 1
+    return out
+
+
+def keyed(raw, split):
+    """{test: {result: count}} of one run's results_of: a test the base run reported from more than one result file
+    (`split`: the same tests run once per backend, say) is one test per file, `<id> [<file>]`, in every run, so that
+    results swapping between files show; any other test counts its reports from every file together, so that a backend
+    the candidate adds does not make the test look lost."""
     out = {}
-    for test, where, result in reports:
-        counts = out.setdefault(f"{test} [{where}]" if len(files[test]) > 1 else test, {})
-        counts[result] = counts.get(result, 0) + 1
+    for test, files in raw.items():
+        for where, counts in files.items():
+            mine = out.setdefault(f"{test} [{where}]" if test in split else test, {})
+            for result, n in counts.items():
+                mine[result] = mine.get(result, 0) + n
     return out
 
 
@@ -122,61 +189,99 @@ def checked_tree(repo, tree, base_tree, globs):
         die(f"SUITE ERROR: cannot put the base's tests into the candidate: {exc}")
 
 
-def checkout_imports(repo, tree, cache):
-    """The files of `tree` that a run imported from the checkout rather than from its grading copy, read from the
-    bytecode Python wrote into the run's own cache (`cache`, PYTHONPYCACHEPREFIX), which mirrors the path of each
-    source file it compiled. An editable install or a PYTHONPATH that points at the checkout does this, and then both
-    sides run the checkout's code."""
-    top = Path(repo).resolve()
-    files = set(git(repo, "ls-tree", "-r", "--name-only", "-z", tree).split("\0"))
-    found = set()
-    for pyc in Path(cache).rglob("*.pyc"):
-        source = (Path("/") / pyc.relative_to(cache)).with_name(pyc.name.split(".", 1)[0] + ".py").resolve()
-        if source.is_relative_to(top) and source.relative_to(top).as_posix() in files:
-            found.add(source.relative_to(top).as_posix())
-    return sorted(found)
+def tree_modules(paths, globs):
+    """The top-level names under which Python imports the tree's own code (its files `paths`, the test files the globs
+    match left out): a module at the top level or under src/, a package under src/, and a package at the top level that
+    has an __init__.py."""
+    present = set(paths)
+    names = set()
+    for path in paths:
+        if not path.endswith(".py") or path_matches(path, globs):
+            continue
+        parts = path.split("/")
+        if parts[0] == "src" and len(parts) > 1:
+            parts = parts[1:]
+        elif len(parts) > 1 and f"{parts[0]}/__init__.py" not in present:
+            continue
+        name = parts[0][:-3] if len(parts) == 1 else parts[0]
+        if name.isidentifier():
+            names.add(name)
+    return names
 
 
-def run_suite(repo, tree, command, side, scratch):
-    """The results of one run of the Suite command in a grading copy whose files are `tree`. Every run of one check
-    makes its copy at the same path (`scratch` names it), so a test named after the folder it runs in keeps its name;
-    each run has a Python bytecode cache of its own (PYTHONPYCACHEPREFIX), since a cache keyed by that path would hand
-    one side the bytecode compiled from the other side's files. Exit 2 for a run past the timeout, a run that imported
-    files of the tree from the checkout (checkout_imports), a base run in which no test passes, and a base run that
-    exits non-zero with no failing test (a crash, an interrupted run or a failed step: the base's results, which
-    decide what the candidate must keep, may be partial). A candidate run's exit status proves nothing about the old
-    tests: one it does not report is lost."""
-    out = tempfile.mkdtemp(prefix="results-", dir=scratch)
-    cache = tempfile.mkdtemp(prefix="pycache-", dir=scratch)
-    env = (f"export CONCORD_SUITE_RESULTS={shlex.quote(out)} PYTHONPYCACHEPREFIX={shlex.quote(cache)}; "
-           "unset PYTHONDONTWRITEBYTECODE")
+def probe_findings(out):
+    """(whether a Python process of the run ran the import probe, the `module from file` imports from outside the
+    grading copy that it recorded) from the probe's folder `out`."""
+    logs = list(Path(out).glob("imports-*.txt"))
+    found = sorted({" from ".join(line.split("\t", 1)) for log in logs
+                    for line in log.read_text(errors="replace").splitlines() if "\t" in line})
+    return bool(logs), found
+
+
+def run_suite(repo, tree, command, side, scratch, globs):
+    """The results (results_of) of one run of the Suite command in a grading copy whose files are `tree`. Every run of
+    one check makes its copy at the same path (`scratch` names it), so a test named after the folder it runs in keeps
+    its name; each run has a Python bytecode cache of its own (PYTHONPYCACHEPREFIX), since a cache keyed by that path
+    would hand one side the bytecode compiled from the other side's files, and the import probe (PROBE) first on its
+    PYTHONPATH. Exit 2 for a run past the timeout; a run that imported the tree's code from outside its grading copy, or
+    that reported the results of Python test files while no process of it ran the probe; a base run in which no test
+    passes; and a base run whose exit status does not match its results. The check reads 0 as every test passed and 1
+    as a test failed: any other status is a crash or an interrupted run, and 0 with a failing test or 1 with none hides
+    one, so the base's results, which decide what the candidate must keep, may be partial. A candidate run's exit status
+    proves nothing about the old tests: one it does not report is lost."""
+    paths = [p for p in git(repo, "ls-tree", "-r", "--name-only", "-z", tree).split("\0") if p]
+    out, cache, probe, seen = (tempfile.mkdtemp(prefix=f"{kind}-", dir=scratch)
+                               for kind in ("results", "pycache", "probe", "imports"))
+    (Path(probe) / "sitecustomize.py").write_text(PROBE)
+    names = ",".join(sorted(tree_modules(paths, globs)))
     try:
         with grading_copy(repo, tree, scratch) as work:
-            rc, output = run_check(f"{env}; {command}", work, SUITE_TIMEOUT_S)
+            env = " ".join(f"{k}={shlex.quote(str(v))}" for k, v in (
+                ("CONCORD_SUITE_RESULTS", out), ("PYTHONPYCACHEPREFIX", cache), ("CONCORD_SUITE_PROBE", seen),
+                ("CONCORD_SUITE_COPY", work), ("CONCORD_SUITE_NAMES", names)))
+            rc, output = run_check(f'export {env} PYTHONPATH={shlex.quote(probe)}"${{PYTHONPATH:+:$PYTHONPATH}}"; '
+                                   f"unset PYTHONDONTWRITEBYTECODE; {command}", work, SUITE_TIMEOUT_S)
     except TreeError as exc:
         die(f"SUITE ERROR: cannot make the grading copy: {exc}")
     if rc == 124:
         die(f"SUITE ERROR: the Suite command ran past {SUITE_TIMEOUT_S} s on the {side}")
-    leaked = checkout_imports(repo, tree, cache)
+    ran, leaked = probe_findings(seen)
     if leaked:
-        more = " and more" if len(leaked) > 3 else ""
-        die(f"SUITE ERROR: the {side} run imported files of the checkout instead of its grading copy's "
-            f"({', '.join(leaked[:3])}{more}), so both sides would run the checkout's code: make the Suite command "
-            "import the code under test from its working folder (pytest's `pythonpath` setting, or PYTHONPATH=src), "
-            "not through an editable install or a PYTHONPATH that points at the checkout")
-    results = results_of(out)
+        more = f" and {len(leaked) - 3} more" if len(leaked) > 3 else ""
+        die(f"SUITE ERROR: the {side} run imported the tree's code from outside its grading copy "
+            f"({'; '.join(leaked[:3])}{more}), so it did not test the {side}'s code: make the Suite command import the "
+            "code under test from its working folder (PYTHONPATH=src:$PYTHONPATH, or pytest's `pythonpath` setting once "
+            "the base has it), not from an installed copy, an editable install or a PYTHONPATH that points elsewhere")
+    raw = results_of(out)
+    reports = [counts for files in raw.values() for counts in files.values()]
+    passed, failed = (any(counts.get(r) for counts in reports) for r in ("pass", "fail"))
     tail = "\n".join(output.strip().splitlines()[-5:])
-    if side == "base" and not any(r.get("pass") for r in results.values()):
-        die(f"SUITE ERROR: no test passed on the base (exit {rc}, {len(results)} reported), so the check has nothing to "
+    if raw and not ran and any(p.endswith(".py") and path_matches(p, globs) for p in paths):
+        die(f"SUITE ERROR: the {side} run reported test results, but no Python process of it ran the check's import "
+            "probe, so the check cannot see whether it imported the tree's code from its grading copy: let the Suite "
+            "command keep the PYTHONPATH it is given (PYTHONPATH=src:$PYTHONPATH, not PYTHONPATH=src) and run Python "
+            "on this machine, without -I, -E or -S and not through a runner that clears the environment (tox, a "
+            f"container). Its last output:\n{tail}")
+    if side == "base" and not passed:
+        die(f"SUITE ERROR: no test passed on the base (exit {rc}, {len(raw)} reported), so the check has nothing to "
             "compare: the Suite command runs every test file and writes JUnit XML into $CONCORD_SUITE_RESULTS (pytest "
             f"stops at a collection error unless --continue-on-collection-errors is given). Its last output:\n{tail}")
-    if side == "base" and rc != 0 and not any(r.get("fail") for r in results.values()):
-        die(f"SUITE ERROR: the Suite command exited {rc} on the base but reported no failing test, so its results may "
-            "be partial (a crash, an interrupted run, or a step that failed without a test result, such as a coverage "
-            f"threshold) and cannot say what the candidate must keep. Its last output:\n{tail}")
-    if not results:
+    if side == "base" and rc not in (0, 1):
+        die(f"SUITE ERROR: the Suite command exited {rc} on the base. The check reads 0 as every test passed and 1 as "
+            "a test failed (pytest's convention), and any other status as a run that did not finish (a crash or an "
+            "interruption), whose results cannot say what the candidate must keep: wrap a runner whose statuses differ "
+            f"so that it exits 0 or 1. Its last output:\n{tail}")
+    if side == "base" and rc == 1 and not failed:
+        die(f"SUITE ERROR: the Suite command exited 1 on the base but reported no failing test, so its results may be "
+            "partial (a step that failed without a test result, such as a coverage threshold) and cannot say what the "
+            f"candidate must keep. Its last output:\n{tail}")
+    if side == "base" and rc == 0 and failed:
+        die("SUITE ERROR: the Suite command exited 0 on the base although a test failed, so its exit status cannot show "
+            "a run that stopped early: let the runner's exit status through (no `|| true`, and no later step that "
+            f"resets it). Its last output:\n{tail}")
+    if not raw:
         print(f"note: the candidate run reported no test (exit {rc}); its last output:\n{tail}")
-    return results
+    return raw
 
 
 def test_parts(name):
@@ -200,14 +305,15 @@ def anchor(got, parts, in_file):
 def names_test(cell, test, tests):
     """Whether a Test plan cell names `test`, one of the base's tests (`tests`): by its id as --suite prints it, in
     backticks; by its test file (`tests/test_calc.py`, `test_calc.py::TestAdd`), which names every test in it; or by a
-    name that ends with the test's name (`test_add`, `TestAdd.test_add`). Parameters and argument lists are ignored, so
-    a name covers every parameter of its test. A name that matches tests in two places (two files, or two tests of one
-    name) names none of them, and a folder names no test."""
+    name that ends with the test's name (`test_add`, `TestAdd.test_add`). A name without parameters covers every
+    parameter of its test; an id in backticks with parameters names only that test. A name that matches tests in two
+    places (two files, or two tests of one name) names none of them, and a folder names no test."""
     cell = ADDRESS.sub("0x?", cell)
     if test in (span.strip() for span in re.findall(r"`([^`]+)`", cell)):
         return True
+    loose = re.sub(r"`[^`]*\[[^`]*`", " ", cell)          # an id with parameters names only its own test
     parts = test_parts(test)
-    for tok in re.findall(r"[A-Za-z_][\w./:]*", re.sub(r"\[[^\]]*\]|\([^)]*\)", "", cell)):
+    for tok in re.findall(r"[A-Za-z_][\w./:]*", re.sub(r"\[[^\]]*\]|\([^)]*\)", "", loose)):
         got, in_file = test_parts(tok.rstrip(".:/")), ".py" in tok
         if got and anchor(got, parts, in_file) is not None \
                 and len({anchor(got, test_parts(t), in_file) for t in tests} - {None}) == 1:
@@ -293,8 +399,8 @@ def suite_record(root, tree, base):
 
 
 def newest_rows(root, tid):
-    """The Test plan rows of the ticket's newest approved revision, the one every checkout reads alike; [] when the
-    ticket has none."""
+    """The Test plan rows of the ticket's newest approved revision, the one approved last (also when its text was
+    approved before) and the one every checkout reads alike; [] when the ticket has none."""
     approved, rev = ticket_approved(root, tid, "")
     return plan_rows(approved) if rev else []
 
@@ -303,8 +409,9 @@ def gate_lines(root, rec, head, mb, suite, tickets):
     """(why the PR gate withholds REVIEWED, or "", the OLD TESTS lines it prints) for the old-test record of a PR head
     at its merge base `mb`; rec None: no check ran on that head and base. Only a record of this version of the check
     (SUITE_V) made under the repo notes' current Suite line (`suite`: command, globs) counts. A declaration counts only
-    when the record's ticket is one whose runs produced the pull request (`tickets`) and the newest approved revision of
-    that ticket's Test plan still holds the row that made it; any other declared test counts as undeclared."""
+    while the newest approved revision of the Test plan of a ticket whose runs produced the pull request (`tickets`)
+    holds the row that made it, whichever checkout ran the check: a check in a new checkout of the head, whose ticket
+    has no run, counts by that row; any other declared test counts as undeclared."""
     run = (f"in the ticket's checkout, with {head[:8]} checked out and no other change, run `concord.py --suite --base "
            f"{mb[:12]}`, with --plan when its approved Test plan declares changed tests")
     at = f"for head {head[:8]} at merge base {mb[:8]}"
@@ -316,10 +423,10 @@ def gate_lines(root, rec, head, mb, suite, tickets):
     if (rec.get("command"), rec.get("tests")) != (suite[0], list(suite[1])):
         return "run under another Suite line", [f"OLD TESTS: STALE {at}: the check ran under another Suite line than "
                                                 f"the repo notes' current one; {run}"]
-    ours = rec.get("ticket") in tickets
-    rows = newest_rows(root, rec["ticket"]) if ours and rec.get("ticket") else []
-    void = ("the newest approved revision of its ticket's Test plan no longer holds the row that declared it" if ours
-            else "the plan that declared it belongs to a ticket with no run in this pull request")
+    rows = [row for tid in tickets for row in newest_rows(root, tid)]
+    void = ("the newest approved revision of its ticket's Test plan no longer holds the row that declared it"
+            if rec.get("ticket") in tickets else "the plan that declared it belongs to a ticket with no run in this pull "
+            "request, and no ticket with a run in it holds that row in the newest approved revision of its Test plan")
     items = [dict(i, declared=None, voided=void) if i.get("declared") and i["declared"].get("row") not in rows else i
              for i in rec.get("items") or []]
     now = dict(rec, items=items)
@@ -345,9 +452,11 @@ def report_section(root, tid):
 
 def cmd_suite(args):
     """--suite: the old-test check of the checkout against --base (default HEAD), recorded under
-    <runs root>/suite/<candidate tree>-<base commit>.json. A suspect (a regression or a lost test) counts only when a
-    second run of both sides repeats it, or when the second base run does not report it. Exit 0 for CLEAN or DECLARED,
-    1 for UNDECLARED, 2 when the check cannot run."""
+    <runs root>/suite/<candidate tree>-<base commit>.json. A suspect (a regression or a lost test) is cleared only by a
+    second run of both sides that keeps it (flaky). A test the candidate fails that the base run did not report exits
+    2: the base run may have stopped before it (the failure of a module or class that holds base tests, which no
+    longer imports, say, is not such a test: its tests are lost). Exit 0 for CLEAN or DECLARED, 1 for UNDECLARED, 2 when the check
+    cannot run."""
     repo = repo_root(args.repo or os.getcwd())
     suite = repo_suite(repo)
     if suite is None:
@@ -375,16 +484,26 @@ def cmd_suite(args):
     checked = checked_tree(repo, candidate, base_tree, globs)
     with tempfile.TemporaryDirectory(prefix="concord-suite-") as scratch:
         def results(tree, side):
-            return run_suite(repo, tree, command, side, Path(scratch))
+            return keyed(run_suite(repo, tree, command, side, Path(scratch), globs), split)
 
-        base_results = results(base_tree, "base")          # first: a Suite command that reports nothing stops here
-        cand = results(checked, "candidate")
+        raw_base = run_suite(repo, base_tree, command, "base", Path(scratch), globs)   # first: it may stop the check
+        split = {t for t, files in raw_base.items() if len(files) > 1}
+        base_results, cand = keyed(raw_base, split), results(checked, "candidate")
+        within = {t.replace("::", ".") for t in base_results}
+        unseen = sorted(t for t, counts in cand.items() if t not in base_results and counts.get("fail")  # not a module
+                        and not any(b.startswith(t.replace("::", ".") + ".") for b in within))      # of base tests
+        if unseen:
+            more = f" and {len(unseen) - 3} more" if len(unseen) > 3 else ""
+            die(f"SUITE ERROR: the candidate fails tests that the base run did not report ({', '.join(unseen[:3])}"
+                f"{more}): either the base run stopped before them (a step of the Suite command that crashed while a "
+                "later one exited 0 or 1) or the candidate's code adds them (parameters taken from the code), and the "
+                "check cannot tell which")
         decisions = decide(base_results, cand)
         suspects = [t for t, d in decisions.items() if d in BAD]
         if suspects:
             again = decide(results(base_tree, "base"), results(checked, "candidate"))
             for t in suspects:
-                if t in again and again[t] not in BAD:     # a test the second base run does not report stays a suspect
+                if again.get(t) == "kept":                 # only a second run that keeps a suspect clears it
                     decisions[t] = "flaky"
     counts = {k: sum(1 for d in decisions.values() if d == k) for k in ORDER}
     tests = list(decisions)
