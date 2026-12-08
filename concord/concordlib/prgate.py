@@ -649,7 +649,8 @@ def judge_head(repo, root, n, slug, head, base, mb, entries):
     lines): one headline (REVIEWED at T, UNREVIEWED, FINDINGS OPEN, OLD TESTS OPEN, or NO CHANGES for an empty diff),
     the open findings, one line per file of the diff saying which review covers it or that the owner waived it, the
     OLD TESTS lines when the repo notes have a Suite line, and the GRADED line. With a Suite line, a head is REVIEWED
-    only when the old-test check of its tree against the merge base declared every regression and lost test (OLD
+    only when the old-test check of its tree against the merge base ran under that line and declared every regression
+    and lost test by a row that the newest approved Test plan of a ticket whose runs produced the PR still holds (OLD
     TESTS OPEN otherwise). The record's exit code is 0 only for REVIEWED. Nothing is printed or saved."""
     files = pr_files_at(repo, mb, head)
     if not files:
@@ -675,8 +676,10 @@ def judge_head(repo, root, n, slug, head, base, mb, entries):
     uncovered = [f for f in files if f not in waived and (f in binary or wants(f))]
     tier = TIER_NAME[max(need.values(), default=TIER_RANK["medium"])]
     stale = len(entries) - len(valid)
-    old_why, old_lines = (gate_lines(suite_record(root, head_tree(repo, head), mb), head, mb)
-                          if repo_suite(repo) is not None else ("", []))
+    suite = repo_suite(repo)
+    old_rec = suite_record(root, head_tree(repo, head), mb) if suite else None
+    old_why, old_lines = (gate_lines(root, old_rec, head, mb, suite, {m.get("ticket") for m in runs} - {None})
+                          if suite else ("", []))
     if open_:
         kinds = {}
         for f in open_:

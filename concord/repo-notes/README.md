@@ -13,10 +13,13 @@ worktree reads its main checkout's notes.
 - A ``Suite: `<command>` (tests: <globs>)`` line names the repository's whole test suite for the old-test check
   (`concord.py --suite`): a command that runs every test file and writes JUnit XML into `$CONCORD_SUITE_RESULTS`, and
   the globs of the files whose base versions run on the candidate: the tests and the files that change how they run.
-  A glob matches the whole path or the file name. Globs that match no file of the base, and a base run in which no
-  test passes, stop the check (exit 2); a file the globs leave out, such as test settings in `pyproject.toml`, comes
-  from the candidate. With this line, `--pr-status` prints REVIEWED only after the check passed on the pull request's
-  head. For pytest, on one line:
+  A glob matches the whole path or the file name. The command runs every test even after a failure (no `-x`,
+  `--maxfail` or `&&` between test commands) and imports the code under test from its working folder, not through
+  an editable install of the checkout (pytest's `pythonpath = src` setting, say). Globs that match no file of the
+  base, a base run in which no test passes, a base run that exits non-zero with no failing test (a coverage
+  threshold, say) and a run that imports files of the checkout stop the check (exit 2); a file the globs leave out,
+  such as test settings in `pyproject.toml`, comes from the candidate. With this line, `--pr-status` prints REVIEWED only
+  after the check passed on the pull request's head under the line as it stands. For pytest, on one line:
 
   ```text
   Suite: `pytest -q --continue-on-collection-errors --junitxml="$CONCORD_SUITE_RESULTS/junit.xml"` (tests: tests/**, conftest.py)
