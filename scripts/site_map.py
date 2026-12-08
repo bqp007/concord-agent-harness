@@ -98,8 +98,8 @@ NODES = [
          reads="PLAN_<ticket>.md when it continues one, your OWNER.md when there is one, and the state the "
                "dispatcher recorded for the plan (concord.py --phases).",
          writes="The plan: the grill's answers under ## Settled and ## Defaults taken, the lanes under ## Passes "
-                "and, when the context runs large, ## Handoff. After the report, the repo-notes lines the ticket "
-                "changed.",
+                "and, when the context runs large, ## Handoff. After the report, the repo-notes observations the "
+                "ticket taught; the owner rules only on the owner's word.",
          never="Works beyond the approved plan without asking; lets owner words stand in for the verifier's "
                "APPROVE; commits."),
     dict(id="delegate", kind="command", title="delegate", sub="run delegate, on a plan",

@@ -1075,7 +1075,7 @@ window.CONCORD_MAP = {
     ],
     [
      "Writes",
-     "The plan: the grill's answers under ## Settled and ## Defaults taken, the lanes under ## Passes and, when the context runs large, ## Handoff. After the report, the repo-notes lines the ticket changed."
+     "The plan: the grill's answers under ## Settled and ## Defaults taken, the lanes under ## Passes and, when the context runs large, ## Handoff. After the report, the repo-notes observations the ticket taught; the owner rules only on the owner's word."
     ],
     [
      "Never",

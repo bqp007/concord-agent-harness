@@ -164,6 +164,15 @@ def repo_name(repo):
     return common.parent.name if common.name == ".git" else Path(repo).name
 
 
+def owner_rules(repo):
+    """The owner rules of the repository's notes: their text above the `## Observations` heading, or '' without
+    notes. Only these bind, so the configuration lines (Cases, Risk floor, Suite) are read here; what a session
+    records under Observations is advisory."""
+    path = NOTES_DIR / f"{repo_name(repo)}.md"
+    text = path.read_text(errors="replace") if path.is_file() else ""
+    return re.split(r"^##\s+Observations\s*$", text, maxsplit=1, flags=re.M | re.I)[0]
+
+
 def runs_root(repo, make=True):
     """The folder of the run records, in the repository's common git folder. make=False, for a command that only reads:
     the folder may be missing."""

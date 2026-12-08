@@ -700,7 +700,7 @@ def build_task(repo, plan_rel, phase, phase_text, extra, revision=None, snapshot
     if revision:
         task += f"Approved plan (revision {revision['n']}): {snapshot or revision['path']}\n"
     if notes:
-        task += f"\nRepository notes (binding; written by the maintainers):\n{notes}\n"
+        task += f"\nRepository notes (the owner rules bind; the ## Observations are advisory):\n{notes}\n"
     found = ticket_notes(repo, plan_rel)
     if found:
         task += f"\nTicket notes (found by earlier executors of this plan):\n{found}\n"

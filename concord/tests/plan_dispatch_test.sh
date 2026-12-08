@@ -115,6 +115,10 @@ lint 2; cp "$T/out.txt" "$T/out2.txt"; lint 1
 line "PLAN LINT: phase 1" "my cases.md" && ! line "PLAN LINT" 'Tests:' && ! line "PLAN LINT: phase 2" "my cases.md" "$T/out2.txt" \
   && ok "an executor phase that lists the Cases file (a backticked path with a space) is linted; a planner phase may list it" \
   || { bad "Cases lint"; grep LINT "$T/out.txt" "$T/out2.txt"; }
+printf '# repo\n## Observations\n- Cases: `my cases.md` (source: an earlier ticket, at abc1234)\n' > "$T/concord/repo-notes/repo.md"; lint 1
+! line "PLAN LINT: phase 1" "my cases.md" \
+  && ok "the same Cases line under ## Observations names no Cases file: an observation sets no configuration" \
+  || { bad "Cases line under Observations"; grep LINT "$T/out.txt"; }
 rm -f "$T/concord/repo-notes/repo.md"
 # the method is the executor's, cheap or not: no phase is asked for Steps:, and an older models.conf `frontier =` line
 # is still read without a warning

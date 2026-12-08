@@ -15,8 +15,8 @@ from pathlib import Path
 from . import records
 from .plan import (MARKED, acceptance_lines, acceptance_tails, approval_text, command_spans, current_revision,
                    field_block, parse_files, parse_scope, phase_spans, plan_number, verified_hash)
-from .base import (NOTES_DIR, checkout_id, die, extract_phase, file_hash, git, pid_alive, read_plan, repo_name,
-                   repo_root, run_git, runs_root, ticket_checkout, ticket_hash, ticket_id, write_atomic)
+from .base import (NOTES_DIR, checkout_id, die, extract_phase, file_hash, git, owner_rules, pid_alive, read_plan,
+                   repo_name, repo_root, run_git, runs_root, ticket_checkout, ticket_hash, ticket_id, write_atomic)
 from .executors import ANSI, parse_wall
 from .tree import in_scope
 from .store import drift_update, load_drift
@@ -180,7 +180,8 @@ def conflict_lines(conflicts, phase=None):
 
 
 def repo_notes(repo):
-    """Binding repository facts for executors, or ''. Kept short on purpose."""
+    """The repository's notes for executors and reviewers (owner rules, then observations), or ''. Kept short on
+    purpose."""
     path = NOTES_DIR / f"{repo_name(repo)}.md"
     if not path.is_file():
         return ""
@@ -191,9 +192,10 @@ def repo_notes(repo):
 
 
 def repo_cases(repo):
-    """The automation test-case file the repo notes name (`Cases: <path>`), repo-relative, or None. Only the session
-    changes it (the KB step): start_state hashes it with the acceptance files, so an executor edit blocks PASS."""
-    m = re.search(r"^\s*(?:[-*]\s+)?Cases:\s*(?:`([^`\n]+)`|([^`\s]+))", repo_notes(repo), re.M)
+    """The automation test-case file the repo notes' owner rules name (`Cases: <path>`), repo-relative, or None. Only
+    the session changes it (the KB step): start_state hashes it with the acceptance files, so an executor edit blocks
+    PASS."""
+    m = re.search(r"^\s*(?:[-*]\s+)?Cases:\s*(?:`([^`\n]+)`|([^`\s]+))", owner_rules(repo), re.M)
     return (m.group(1) or m.group(2)).strip() if m else None
 
 
