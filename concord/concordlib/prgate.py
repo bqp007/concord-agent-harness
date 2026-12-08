@@ -18,6 +18,7 @@ from .tiers import (TIER_NAME, TIER_RANK, other_family, required_tier_rank, revi
 from .gates import POINTER_CAP_CHARS, revision_text
 from .diffs import diff_names, is_binary_change
 from .schema import DELTA_SEVERITIES, GATE_SEVERITIES, REVIEW_OPEN_STATUSES
+from .suite import gate_lines, repo_suite, suite_record
 
 
 def pr_counted_tier(meta, reviewer):
@@ -623,15 +624,16 @@ def graded_line(repo, root, head):
 
 
 def pr_evaluation(n, slug, head, base, mb, tier, code, word, line, files=None, open_findings=(), waived=(), runs=(),
-                  graded="", file_runs=None):
+                  graded="", file_runs=None, old_tests=""):
     """One record of an evaluation that judged a PR head: its diff identity, the tier, the exit code and word, the
     headline as printed, each file's printed coverage, the open finding ids, the ids of the runs that produced it, the
-    ids of those that count for each file (`file_runs`, pr_attributable_runs) and the GRADED line as printed (`graded`),
-    so a saved judgment says by itself what it judged."""
+    ids of those that count for each file (`file_runs`, pr_attributable_runs), the GRADED line as printed (`graded`)
+    and the first OLD TESTS line, "" without a Suite line (`old_tests`), so a saved judgment says by itself what it
+    judged."""
     return {"v": 1, "at": datetime.now(timezone.utc).isoformat(timespec="microseconds"), "pr": n, "slug": slug or "",
             "head": head, "base": base, "merge_base": mb, "tier": tier, "exit": code, "word": word, "line": line,
             "files": dict(files or {}), "open_findings": list(open_findings), "waived": list(waived), "runs": list(runs),
-            "graded": graded, "file_runs": dict(file_runs or {})}
+            "graded": graded, "file_runs": dict(file_runs or {}), "old_tests": old_tests}
 
 
 def save_pr_evaluation(root, n, slug, evaluation):
@@ -644,9 +646,11 @@ def save_pr_evaluation(root, n, slug, evaluation):
 
 def judge_head(repo, root, n, slug, head, base, mb, entries):
     """The gate's judgment of the PR's diff from the merge base `mb` to `head`, as (the evaluation record, the gate text's
-    lines): one headline (REVIEWED at T, UNREVIEWED, FINDINGS OPEN, or NO CHANGES for an empty diff), the open findings,
-    one line per file of the diff saying which review covers it or that the owner waived it, and the GRADED line. The
-    record's exit code is 0 only for REVIEWED. Nothing is printed or saved."""
+    lines): one headline (REVIEWED at T, UNREVIEWED, FINDINGS OPEN, OLD TESTS OPEN, or NO CHANGES for an empty diff),
+    the open findings, one line per file of the diff saying which review covers it or that the owner waived it, the
+    OLD TESTS lines when the repo notes have a Suite line, and the GRADED line. With a Suite line, a head is REVIEWED
+    only when the old-test check of its tree against the merge base declared every regression and lost test (OLD
+    TESTS OPEN otherwise). The record's exit code is 0 only for REVIEWED. Nothing is printed or saved."""
     files = pr_files_at(repo, mb, head)
     if not files:
         line = f"NO CHANGES (no file differs from the merge base {mb[:8]}: nothing to review)"
@@ -671,6 +675,8 @@ def judge_head(repo, root, n, slug, head, base, mb, entries):
     uncovered = [f for f in files if f not in waived and (f in binary or wants(f))]
     tier = TIER_NAME[max(need.values(), default=TIER_RANK["medium"])]
     stale = len(entries) - len(valid)
+    old_why, old_lines = (gate_lines(suite_record(root, head_tree(repo, head), mb), head, mb)
+                          if repo_suite(repo) is not None else ("", []))
     if open_:
         kinds = {}
         for f in open_:
@@ -682,6 +688,8 @@ def judge_head(repo, root, n, slug, head, base, mb, entries):
         head_line = "UNREVIEWED (" + ", ".join(f"{f} is binary and needs an owner waiver" if f in binary
                                                 else f"{f} needs {wants(f)}" for f in uncovered) + ")"
         word = "UNREVIEWED"
+    elif old_why:
+        head_line, word = f"OLD TESTS OPEN ({old_why})", "OLD TESTS OPEN"
     else:
         head_line = f"REVIEWED at {tier}" + (f" WITH OWNER WAIVER: {', '.join(waived)} excluded" if waived else "")
         word = "REVIEWED"
@@ -710,8 +718,9 @@ def judge_head(repo, root, n, slug, head, base, mb, entries):
     graded = graded_line(repo, root, head)
     return (pr_evaluation(n, slug, head, base, mb, tier, 0 if word == "REVIEWED" else 1, word, head_line,
                           files=file_lines, open_findings=[f["id"] for f in open_], waived=waived,
-                          runs=[m.get("run_id") for m in runs], graded=graded, file_runs=file_runs),
-            [*lines, graded])
+                          runs=[m.get("run_id") for m in runs], graded=graded, file_runs=file_runs,
+                          old_tests=old_lines[0] if old_lines else ""),
+            [*lines, *old_lines, graded])
 
 
 def pr_waiver_metas(root, n, slug, base, mb, head):

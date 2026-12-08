@@ -25,9 +25,9 @@ Ship: <PR to <branch>, or no PR and why>
 - <the change by workflow stage, one line each>
 
 ## Test plan
-| Behavior | Existing tests | Action | Home |
-|---|---|---|---|
-| <one touched behavior> | <test names, or none> | <KEEP, EXTEND, MERGE, REPLACE, DELETE or ADD> | <test file> |
+| Behavior | Existing tests | Action | Home | Source |
+|---|---|---|---|---|
+| <one touched behavior> | <test names, or none> | <KEEP, EXTEND, MERGE, REPLACE, DELETE or ADD> | <test file> | <the ticket, an owner decision, a public interface, a real caller or an existing test; none for KEEP> |
 
 ## Conflicts between sources
 - <spec, code, Figma or cases that disagree, or "none">
@@ -51,7 +51,7 @@ Files: path/to/module.py
 Follow-through: docs/module.md
 Purpose: <the observable behaviour this phase delivers>
 Steps:
-1. <the method, in order: free-deepseek-flash is assisted, so it gets the steps>
+1. <an operation that must happen, or must happen in this order, with the reason>
 Notes:
 - path/to/caller.py:main - the only caller
 - path/to/module.py:40-60 - the old parser
@@ -83,7 +83,8 @@ ETA: <N> min, lands at <hh:mm> local
   then takes for part of the plan. `## Settled` holds the owner's answers, and `## Defaults taken` each consequential
   choice that no answer settles, with its alternatives, the evidence for each and its `Source:`. The ticket and the
   owner's answers bind first, then public interfaces, real callers and pre-change tests, then the plan, which sets the
-  scope and the order; a planner default carries no owner authority. `## Open questions` is prose outside the approved
+  scope and the order; a planner default carries no owner authority, and a choice between materially different
+  outcomes that no source settles is the owner's (NEEDS_DECISION, `/concord:run` §2). `## Open questions` is prose outside the approved
   text, which none of them reads: a choice that a phase depends on goes in `## Defaults taken`. `--lint` prints a
   PLAN LINT line for a plan with no `## Ticket`, for a ticket outside a fence and for a default with no `Source:`.
   No one after the planner sees the owner's original, so the planner's copy is the ticket that binds.
@@ -107,13 +108,12 @@ ETA: <N> min, lands at <hh:mm> local
   covers.
 - `Purpose:` says the observable behaviour, `Interfaces:` and `Decisions:` the binding constraints, `Notes:` guidance.
   A Python signature in `Interfaces:` is checked only when one file of `Files:` defines its name (for a method, one
-  class): list that file rather than its folder. The
-  method is the executor's, and an assisted executor (not in models.conf `frontier`) gets it as `Steps:` too. `Steps:` is
-  optional and binds executor and reviewer: for a frontier executor write it only for operations that must
-  happen, or must happen in that order (readers accept both formats before a writer uses the new one). The `Steps:` of
-  an approved plan stay required, in their order. A `Decisions:` clause that fixes an internal method needs a cited
-  source (the ticket, a public interface, a real caller or a pre-change test); a planner default goes in `Notes:` as
-  a hint.
+  class): list that file rather than its folder. The method is the executor's, whichever model runs the phase: a plan
+  states the requirements, and the order work must take with its reason, never a method of its own. `Steps:` is
+  optional and binds executor and reviewer: write it only for operations that must happen, or must happen in that
+  order, each with its reason. The `Steps:` of an approved plan stay required, in their order. A `Decisions:` clause
+  that fixes an internal method needs a cited source (the ticket, a public interface, a real caller or a pre-change
+  test); a planner default goes in `Notes:` as a hint.
 - Split: a ticket whose parts can land and be reviewed apart gets a `## Split` table instead of phases,
   `| Child | Done when | Files | Interface it gives the others | After |`, one row per child ticket. It is verified
   and approved once; each child then gets its own plan and run (`/concord:run`, "A large ticket").
@@ -136,7 +136,14 @@ ETA: <N> min, lands at <hh:mm> local
 - Test plan: the rows and actions follow the `concord:lean-testing` skill, within its budget of new cases per behaviour
   (low 1, medium 2, high 4 by the phase's Risk); `--lint` flags a `Tests:` estimate above half of `Size:`. `Tests:` is a planning estimate: the report
   prints it beside the actual test lines and it decides nothing. Home names the test file: an executor phase that changes a Home file its Files: does
-  not list is rejected and cannot pass (exit 7).
+  not list is rejected and cannot pass (exit 7). Source names the requirement a row's tests check: the ticket, an owner
+  decision, a public interface, a real caller or an existing test; `--lint` prints a PLAN LINT line for a row that is
+  not KEEP and names none. EXTEND keeps every old assertion of its tests; a row that changes an old expectation is
+  REPLACE, and DELETE removes a test. The old-test check (`concord.py --suite --plan <plan>`, `/concord:run` §8)
+  counts an old test that now fails as declared only by such a row of the approved plan, with its Source, whose
+  Existing tests name it by its id as the check prints it (in backticks), by its test file, or by a name no other
+  test has. A test that accepts any answer checks nothing: when two outputs are allowed, test the property both
+  must have.
 - A heading or a `Field:` line inside a closed code fence is example text. A phase with two headings, or a field
   given twice, draws a PLAN LINT line, and every command reads the first.
 - One phase: about 5 files and one purpose; Steps, Notes, Interfaces, Decisions, Out of scope only when needed.
