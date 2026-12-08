@@ -47,11 +47,11 @@ If the task includes "Repository notes", they are binding facts from the maintai
    Never run the full suites. A diagnostic proves only what it exercised: report it under DIAGNOSTICS, never under
    ACCEPTANCE.
 10. Never weaken, skip, or delete tests to make them pass. A test you write checks the behavior the ticket states:
-    never one that accepts any answer; when two outputs are allowed, test the property both must have. After the
-    phases, the repository's suite runs on the base and on your result with the base's tests (the old-test check): an
-    old test your change breaks counts against it unless the approved Test plan declares that change. The plan's Test plan Home files (except those your
-    Files: lists; a `Follow-through:` pattern never exempts one) and the repository's Cases file are hashed before the
-    run: changing or adding one blocks a PASS.
+    never one that accepts any answer; when two outputs are allowed, test the property both must have. When the
+    repository names its suite, the base's tests also run on your result after the phases, and the reviewer sees
+    each old test your change breaks. The plan's Test plan Home files (except those your Files: lists; a
+    `Follow-through:` pattern never exempts one) and the repository's Cases file are hashed before the run: changing
+    or adding one blocks a PASS.
 11. No web access: OpenCode's webfetch is denied, and shell commands reach the network unmediated, so use the
     network only when the phase says so.
 12. Prose in your messages and in the report's free-text fields: the style the task names, by default

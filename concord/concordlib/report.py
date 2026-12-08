@@ -24,7 +24,6 @@ from .prgate import pr_blob_state, pr_entries, pr_finding_resolution, pr_range_s
 from .review import phase_coverage, phase_review_gaps
 from .prreview import head_sources, judge_pr
 from .verdicts import unreadable_runs
-from .suite import report_section as old_tests_section
 from .routes import report_section as routes_section
 
 
@@ -665,8 +664,8 @@ def time_section(runs, entry, text):
 
 def cmd_report(args):
     """--report: write <runs root>/reports/REPORT_<ticket>-<ticket id>.md from recorded data (phases, the plan's Test
-    plan, test lines, the newest old-test result, the routes, reviews, open items, time against the ETA, concurrency)
-    and close the ticket: the drift clock stops. The phases, the Test plan and the Tests: line come from the ticket's
+    plan, test lines, the routes, reviews, open items, time against the ETA, concurrency) and close the ticket: the
+    drift clock stops. The phases, the Test plan and the Tests: line come from the ticket's
     current approved revision (the one the plan on disk holds, else the newest); the open questions and the ETA
     (outside the approval) from the plan on disk."""
     repo = repo_root(args.repo or os.getcwd())
@@ -694,7 +693,7 @@ def cmd_report(args):
     lines += phases_section(root, approved, runs, changed, der) + coverage_section(judged, accounts)
     lines += ["", "## Test plan", ""] + (plan_section(approved, "Test plan", fences=True) or ["none in the plan"])
     lines += test_lines_section(repo, entry.get("base") or "HEAD", plan_rel, approved)
-    lines += old_tests_section(root, tid) + routes_section(root, tid, plan_rel)
+    lines += routes_section(root, tid, plan_rel)
 
     legacy = [ledger_key({"plan": plan_rel})] if any(not st.get("ticket") for st, _ in runs) else []   # 3.0.x runs' ledger
     by_key = {key: [f for f in load_ledger(root, key)["findings"] if isinstance(f, dict)]
