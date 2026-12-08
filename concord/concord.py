@@ -30,10 +30,10 @@ Usage:
   concord.py --report [--plan PLAN.md] [--repo DIR]                       # test report for the owner's acceptance test; stops the drift clock
   concord.py --verdict RUN_ID|last PASS|FAIL [--cause EXECUTOR|PLAN_GAP|TEST_DEFECT|FLAKY|PROVIDER|BLOCKED] [--note TEXT]
               [--tokens N]
-  concord.py --suite [--base REV] [--plan PLAN.md] [--repo DIR]          # old-test check: the base's tests on the base and
+  concord.py --suite --base REV [--plan PLAN.md] [--repo DIR]            # old-test check: the base's tests on the base and
                                               # on the checkout (exit 1 when a regression or lost test is undeclared)
   concord.py --route direct|repair|ask|needs-decision|plan --note REASON (--plan PLAN.md [--label TICKET] | --label TICKET)
-              [--outcome delivered|withheld|rerouted|stopped] [--repo DIR]   # record a route of /concord:run
+              [--outcome delivered|withheld|rerouted|stopped] [--model MODEL] [--repo DIR]   # record a route of /concord:run
   concord.py --resolve "MODEL WORDS"
   concord.py --models [--verify]
   concord.py --list | --check
@@ -270,7 +270,8 @@ def run_options(parser):
     """A run: its target, its limits, its feedback and the gates it passes."""
     parser.add_argument("--plan", default=None, help="plan path, relative to the repo root")
     parser.add_argument("--via", choices=EXECUTORS, help="force this harness for the run")
-    parser.add_argument("--model", help="explicit model ID for this run")
+    parser.add_argument("--model", help="explicit model ID for this run; with --route, the model that implemented the "
+                        "ticket")
     parser.add_argument("--wall", help="wall-clock limit, e.g. 30m (default from executors.conf)")
     parser.add_argument("--repo", help="repository directory (default: current directory)")
     parser.add_argument("--extra", help="extra instructions, e.g. feedback for a retry (use --extra=TEXT)")
@@ -390,11 +391,11 @@ def ticket_options(parser, modes):
     """A ticket's old-test check and its route records."""
     modes.add_argument("--suite", action="store_true", help="the old-test check: run the repo notes' `Suite:` command "
                         "on the base and on the checkout with the base's test files, decide each base test (regression, "
-                        "lost, pre-existing, fixed, kept) and record the result; with --plan, the approved Test plan's "
-                        "REPLACE and DELETE rows with a Source declare changed tests (exit 1: an undeclared regression or "
-                        "lost test)")
-    parser.add_argument("--base", metavar="REV", help="with --suite: the base commit (default HEAD; a PR's merge base "
-                        "when the checkout holds the PR head)")
+                        "lost, pre-existing, fixed, kept) and record the result; with --plan, the REPLACE and DELETE "
+                        "rows with a Source of the Test plan's newest approved revision declare changed tests (exit 1: "
+                        "an undeclared regression or lost test)")
+    parser.add_argument("--base", metavar="REV", help="with --suite (required): the commit the ticket started from, "
+                        "HEAD before its first edit (a PR's merge base when the checkout holds the PR head)")
     modes.add_argument("--route", choices=ROUTES, help="record the route the session took for a ticket (the rows of "
                         "/concord:run's routing table), with --note REASON and --plan or --label TICKET")
     parser.add_argument("--outcome", choices=OUTCOMES, help="with --route: how the route ended")

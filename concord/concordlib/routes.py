@@ -14,13 +14,18 @@ OUTCOMES = ("delivered", "withheld", "rerouted", "stopped")
 
 
 def cmd_route(args):
-    """--route ACTION --note REASON [--outcome OUTCOME], for the ticket of --plan or, without a plan, --label. The
-    plan's report also lists the routes recorded without a plan under the ticket's name (PLAN_<name>.md) or, given
-    with --plan, under --label: a direct ticket that grew into a plan keeps its earlier routes."""
+    """--route ACTION --note REASON [--outcome OUTCOME] [--model MODEL], for the ticket of --plan or, without a plan,
+    --label; MODEL is the model that implemented the ticket. The plan's report also lists the routes recorded without a
+    plan under the ticket's name (PLAN_<name>.md) or, given with --plan, under --label: a direct ticket that grew into a
+    plan keeps its earlier routes. A needs-decision route that ends delivered exits 2: the workflow withholds a
+    candidate while the owner's decision is open."""
     repo = repo_root(args.repo or os.getcwd())
     reason = (args.note or "").strip()
     if not reason:
         die('--route needs its reason: --note "<why this route>"')
+    if args.route == "needs-decision" and args.outcome == "delivered":
+        die("--route needs-decision cannot end delivered: a candidate made while the owner's decision is open is "
+            "withheld (--outcome withheld); once the owner decides, record the route the answer led to")
     label = (args.label or "").strip() or None
     if args.plan_given:
         _plan, plan_rel, _text = read_plan(repo, args.plan)
@@ -30,13 +35,14 @@ def cmd_route(args):
     else:
         die("--route needs its ticket: --plan PLAN_<ticket>.md, or --label <ticket> for a ticket without a plan")
     rec = {"v": 1, "at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "route": args.route,
-           "ticket": ticket, "plan": plan_rel, "label": label, "reason": reason, "outcome": args.outcome}
+           "ticket": ticket, "plan": plan_rel, "label": label, "reason": reason, "outcome": args.outcome,
+           "model": args.model}
     root = runs_root(repo)
     with decision_lock(root):
         append_record(root / "routes.jsonl", rec)
     linked = f", linked to {label}" if plan_rel and label else ""
     print(f"route recorded: {args.route} for {plan_rel or ticket}{linked}"
-          + (f", outcome {args.outcome}" if args.outcome else ""))
+          + (f", outcome {args.outcome}" if args.outcome else "") + (f", implemented by {args.model}" if args.model else ""))
     return 0
 
 

@@ -11,7 +11,7 @@ from pathlib import Path
 from .plan import current_revision
 from .records import pr_key, read_json, run_records
 from .base import PR_TIMEOUT, _trim, die, run_git
-from .tree import read_blobs, temporary_index, tree_states, TreeError
+from .tree import head_tree, read_blobs, tree_states, TreeError
 from .store import append_record, ledger_add, ledger_key, ledger_lock, load_drift, load_ledger, save_ledger
 from .tiers import (TIER_NAME, TIER_RANK, other_family, required_tier_rank, review_counts, reviewed_base,
                     reviewer_rank, risk_floor)
@@ -591,18 +591,6 @@ def delta_hunks(texts, changed):
     return hunks
 
 
-def head_tree(repo, head):
-    """The tree of commit `head` without the top-level PLAN_*.md plans, the way capture_tree leaves them out, so it can
-    be compared with a graded candidate."""
-    try:
-        with temporary_index(repo) as run:
-            run("read-tree", head)
-            run("rm", "--cached", "-q", "--ignore-unmatch", "--", ":(glob)PLAN_*.md")
-            return run("write-tree").strip()
-    except TreeError as exc:
-        die(f"cannot read the tree of {head}: {exc}")
-
-
 def graded_line(repo, root, head):
     """GRADED when the head's tree is the candidate of a run that passed, else NOT GRADED with the newest graded
     candidate and how many files differ from it (or that no run graded a candidate). Informational: the gate's exit
@@ -677,7 +665,7 @@ def judge_head(repo, root, n, slug, head, base, mb, entries):
     tier = TIER_NAME[max(need.values(), default=TIER_RANK["medium"])]
     stale = len(entries) - len(valid)
     suite = repo_suite(repo)
-    old_rec = suite_record(root, head_tree(repo, head), mb) if suite else None
+    old_rec = suite_record(root, head, mb) if suite else None
     old_why, old_lines = (gate_lines(root, old_rec, head, mb, suite, {m.get("ticket") for m in runs} - {None})
                           if suite else ("", []))
     if open_:
