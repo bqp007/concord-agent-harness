@@ -11,19 +11,13 @@ worktree reads its main checkout's notes.
   phase review names the reviewer the raised tier needs, and `--pr-status` counts the file covered only by a
   review at the raised tier or above.
 - A ``Suite: `<command>` (tests: <globs>)`` line names the repository's whole test suite for the old-test check
-  (`concord.py --suite`): a command that runs every test file and writes JUnit XML into `$CONCORD_SUITE_RESULTS`, and
-  the globs of the files whose base versions run on the candidate: the tests and the files that change how they run.
-  A glob matches the whole path or the file name. The command runs every test even after a failure (no `-x`,
-  `--maxfail` or `&&` between test commands; one runner rather than several steps), exits 0 when every test passed
-  and 1 when a test failed, as pytest does (wrap a runner whose statuses differ; no `|| true`), keeps the PYTHONPATH
-  it is given (`PYTHONPATH=src:$PYTHONPATH`, not `PYTHONPATH=src`) in every Python process, also a worker that writes
-  results, imports the code under test from its working folder, not from an installed copy or an editable install,
-  and gives its result files the same names in every run. Globs that match no file of the base, a base run in which
-  no test passes, a base run whose exit status does not match its results, a test the candidate fails that the base
-  did not report, a run that imports the tree's code from elsewhere or hides its imports from the check (`python
-  -I`, tox), and a result file that is no JUnit XML report stop the check (exit 2); a file the globs leave out,
-  such as test settings in `pyproject.toml`, comes from the candidate. With this line, `--pr-status` prints REVIEWED only
-  after the check passed on the pull request's head under the line as it stands. For pytest, on one line:
+  (`concord.py --suite`): a command that runs every test file, also after a failure, and writes JUnit XML into
+  `$CONCORD_SUITE_RESULTS`, and the globs of the test files whose base versions run on the candidate (a glob
+  matches the whole path or the file name). The check lists each old test that passed on the base and fails, is
+  skipped or is missing on the candidate; it blocks nothing. It trusts the runner's report: the command imports the
+  code under test from its working folder, since an installed or editable copy makes both sides test the same code.
+  A file the globs leave out, such as test settings in `pyproject.toml`, comes from the candidate. For pytest, on
+  one line:
 
   ```text
   Suite: `pytest -q --continue-on-collection-errors --junitxml="$CONCORD_SUITE_RESULTS/junit.xml"` (tests: tests/**, conftest.py)

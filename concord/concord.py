@@ -30,8 +30,8 @@ Usage:
   concord.py --report [--plan PLAN.md] [--repo DIR]                       # test report for the owner's acceptance test; stops the drift clock
   concord.py --verdict RUN_ID|last PASS|FAIL [--cause EXECUTOR|PLAN_GAP|TEST_DEFECT|FLAKY|PROVIDER|BLOCKED] [--note TEXT]
               [--tokens N]
-  concord.py --suite --base REV [--plan PLAN.md] [--repo DIR]            # old-test check: the base's tests on the base and
-                                              # on the checkout (exit 1 when a regression or lost test is undeclared)
+  concord.py --suite --base REV [--repo DIR]                              # old-test check: lists the base's tests that the
+                                              # checkout broke or lost (exit 1 when there is one); it blocks nothing
   concord.py --route direct|repair|ask|needs-decision|plan --note REASON (--plan PLAN.md [--label TICKET] | --label TICKET)
               [--outcome delivered|withheld|rerouted|stopped] [--model MODEL] [--repo DIR]   # record a route of /concord:run
   concord.py --resolve "MODEL WORDS"
@@ -65,7 +65,7 @@ not the expected one or the checkout no longer holds the graded candidate and st
 Before the executor starts, the acceptance commands run once on a grading copy of the untouched tree (red run): a
 phase whose acceptance already passes is not run (exit 6), because its tests do not test it.
 Exit codes: 1 --pr-status short of REVIEWED, --plan-verdict REVISE, a partial --restore, --fork-graded with no run or no
-PASS for the fork, --suite with an undeclared regression or lost test; 2 usage, plan, lock or run state (a declared
+PASS for the fork, a --suite that lists a broken or lost old test; 2 usage, plan, lock or run state (a declared
 path that leaves the checkout, a lock that cannot be read, --grade or --restore beside a live run, a run id that does
 not fit the command, a verifier or review answer that does not hold one answer, a closed or empty PR, --mutate of a run
 with no candidate, a --suite that cannot run); 3 a Claude model on the run path,
@@ -390,10 +390,9 @@ def review_options(parser, modes):
 def ticket_options(parser, modes):
     """A ticket's old-test check and its route records."""
     modes.add_argument("--suite", action="store_true", help="the old-test check: run the repo notes' `Suite:` command "
-                        "on the base and on the checkout with the base's test files, decide each base test (regression, "
-                        "lost, pre-existing, fixed, kept) and record the result; with --plan, the REPLACE and DELETE "
-                        "rows with a Source of the Test plan's newest approved revision declare changed tests (exit 1: "
-                        "an undeclared regression or lost test)")
+                        "on the base and on the checkout with the base's test files, and list each old test that passed "
+                        "on the base and fails, is skipped or is missing on the checkout (exit 1 when there is one); it "
+                        "blocks nothing")
     parser.add_argument("--base", metavar="REV", help="with --suite (required): the commit the ticket started from, "
                         "HEAD before its first edit (a PR's merge base when the checkout holds the PR head)")
     modes.add_argument("--route", choices=ROUTES, help="record the route the session took for a ticket (the rows of "
