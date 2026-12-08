@@ -32,7 +32,7 @@ Usage:
               [--tokens N]
   concord.py --suite [--base REV] [--plan PLAN.md] [--repo DIR]          # old-test check: the base's tests on the base and
                                               # on the checkout (exit 1 when a regression or lost test is undeclared)
-  concord.py --route direct|repair|ask|needs-decision|plan --note REASON (--plan PLAN.md | --label TICKET)
+  concord.py --route direct|repair|ask|needs-decision|plan --note REASON (--plan PLAN.md [--label TICKET] | --label TICKET)
               [--outcome delivered|withheld|rerouted|stopped] [--repo DIR]   # record a route of /concord:run
   concord.py --resolve "MODEL WORDS"
   concord.py --models [--verify]
@@ -319,7 +319,8 @@ def record_options(parser, modes):
     """The life of a run: open, close, judge and grade it, join its fork, show, restore or mutate it."""
     modes.add_argument("--begin", metavar="PHASE", type=phase_arg, help="open a session run (Claude implementer or planner)")
     parser.add_argument("--label", help="with --begin: executor label for the report (default: plan's Executor); "
-                        "with --route: the ticket of a route that has no plan")
+                        "with --route: the ticket of a route that has no plan; beside --plan, a label whose routes the "
+                        "plan's report also lists (PLAN_<name>.md lists those of <name> itself)")
     parser.add_argument("--parent", metavar="ASSIGNMENT", help="governed ticket (`Governance: on`), with --begin or a "
                         "dispatch: the parent of the phase's assignment, recorded at its first run (default: none)")
     modes.add_argument("--end", metavar="RUN_ID", help="close a session run and write its report")

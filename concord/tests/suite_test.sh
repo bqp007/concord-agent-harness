@@ -1,13 +1,16 @@
 #!/bin/bash
 # The old-test check (--suite): the base revision's tests run on the base code and on the candidate code (the checkout's
 # files with every test file put back to its base state), and each test is decided by its two results: a regression,
-# lost coverage, a pre-existing failure, a fix or kept behaviour (S). A regression or a lost test counts as declared only
-# when the ticket's approved Test plan names it in a REPLACE or DELETE row with a Source (D). A suspect that a second
-# run of both sides does not repeat is flaky and counts for nothing; one the second run does not report stays (F). A
-# check that cannot run exits 2 (E).
+# lost coverage, a pre-existing failure, a fix or kept behaviour, also for a test reported more than once (S). A
+# regression or a lost test counts as declared only when the ticket's approved Test plan names it in a REPLACE or DELETE
+# row with a Source (D). A suspect that a second run of both sides does not repeat is flaky and counts for nothing; one
+# the second run does not report stays; no run reuses another run's bytecode (F). A check that cannot run, a base run
+# that exits non-zero with no failing test, and a run that imports the code from the checkout exit 2 (E).
 # --lint names a Test plan row without a Source (L). --route records a route, and --report lists the ticket's routes
-# and its newest old-test result (R). With a `Suite:` line in the repo notes, the PR gate withholds REVIEWED until the
-# check ran on the head and every failing old test is declared (G). No network: a fake test runner and a fake gh.
+# (with those recorded under its name or a label linked to its plan) and its newest old-test result (R). With a `Suite:`
+# line in the repo notes, the PR gate withholds REVIEWED until this version of the check ran on the head under that
+# line and every failing old test is declared by a row that the newest approved Test plan of a ticket whose runs
+# produced the PR still holds (G). No network: a fake test runner and a fake gh.
 # Run: bash ~/.claude/concord/tests/suite_test.sh   (exit 0 = every check passed)
 . "$(dirname "$0")/lib.sh"; sections "S D F E L R G" "$@"; fixture
 
@@ -112,6 +115,35 @@ CHECKED=$(mj "$REC" 'm["checked"]')
   || show "S.9"
 git -C "$R" checkout -q -- . && git -C "$R" clean -qfd; suite
 [ $RC -eq 0 ] && line "OLD TESTS: CLEAN" "pre-existing 2, kept 3" && ok "S.8 an unchanged checkout: OLD TESTS: CLEAN (exit 0)" || show "S.8"
+# The reports of one test whose parameters print as objects, so that its names differ only in a memory address:
+# REPORTS_BASE on the base's code (VERSION 1), REPORTS_CAND on the candidate's, each `<file>:<results>` space-separated,
+# one p (pass) or f (fail) per report
+cat > "$T/reports.py" <<'PY'
+import os, sys
+sys.path.insert(0, os.getcwd())
+import calc
+for n, part in enumerate(os.environ["REPORTS_BASE" if calc.VERSION == 1 else "REPORTS_CAND"].split()):
+    name, results = part.split(":")
+    body = "".join('<testcase classname="tests.test_obj" name="test_obj[&lt;Obj at 0x7f00aa%d%d&gt;]">%s</testcase>'
+                   % (n, i, "" if r == "p" else "<failure/>") for i, r in enumerate(results))
+    with open(os.path.join(os.environ["CONCORD_SUITE_RESULTS"], name), "w") as fh:
+        fh.write("<testsuites><testsuite name='t'>" + body + "</testsuite></testsuites>")
+PY
+notes repo "Suite: \`python3 $T/reports.py\` (tests: tests/**)"
+export REPORTS_BASE="junit.xml:pf" REPORTS_CAND="junit.xml:ff"; suite; RC0=$RC; cp "$T/out.txt" "$T/dup0.txt"
+sed -i.bak 's/VERSION = 1/VERSION = 2/' "$R/calc.py" && rm "$R/calc.py.bak"; suite
+[ $RC0 -eq 0 ] && line "OLD TESTS: CLEAN" "kept 1" "$T/dup0.txt" && [ $RC -eq 1 ] && has "regression 1" \
+  && line "  REGRESSION tests.test_obj::test_obj" "passed 1 of 2 reports on the base, 0 of 2 on the candidate; not declared" \
+  && ok "S.10 a test reported twice whose passing report fails on the candidate is a regression; unchanged, it is kept" \
+  || { show "S.10"; cat "$T/dup0.txt"; }
+REPORTS_BASE="junit.xml:p" REPORTS_CAND="junit.xml:fp" suite
+[ $RC -eq 1 ] && line "  REGRESSION tests.test_obj::test_obj" "passed 1 of 1 reports on the base, 1 of 2 on the candidate" \
+  && ok "S.11 a failing report on the candidate is a regression even when a new report of the same id passes" || show "S.11"
+REPORTS_BASE="sqlite.xml:p pg.xml:f" REPORTS_CAND="sqlite.xml:f pg.xml:p" suite
+[ $RC -eq 1 ] && line "  REGRESSION tests.test_obj::test_obj\[<Obj at 0x?>\] \[sqlite.xml\]" "fails on the candidate" \
+  && line "  FIXED tests.test_obj::test_obj\[<Obj at 0x?>\] \[pg.xml\]" "passes on the candidate" \
+  && ok "S.12 a test reported from two files (one run per backend) is one test per file: a swap of results shows" || show "S.12"
+unset REPORTS_BASE REPORTS_CAND
 fi
 
 if sel D; then
@@ -200,6 +232,23 @@ mkrepo 'cp "$T/test_pid.py" tests/'; suite
 [ $RC -eq 1 ] && line "  LOST tests.test_pid::test_pid" "is missing on the candidate; not declared" \
   && ok "F.3 a test whose name changes in every run is lost, not flaky: a second run that does not report a test cannot clear it" \
   || show "F.3"
+# A bytecode cache keyed by the source file's path, as a shared PYTHONPYCACHEPREFIX is: what one run compiled is reused.
+cat > "$T/test_a_cache.py" <<'PY'
+import importlib.util, os, py_compile
+src = os.path.join(os.getcwd(), "calc.py")
+pyc = importlib.util.cache_from_source(src)
+if not os.path.exists(pyc):
+    py_compile.compile(src, cfile=pyc, invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
+import calc
+def test_version():
+    assert calc.VERSION == 1
+PY
+mkrepo 'cp "$T/test_a_cache.py" tests/'
+sed -i.bak 's/VERSION = 1/VERSION = 2/' "$R/calc.py" && rm "$R/calc.py.bak"
+PYTHONPYCACHEPREFIX="$T/pyc" suite
+[ $RC -eq 1 ] && line "  REGRESSION tests.test_a_cache::test_version" "fails on the candidate" \
+  && ok "F.4 each run has a bytecode cache of its own: the candidate never runs bytecode compiled from the base's files" \
+  || show "F.4"
 fi
 
 if sel E; then
@@ -229,6 +278,37 @@ notes repo "$(printf '%4500s' '' | tr ' ' x)
 $SUITE_LINE"; suite
 [ $RC -eq 0 ] && line "OLD TESTS: CLEAN" "" \
   && ok "E.7 a Suite: line past the 4000 characters of notes that executors read still counts" || show "E.7"
+# A run that stops with an error after its first result, which passes: on the candidate, or with PARTIAL_ALWAYS on both
+cat > "$T/partial.py" <<'PY'
+import os, sys
+sys.path.insert(0, os.getcwd())
+import calc
+with open(os.path.join(os.environ["CONCORD_SUITE_RESULTS"], "junit.xml"), "w") as fh:
+    fh.write('<testsuites><testsuite name="t"><testcase classname="tests.test_calc" name="test_add"/></testsuite></testsuites>')
+sys.exit(3 if calc.VERSION == 2 or os.environ.get("PARTIAL_ALWAYS") else 0)
+PY
+mkrepo; notes repo "Suite: \`python3 $T/partial.py\` (tests: tests/**)"; PARTIAL_ALWAYS=1 suite
+[ $RC -eq 2 ] && has "exited 3 on the base but reported no failing test" && [ ! -e "$RUNS/suite" ] \
+  && ok "E.8 a base run that exits non-zero with no failing test (its results may be partial): exit 2, no record" || show "E.8"
+sed -i.bak 's/VERSION = 1/VERSION = 2/' "$R/calc.py" && rm "$R/calc.py.bak"; suite
+[ $RC -eq 0 ] && line "OLD TESTS: CLEAN" "kept 1" \
+  && ok "E.9 a candidate run's exit status is no evidence: one that exits 3 but passes every old test keeps them" || show "E.9"
+# A runner that imports the code under test from the checkout ($CHECKOUT first on its path), as an editable install of
+# the checkout or a PYTHONPATH that points at it does: both sides would run the checkout's code.
+cat > "$T/leak.py" <<'PY'
+import os, sys
+sys.path.insert(0, os.environ["CHECKOUT"])
+import calc
+cases = [("test_mul", calc.mul(2, 3) == 6), ("test_add", calc.add(1, 2) == 3)]
+body = "".join('<testcase classname="tests.test_calc" name="%s">%s</testcase>' % (n, "" if ok else "<failure/>")
+               for n, ok in cases)
+with open(os.path.join(os.environ["CONCORD_SUITE_RESULTS"], "junit.xml"), "w") as fh:
+    fh.write("<testsuites><testsuite name='t'>" + body + "</testsuite></testsuites>")
+PY
+mkrepo; notes repo "Suite: \`python3 $T/leak.py\` (tests: tests/**)"; cp "$T/calc_add1.py" "$R/calc.py"
+CHECKOUT="$R" suite
+[ $RC -eq 2 ] && has "imported files of the checkout instead of its grading copy's (calc.py)" && [ ! -e "$RUNS/suite" ] \
+  && ok "E.10 a run that imports the code under test from the checkout, not its grading copy: exit 2, no record" || show "E.10"
 fi
 
 if sel L; then
@@ -283,24 +363,27 @@ mkrepo; plan REPLACE 'ticket'; approve PLAN_T.md "$R"
 cp "$T/calc_add1.py" "$R/calc.py"; printf 'def neg(a):\n    return -a\n' >> "$R/calc.py"
 suite --plan PLAN_T.md; [ $RC -eq 0 ] || setup_failed "--suite --plan" "$T/out.txt"
 last(){ tail -1 "$RUNS/routes.jsonl" | python3 -I -c 'import json, sys; m = json.load(sys.stdin); print(eval(sys.argv[1]))' "$1"; }
-$DP --route direct --label T-1 --note "one file, a clear outcome" --repo "$R" > "$T/out.txt" 2>&1; RC=$?
-[ $RC -eq 0 ] && [ "$(last '(m["route"], m["ticket"], m["reason"], m["outcome"])')" = "('direct', 'T-1', 'one file, a clear outcome', None)" ] \
+$DP --route direct --label T --note "one file, a clear outcome" --repo "$R" > "$T/out.txt" 2>&1; RC=$?
+[ $RC -eq 0 ] && [ "$(last '(m["route"], m["ticket"], m["reason"], m["outcome"])')" = "('direct', 'T', 'one file, a clear outcome', None)" ] \
   && ok "R.1 --route direct --label --note appends the route, its ticket and its reason to routes.jsonl" || show "R.1"
+$DP --route ask --label T-1 --note "the unit the owner names" --repo "$R" > "$T/out.txt" 2>&1 || setup_failed "--route ask" "$T/out.txt"
+$DP --route ask --label T-2 --note "which unit the owner wants" --repo "$R" > "$T/out.txt" 2>&1 || setup_failed "--route ask" "$T/out.txt"
 $DP --route plan --label T-1 --repo "$R" > "$T/out.txt" 2>&1; RC=$?
 [ $RC -eq 2 ] && has "--note" && ok "R.2 a route without its reason (--note): exit 2" || show "R.2"
 $DP --route direct --note x --repo "$R" > "$T/out.txt" 2>&1; RC=$?
 [ $RC -eq 2 ] && has "--label" && ok "R.3 a route that names no ticket (--plan or --label): exit 2" || show "R.3"
 $DP --route sideways --label T-1 --note x --repo "$R" > "$T/out.txt" 2>&1; RC=$?
 [ $RC -eq 2 ] && ok "R.4 an unknown route: exit 2" || show "R.4"
-$DP --route plan --plan PLAN_T.md --note "the schema change before its readers" --outcome delivered --repo "$R" > "$T/out.txt" 2>&1; RC=$?
-[ $RC -eq 0 ] && [ "$(last 'm["plan"], m["outcome"], len(m["ticket"]) > 8')" = "('PLAN_T.md', 'delivered', True)" ] \
-  && ok "R.5 a route with --plan records the plan's ticket id and the outcome" || show "R.5"
+$DP --route plan --plan PLAN_T.md --label T-1 --note "the schema change before its readers" --outcome delivered --repo "$R" > "$T/out.txt" 2>&1; RC=$?
+[ $RC -eq 0 ] && [ "$(last 'm["plan"], m["label"], m["outcome"], len(m["ticket"]) > 8')" = "('PLAN_T.md', 'T-1', 'delivered', True)" ] \
+  && ok "R.5 a route with --plan records the plan's ticket id, the label it links to the plan, and the outcome" || show "R.5"
 $DP --report --plan PLAN_T.md --repo "$R" > "$T/out.txt" 2>&1; RC=$?; REPORT=$(sed -n 's/^report: //p' "$T/out.txt")
-[ $RC -eq 0 ] && [ -f "$REPORT" ] && grep -q '^## Routes' "$REPORT" \
-  && grep -qF -- "- plan: the schema change before its readers (outcome: delivered)" "$REPORT" && ! grep -q 'T-1' "$REPORT" \
+ROUTES=$([ -f "$REPORT" ] && awk '/^## /{p = ($0 == "## Routes")} p && /^- /' "$REPORT")
+[ $RC -eq 0 ] && [ "$ROUTES" = "$(printf -- '- direct: one file, a clear outcome\n- ask: the unit the owner names\n- plan: the schema change before its readers (outcome: delivered)')" ] \
   && grep -q '^## Old tests' "$REPORT" && grep -q '^OLD TESTS: DECLARED' "$REPORT" \
   && grep -qF -- '- REGRESSION tests.test_calc::test_add: passed on the base, fails on the candidate; declared by the Test plan (REPLACE, Source: ticket)' "$REPORT" \
-  && ok "R.6 the report lists the ticket's own routes and its newest old-test result" || { show "R.6"; [ -f "$REPORT" ] && cat "$REPORT"; }
+  && ok "R.6 the report lists, in order, the ticket's routes and those of its name (PLAN_T.md: T) and of a linked label, and its newest old-test result" \
+  || { show "R.6"; [ -f "$REPORT" ] && cat "$REPORT"; }
 fi
 
 if sel G; then
@@ -315,8 +398,8 @@ notes clone "$SUITE_LINE"; st 71
   && has "OLD TESTS: NOT RUN" && has "concord.py --suite --base $(git -C "$C" rev-parse main | cut -c1-12)" \
   && ok "G.1 a reviewed head with no old-test result: OLD TESTS OPEN, naming the --suite command (exit 1); without the Suite line, REVIEWED" \
   || { show "G.1 (without the Suite line: rc $RC0)"; cat "$T/st0.txt"; }
-check_head(){ git -C "$C" checkout -q --detach "$(hd "$1")" && $DP --suite --base main --repo "$C" > "$T/suite.txt" 2>&1; SRC_RC=$?
-  git -C "$C" checkout -q main; }
+check_head(){ git -C "$C" checkout -q --detach "$(hd "$1")" && $DP --suite --base main "${@:2}" --repo "$C" > "$T/suite.txt" 2>&1
+  SRC_RC=$?; git -C "$C" checkout -q main; }                                    # N [ARGS of --suite]
 check_head 71; st 71
 [ $SRC_RC -eq 0 ] && [ $RC -eq 0 ] && line "CURRENT HEAD" "REVIEWED at low" && has "OLD TESTS: CLEAN" \
   && ok "G.2 after a clean old-test check of the head: REVIEWED, with the OLD TESTS line (exit 0)" || show "G.2 (suite rc $SRC_RC)"
@@ -328,6 +411,31 @@ check_head 72; st 72
 VERDICT=PASS runpr 73 low calc.py 'echo "# other" >> calc.py'; st 73
 [ $RC -eq 1 ] && line "CURRENT HEAD" "UNREVIEWED" && ! line "CURRENT HEAD" "OLD TESTS OPEN" && has "OLD TESTS: NOT RUN" \
   && ok "G.4 an unreviewed file comes first: UNREVIEWED, and the OLD TESTS line still says the check is open" || show "G.4"
+notes clone 'Suite: `python3 runner.py` (tests: tests/**, runner.py)'; st 71
+[ $RC -eq 1 ] && line "CURRENT HEAD" "OLD TESTS OPEN (run under another Suite line)" && has "concord.py --suite --base" \
+  && ok "G.5 a record made under another Suite line is no evidence for the current one: OLD TESTS OPEN (exit 1)" || show "G.5"
+notes clone "$SUITE_LINE"
+# plan72 ACTION: PR 72's own plan (its run's ticket) with a Test plan row for test_add with ACTION
+cp "$C/.claude/PLAN_72.md" "$T/plan72.md"
+plan72(){ cp "$T/plan72.md" "$C/.claude/PLAN_72.md"
+  printf '\n## Test plan\n| Behavior | Existing tests | Action | Home | Source |\n|---|---|---|---|---|\n| add counts from one | `test_add` | %s | tests/test_calc.py | ticket |\n' \
+    "$1" >> "$C/.claude/PLAN_72.md"; }
+plan72 REPLACE; approve .claude/PLAN_72.md "$C"; check_head 72 --plan .claude/PLAN_72.md; st 72; RC0=$RC; cp "$T/out.txt" "$T/st0.txt"
+plan72 KEEP; approve .claude/PLAN_72.md "$C"; plan72 REPLACE; st 72              # the earlier approved text, put back
+[ $SRC_RC -eq 0 ] && [ $RC0 -eq 0 ] && line "CURRENT HEAD" "REVIEWED at low" "$T/st0.txt" \
+  && [ $RC -eq 1 ] && line "CURRENT HEAD" "OLD TESTS OPEN (undeclared: tests.test_calc::test_add)" && has "OLD TESTS: UNDECLARED" \
+  && line "  REGRESSION tests.test_calc::test_add" "no longer holds the row that declared it" && has "To declare a test again" \
+  && ok "G.6 a declaration counts while the newest approved revision of its ticket's Test plan holds its row, whatever the plan file holds" \
+  || { show "G.6 (suite rc $SRC_RC, first gate rc $RC0)"; cat "$T/st0.txt"; }
+plan REPLACE 'ticket'; approve PLAN_T.md "$C"; check_head 72 --plan PLAN_T.md; st 72
+[ $SRC_RC -eq 0 ] && [ $RC -eq 1 ] && line "CURRENT HEAD" "OLD TESTS OPEN (undeclared: tests.test_calc::test_add)" \
+  && line "  REGRESSION tests.test_calc::test_add" "belongs to a ticket with no run in this pull request" \
+  && ok "G.7 a declaration by the plan of a ticket that has no run in the pull request does not count" || show "G.7 (suite rc $SRC_RC)"
+for f in "$RUNS"/suite/*.json; do
+  python3 -I -c 'import json, sys; m = json.load(open(sys.argv[1])); m["v"] = 1; json.dump(m, open(sys.argv[1], "w"))' "$f"; done
+st 71
+[ $RC -eq 1 ] && line "CURRENT HEAD" "OLD TESTS OPEN (run by an earlier version of the check)" \
+  && ok "G.8 a record made by an earlier version of the check does not count" || show "G.8"
 fi
 
 finish

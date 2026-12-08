@@ -694,7 +694,7 @@ def cmd_report(args):
     lines += phases_section(root, approved, runs, changed, der) + coverage_section(judged, accounts)
     lines += ["", "## Test plan", ""] + (plan_section(approved, "Test plan", fences=True) or ["none in the plan"])
     lines += test_lines_section(repo, entry.get("base") or "HEAD", plan_rel, approved)
-    lines += old_tests_section(root, tid) + routes_section(root, tid)
+    lines += old_tests_section(root, tid) + routes_section(root, tid, plan_rel)
 
     legacy = [ledger_key({"plan": plan_rel})] if any(not st.get("ticket") for st, _ in runs) else []   # 3.0.x runs' ledger
     by_key = {key: [f for f in load_ledger(root, key)["findings"] if isinstance(f, dict)]
