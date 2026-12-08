@@ -1,18 +1,22 @@
 #!/bin/bash
 # The old-test check (--suite): the base revision's tests run on the base code and on the candidate code (the checkout's
-# files with every test file put back to its base state), and each test is decided by its two results: a regression,
-# lost coverage, a pre-existing failure, a fix or kept behaviour, also for a test reported more than once (S). A
-# regression or a lost test counts as declared only when the ticket's approved Test plan names it in a REPLACE or DELETE
-# row with a Source (D). A suspect that a second run of both sides does not repeat is flaky and counts for nothing; one
-# the second run does not report, or only skips, stays; no run reuses another run's bytecode (F). A check that cannot
-# run, a base run whose exit status does not match its results (0: every test passed, 1: a test failed), a test the
-# candidate fails that the base did not report, a run that imports the code under test from outside its grading copy,
-# and a run that hides its imports from the check's probe exit 2 (E).
-# --lint names a Test plan row without a Source (L). --route records a route, and --report lists the ticket's routes
-# (with those recorded under its name or a label linked to its plan) and its newest old-test result (R). With a `Suite:`
-# line in the repo notes, the PR gate withholds REVIEWED until this version of the check ran on the head under that
-# line and every failing old test is declared by a row that the newest approved Test plan of a ticket whose runs
-# produced the PR still holds (G). No network: a fake test runner and a fake gh.
+# files with every test file put back to its base state), each side at its own commit, and each test is decided by its
+# two results in each result file: a regression, lost coverage, a pre-existing failure, a fix or kept behaviour, also for
+# a test reported more than once or in an XML namespace (S). A regression or a lost test counts as declared only when
+# the newest approved revision of the ticket's Test plan names it in a REPLACE or DELETE row with a Source, by its id,
+# its exact test file or a name no other test has (D). A suspect makes both sides run
+# again: one that the other run keeps is flaky and counts for nothing, also a failure first seen on the second run; one
+# the other run does not report, or only skips, stays; no run reuses another run's bytecode (F). A check without the
+# ticket's start commit (--base) or that cannot run, a base run whose exit status does not match its results (0: every
+# test passed, 1: a test failed), a test the candidate fails that the base did not report, a run that imports the code
+# under test from outside its grading copy (also a module the candidate removed), a result file of Python tests from a
+# process that did not run the check's probe, and a result file that is no JUnit XML report exit 2 (E).
+# --lint names a Test plan row without a Source (L). --route records a route and the model that implemented the ticket,
+# refuses a needs-decision route that ends delivered, and --report lists the ticket's routes (with those recorded under
+# its name or a label linked to its plan) and its newest old-test result (R). With a `Suite:` line in the repo notes,
+# the PR gate withholds REVIEWED until this version of the check ran on the committed head under that line and every
+# failing old test is declared by a row that the newest approved Test plan of a ticket whose runs produced the PR still
+# holds, and the test report and --suite --plan apply the same rule (G). No network: a fake test runner and a fake gh.
 # Run: bash ~/.claude/concord/tests/suite_test.sh   (exit 0 = every check passed)
 . "$(dirname "$0")/lib.sh"; sections "S D F E L R G" "$@"; fixture
 
@@ -62,7 +66,7 @@ SUITE_LINE='Suite: `python3 runner.py` (tests: tests/**)'
 notes(){ printf '# %s: binding facts\n%s\n' "$1" "$2" > "$T/concord/repo-notes/$1.md"; }
 # mkrepo [CMD]: a fresh repository with the base files and what CMD makes, and the Suite line in its notes
 mkrepo(){ rm -rf "$R"; gitrepo "$R" "$BASE_FILES; ${1:-}"; notes repo "$SUITE_LINE"; }
-suite(){ $DP --suite "$@" --repo "$R" > "$T/out.txt" 2>&1; RC=$?; }
+suite(){ $DP --suite --base HEAD "$@" --repo "$R" > "$T/out.txt" 2>&1; RC=$?; }    # a later --base wins
 show(){ bad "$1 (rc $RC)"; sed 's/^/    /' "$T/out.txt" | head -20; }
 # plan ACTION SOURCE [EXISTING]: PLAN_T.md, whose Test plan row names the EXISTING tests (default `test_add`) with
 # ACTION and SOURCE
@@ -108,9 +112,12 @@ line "  FIXED tests.test_calc::test_zero" "failed on the base, passes on the can
 ! has "test_old" && ! has "test_mul" && ! has "test_new" \
   && ok "S.5 pre-existing failures and kept tests are only counted, and the candidate's own new test is not listed" || show "S.5"
 [ "$BEFORE" = "$(state)" ] && ok "S.6 the checkout and its worktrees are left as they were" || show "S.6"
-REC="$RUNS/suite/$TREE-$(git -C "$R" rev-parse HEAD).json"
-[ -f "$REC" ] && [ "$(mj "$REC" 'm["verdict"]')" = UNDECLARED ] && line "record: $REC" "" \
-  && ok "S.7 the record is keyed by the candidate's tree and the base commit" || show "S.7 no record $REC"
+HEAD0=$(git -C "$R" rev-parse HEAD); REC=$(ls "$RUNS"/suite/*-"$HEAD0".json 2>/dev/null | head -1); CM=$(mj "$REC" 'm["commit"]')
+[ "$REC" = "$RUNS/suite/$CM-$HEAD0.json" ] && [ "$(mj "$REC" 'm["verdict"]')" = UNDECLARED ] && line "record: $REC" "" \
+  && [ "$(git -C "$R" rev-parse "$CM^{tree}")" = "$TREE" ] && [ "$(git -C "$R" rev-parse "$CM^")" = "$HEAD0" ] \
+  && has "note: the checkout holds changes that are not committed" \
+  && ok "S.7 the record is keyed by the candidate commit, here a commit of the uncommitted files on HEAD, and the base commit" \
+  || show "S.7 no record $REC"
 CHECKED=$(mj "$REC" 'm["checked"]')
 [ -z "$(git -C "$R" ls-tree --name-only "$CHECKED" tests/test_new.py)" ] \
   && [ "$(git -C "$R" show "$CHECKED:tests/test_calc.py")" = "$(git -C "$R" show HEAD:tests/test_calc.py)" ] \
@@ -121,7 +128,7 @@ git -C "$R" checkout -q -- . && git -C "$R" clean -qfd; suite
 [ $RC -eq 0 ] && line "OLD TESTS: CLEAN" "pre-existing 2, kept 3" && ok "S.8 an unchanged checkout: OLD TESTS: CLEAN (exit 0)" || show "S.8"
 # The reports of one test whose parameters print as objects, so that its names differ only in a memory address:
 # REPORTS_BASE on the base's code (VERSION 1), REPORTS_CAND on the candidate's, each `<file>:<results>` space-separated,
-# one p (pass) or f (fail) per report
+# one p (pass), s (skip) or f (fail) per report
 cat > "$T/reports.py" <<'PY'
 import os, sys
 sys.path.insert(0, os.getcwd())
@@ -130,7 +137,7 @@ parts = os.environ["REPORTS_BASE" if calc.VERSION == 1 else "REPORTS_CAND"].spli
 for n, part in enumerate(parts):
     name, results = part.split(":")
     body = "".join('<testcase classname="tests.test_obj" name="test_obj[&lt;Obj at 0x7f00aa%d%d&gt;]">%s</testcase>'
-                   % (n, i, "" if r == "p" else "<failure/>") for i, r in enumerate(results))
+                   % (n, i, {"p": "", "s": "<skipped/>"}.get(r, "<failure/>")) for i, r in enumerate(results))
     with open(os.path.join(os.environ["CONCORD_SUITE_RESULTS"], name), "w") as fh:
         fh.write("<testsuites><testsuite name='t'>" + body + "</testsuite></testsuites>")
 sys.exit(1 if any("f" in part.split(":")[1] for part in parts) else 0)
@@ -155,12 +162,47 @@ REPORTS_BASE="sqlite.xml:p" REPORTS_CAND="sqlite.xml:p mysql.xml:p" suite
 REPORTS_BASE="sqlite.xml:p pg.xml:p" REPORTS_CAND="sqlite.xml:p" suite
 [ $RC -eq 1 ] && line "  LOST tests.test_obj::test_obj\[<Obj at 0x?>\] \[pg.xml\]" "is missing on the candidate" && has "lost 1, kept 1" \
   && ok "S.14 a result file the candidate's run no longer writes loses only that file's tests" || show "S.14"
+REPORTS_BASE="sqlite.xml:p" REPORTS_CAND="sqlite.xml:s mysql.xml:p" suite
+[ $RC -eq 1 ] && line "  LOST tests.test_obj::test_obj" "passed on the base, is skipped on the candidate" && has "lost 1)" \
+  && ok "S.17 each backend keeps its own result: the base's backend skipped on the candidate is lost, though a backend the candidate adds passes" \
+  || show "S.17"
 unset REPORTS_BASE REPORTS_CAND
 unit "S.15 only an address in an object's repr is blanked: distinct hex parameters stay distinct tests" <<'PY'
 from concordlib.suite import ADDRESS
 assert ADDRESS.sub("0x?", "t[<Obj at 0x7f00aa12>]") == "t[<Obj at 0x?>]"
 assert ADDRESS.sub("0x?", "test_color[0xff0000]") == "test_color[0xff0000]"
 PY
+# A test that reads the version file of the commit it runs at (git show HEAD:VERSION); the candidate changes the file
+cat > "$T/test_version.py" <<'PY'
+import subprocess, calc
+def test_version():
+    assert int(subprocess.check_output(["git", "show", "HEAD:VERSION"])) == calc.VERSION
+PY
+mkrepo 'cp "$T/test_version.py" tests/; printf "1\n" > VERSION'; B0=$(git -C "$R" rev-parse HEAD)
+printf '2\n' > "$R/VERSION"; suite; RC0=$RC; cp "$T/out.txt" "$T/ver0.txt"
+git -C "$R" commit -qam "VERSION 2"; suite --base "$B0"
+[ $RC0 -eq 1 ] && line "  REGRESSION tests.test_version::test_version" "passed on the base, fails on the candidate" "$T/ver0.txt" \
+  && [ $RC -eq 1 ] && line "  REGRESSION tests.test_version::test_version" "passed on the base, fails on the candidate" \
+  && [ -f "$RUNS/suite/$(git -C "$R" rev-parse HEAD)-$B0.json" ] && [ "$(ls "$RUNS"/suite/*-"$B0".json | wc -l | tr -d ' ')" = 2 ] \
+  && ! has "not committed" \
+  && ok "S.16 each side runs at its own commit: a test of git show HEAD:VERSION catches the change before and after it is committed, each record under its own candidate commit" \
+  || { show "S.16 (before the commit: rc $RC0)"; cat "$T/ver0.txt"; }
+# Two result files: smoke.xml, and integration.xml in an XML namespace, whose test_add fails on the candidate
+cat > "$T/ns.py" <<'PY'
+import os, sys
+sys.path.insert(0, os.getcwd())
+import calc
+out, ok = os.environ["CONCORD_SUITE_RESULTS"], calc.add(1, 2) == 3
+with open(os.path.join(out, "smoke.xml"), "w") as fh:
+    fh.write('<testsuites><testsuite name="smoke"><testcase classname="tests.smoke" name="test_mul"/></testsuite></testsuites>')
+with open(os.path.join(out, "integration.xml"), "w") as fh:
+    fh.write('<testsuites xmlns="urn:example:junit"><testsuite name="integration" tests="1"><testcase classname="tests.int"'
+             ' name="test_add">%s</testcase></testsuite></testsuites>' % ("" if ok else "<failure/>"))
+sys.exit(0 if ok else 1)
+PY
+mkrepo; notes repo "Suite: \`python3 $T/ns.py\` (tests: tests/**)"; cp "$T/calc_add1.py" "$R/calc.py"; suite
+[ $RC -eq 1 ] && line "  REGRESSION tests.int::test_add" "passed on the base, fails on the candidate" && has "regression 1, kept 1)" \
+  && ok "S.18 a report in an XML namespace counts: its regression is not left out" || show "S.18"
 fi
 
 if sel D; then
@@ -190,7 +232,8 @@ from concordlib.suite import names_test
 t = "tests.test_calc.TestAdd::test_add[1-2]"
 tests = [t, "tests.test_calc.TestAdd::test_add[3-4]", "tests.test_vec::test_add", "tests.test_calc::test_mul",
          "com.x.CalcTest::testAdd()", "calc > adds one::adds one", "tests.test_hex::test_parse_0x1f"]
-n = lambda cell, test=t: names_test(cell, test, tests)
+files = {"tests/test_calc.py", "tests/test_vec.py", "tests/test_hex.py"}
+n = lambda cell, test=t: names_test(cell, test, tests, files)
 # a name only this test has (its parameters ignored), qualified as far as it needs
 assert n("TestAdd.test_add") and n("tests/test_calc.py::TestAdd::test_add") and n("test_calc.py::TestAdd")
 # a test file names every test in it
@@ -206,10 +249,10 @@ assert not n("test_ad") and not n("TestMul.test_add") and not n("none") and not 
 PY
 unit "D.7 an id in backticks with parameters names only that test; a name without parameters covers all of them" <<'PY'
 from concordlib.suite import names_test
-tests = ["tests.test_calc::test_add[1-2]", "tests.test_calc::test_add[3-4]"]
-assert names_test("`tests.test_calc::test_add[1-2]`", tests[0], tests)
-assert not names_test("`tests.test_calc::test_add[1-2]`", tests[1], tests)
-assert names_test("test_add", tests[1], tests)
+tests, files = ["tests.test_calc::test_add[1-2]", "tests.test_calc::test_add[3-4]"], {"tests/test_calc.py"}
+assert names_test("`tests.test_calc::test_add[1-2]`", tests[0], tests, files)
+assert not names_test("`tests.test_calc::test_add[1-2]`", tests[1], tests, files)
+assert names_test("test_add", tests[1], tests, files)
 PY
 VEC='printf "import calc\ndef test_add():\n    assert calc.add(2, 2) == 4\n" > tests/test_vec.py'
 mkrepo "$VEC"; plan REPLACE 'ticket'; approve PLAN_T.md "$R"
@@ -228,6 +271,48 @@ printf 'VERSION = 1\ndef add(a, b):\n    return a + b\ndef mul(a, b):\n    retur
 suite --plan PLAN_T.md
 [ $RC -eq 0 ] && line "OLD TESTS: DECLARED" "lost 1" && line "  LOST tests.test_neg::test_neg" "declared by the Test plan (DELETE, Source: ticket)" \
   && ok "D.9 an approved DELETE row with a Source declares the lost tests of the file it names" || show "D.9"
+# The base adds api.py, tests/test_api.py and, in the folder of the same name beside it, tests/test_api/test_admin.py;
+# a runner that also collects the test files in folders under tests/ runs them all.
+sed 's|glob.glob("tests/test_\*\.py")|glob.glob("tests/**/test_*.py", recursive=True)|' "$T/runner.py" > "$T/deep.py"
+mkrepo 'printf "def get():\n    return 1\n" > api.py; mkdir tests/test_api
+printf "import api\ndef test_get():\n    assert api.get() == 1\n" > tests/test_api.py
+printf "import api\ndef test_admin():\n    assert api.get() == 1\n" > tests/test_api/test_admin.py'
+notes repo "Suite: \`python3 $T/deep.py\` (tests: tests/**)"
+plan DELETE 'ticket' '`tests/test_api.py`'; approve PLAN_T.md "$R"
+printf 'def get():\n    return 2\n' > "$R/api.py"; suite --plan PLAN_T.md
+[ $RC -eq 1 ] && line "OLD TESTS: UNDECLARED" "regression 2" \
+  && line "  REGRESSION tests.test_api::test_get" "declared by the Test plan (DELETE, Source: ticket)" \
+  && line "  REGRESSION tests.test_api.test_admin::test_admin" "not declared" \
+  && ok "D.10 a test file declares the tests of that one base file: tests/test_api.py none of tests/test_api/ (exit 1)" \
+  || show "D.10"
+unit "D.11 a test file is the base file of a path, or of a file name no other base file has; it names the tests its module path holds" <<'PY'
+from concordlib.suite import names_test
+files = {"api.py", "tests/test_api.py", "tests/test_api/test_admin.py"}
+tests = ["tests.test_api::test_get", "tests.test_api::test_admin", "tests.test_api.TestUsers::test_list",
+         "tests.test_api.test_admin::test_admin"]
+n = lambda cell, test: names_test(cell, test, tests, files)
+# the path names every test of that file, its test function test_admin included, and none in the folder beside it
+assert n("tests/test_api.py", tests[0]) and n("tests/test_api.py", tests[1]) and n("tests/test_api.py", tests[2])
+assert not n("tests/test_api.py", tests[3]) and n("`tests/test_api/test_admin.py`", tests[3])
+assert not n("tests/test_api/test_admin.py", tests[1])
+# with ::, the tests of that file under the class or name it gives
+assert n("test_api.py::TestUsers", tests[2]) and not n("test_api.py::TestUsers", tests[0])
+assert n("tests/test_api.py::test_admin", tests[1]) and not n("tests/test_api.py::test_admin", tests[3])
+# a path the base does not hold whole names nothing
+assert not n("test_api/test_admin.py", tests[3]) and not n("tests/test_gone.py", tests[0])
+# a test whose id maps to no base file (a runner run in tests/ names it test_api::test_get) is named by its id or name only
+sub = ["test_api::test_get"]
+assert not names_test("test_api.py", sub[0], sub, files)
+assert names_test("`test_api::test_get`", sub[0], sub, files) and names_test("test_get", sub[0], sub, files)
+PY
+unit "D.12 a file name that two base files share names the tests of neither; the path of each names its own" <<'PY'
+from concordlib.suite import names_test
+files = {"tests/unit/test_calc.py", "tests/e2e/test_calc.py"}
+tests = ["tests.unit.test_calc::test_add", "tests.e2e.test_calc::test_add"]
+assert not any(names_test(cell, t, tests, files) for t in tests for cell in ("test_calc.py", "test_calc.py::test_add"))
+assert names_test("tests/unit/test_calc.py", tests[0], tests, files)
+assert not names_test("tests/unit/test_calc.py", tests[1], tests, files)
+PY
 fi
 
 if sel F; then
@@ -288,6 +373,28 @@ sed -i.bak 's/VERSION = 1/VERSION = 2/' "$R/calc.py" && rm "$R/calc.py.bak"
 SKIP_DIR="$T/skip" suite
 [ $RC -eq 1 ] && line "  REGRESSION tests.test_env::test_env" "fails on the candidate" \
   && ok "F.5 a suspect that the second base run only skips stays: a skip is no evidence that the candidate keeps it" || show "F.5"
+# test_a fails on the first candidate run only, test_b on the second only
+cat > "$T/test_ab.py" <<'PY'
+import os, calc
+def mark(name):
+    return os.path.join(os.environ["AB_DIR"], name)
+def test_a():
+    if calc.VERSION == 2 and not os.path.exists(mark("a")):
+        open(mark("a"), "w").close()
+        assert False
+def test_b():
+    if calc.VERSION == 2:
+        if os.path.exists(mark("b")):
+            assert False
+        open(mark("b"), "w").close()
+PY
+mkrepo 'cp "$T/test_ab.py" tests/'; mkdir -p "$T/ab"
+sed -i.bak 's/VERSION = 1/VERSION = 2/' "$R/calc.py" && rm "$R/calc.py.bak"
+AB_DIR="$T/ab" suite
+[ $RC -eq 0 ] && has "flaky 2" && line "  FLAKY tests.test_ab::test_a" "fails on the candidate; a second run of both sides: passed on the base, passes" \
+  && line "  FLAKY tests.test_ab::test_b" "passes on the candidate; a second run of both sides: passed on the base, fails on the candidate" \
+  && ok "F.6 a failure first seen on the second run counts too: each test that failed in one candidate run is listed flaky" \
+  || show "F.6"
 fi
 
 if sel E; then
@@ -409,6 +516,33 @@ suite
 [ $RC -eq 0 ] && line "OLD TESTS: CLEAN" "" \
   && ok "E.19 the standard library's module of a name the tree also has (calendar) is no import from outside the copy" \
   || show "E.19"
+mkrepo; S0=$(git -C "$R" rev-parse HEAD); cp "$T/calc_add1.py" "$R/calc.py"; git -C "$R" commit -qam "the work, committed"
+$DP --suite --repo "$R" > "$T/out.txt" 2>&1; RC0=$?; cp "$T/out.txt" "$T/nobase.txt"; suite --base "$S0"
+[ $RC0 -eq 2 ] && grep -qF -- "--suite needs --base <commit>" "$T/nobase.txt" && [ $RC -eq 1 ] && has "regression 1, lost 1" \
+  && ok "E.20 --suite needs the ticket's start commit (exit 2 without --base); given it, work committed since keeps its comparison" \
+  || { show "E.20 (without --base: rc $RC0)"; cat "$T/nobase.txt"; }
+mkrepo; rm "$R/calc.py"; mkdir -p "$T/inst"; git -C "$R" show HEAD:calc.py > "$T/inst/calc.py"
+notes repo "$(printf 'Suite: `PYTHONPATH=$PYTHONPATH:%s python3 runner.py` (tests: tests/**)' "$T/inst")"; suite
+[ $RC -eq 2 ] && has "the candidate run imported the tree's code from outside its grading copy (calc from " && has "inst/calc.py)" \
+  && ok "E.21 a module the candidate removes stays watched: a candidate run that imports an installed copy of it exits 2" \
+  || show "E.21"
+printf 'import subprocess, sys\nsys.exit(subprocess.call([sys.executable, "-I", "runner.py"]))\n' > "$T/launch.py"
+mkrepo; notes repo "Suite: \`python3 $T/launch.py\` (tests: tests/**)"; suite
+[ $RC -eq 2 ] && has "result file junit.xml came from a process that did not run the check's import probe" && [ ! -e "$RUNS/suite" ] \
+  && ok "E.22 a result file that an isolated worker wrote exits 2, though the launcher that started it ran the probe" || show "E.22"
+JS='<testsuites><testsuite name="js"><testcase classname="Button" name="renders"/></testsuite></testsuites>'
+notes repo "Suite: \`printf '%s' '$JS' > \"\$CONCORD_SUITE_RESULTS/js.xml\"; python3 runner.py\` (tests: tests/**)"; suite
+[ $RC -eq 0 ] && line "OLD TESTS: CLEAN" "kept 4" \
+  && ok "E.23 a result file of tests from no Python test file needs no probe: another program may write it" || show "E.23"
+mkrepo; notes repo "Suite: \`printf '<report/>' > \"\$CONCORD_SUITE_RESULTS/junk.xml\"; python3 runner.py\` (tests: tests/**)"; suite; RC0=$RC
+cp "$T/out.txt" "$T/junk.txt"
+notes repo "Suite: \`printf '<testsuite tests=\"2\"><test name=\"x\"/></testsuite>' > \"\$CONCORD_SUITE_RESULTS/other.xml\"; python3 runner.py\` (tests: tests/**)"
+suite
+[ $RC0 -eq 2 ] && grep -qF "junk.xml, written by the Suite command, is no JUnit XML report (its root element is <report>)" "$T/junk.txt" \
+  && [ $RC -eq 2 ] && has "other.xml, written by the Suite command, says it holds tests, but the check reads no <testcase>" \
+  && [ ! -e "$RUNS/suite" ] \
+  && ok "E.24 a result file whose results cannot be accounted for (another XML format) exits 2, no record" \
+  || { show "E.24 (the <report> file: rc $RC0)"; cat "$T/junk.txt"; }
 fi
 
 if sel L; then
@@ -484,6 +618,13 @@ ROUTES=$([ -f "$REPORT" ] && awk '/^## /{p = ($0 == "## Routes")} p && /^- /' "$
   && grep -qF -- '- REGRESSION tests.test_calc::test_add: passed on the base, fails on the candidate; declared by the Test plan (REPLACE, Source: ticket)' "$REPORT" \
   && ok "R.6 the report lists, in order, the ticket's routes and those of its name (PLAN_T.md: T) and of a linked label, and its newest old-test result" \
   || { show "R.6"; [ -f "$REPORT" ] && cat "$REPORT"; }
+N0=$(wc -l < "$RUNS/routes.jsonl")
+$DP --route needs-decision --label T-3 --note "two outcomes, no source" --outcome delivered --repo "$R" > "$T/out.txt" 2>&1; RC=$?
+[ $RC -eq 2 ] && has "needs-decision cannot end delivered" && [ "$(wc -l < "$RUNS/routes.jsonl")" = "$N0" ] \
+  && ok "R.7 a needs-decision route that ends delivered: exit 2, nothing recorded" || show "R.7"
+$DP --route direct --label T-4 --note "one file" --outcome delivered --model opencode-go/qwen --repo "$R" > "$T/out.txt" 2>&1; RC=$?
+[ $RC -eq 0 ] && [ "$(last 'm["model"]')" = "opencode-go/qwen" ] && has "implemented by opencode-go/qwen" \
+  && ok "R.8 --route --model records the model that implemented the ticket" || show "R.8"
 fi
 
 if sel G; then
@@ -524,7 +665,8 @@ plan72 REPLACE; approve .claude/PLAN_72.md "$C"; check_head 72 --plan .claude/PL
 plan72 KEEP; approve .claude/PLAN_72.md "$C"; plan72 REPLACE; st 72              # the earlier approved text, put back
 [ $SRC_RC -eq 0 ] && [ $RC0 -eq 0 ] && line "CURRENT HEAD" "REVIEWED at low" "$T/st0.txt" \
   && [ $RC -eq 1 ] && line "CURRENT HEAD" "OLD TESTS OPEN (undeclared: tests.test_calc::test_add)" && has "OLD TESTS: UNDECLARED" \
-  && line "  REGRESSION tests.test_calc::test_add" "no longer holds the row that declared it" && has "To declare a test again" \
+  && line "  REGRESSION tests.test_calc::test_add" "revision 2 of .claude/PLAN_72.md declared it, but the newest approved revision 3 no longer holds the row" \
+  && has "To declare a test again" \
   && ok "G.6 a declaration counts while the newest approved revision of its ticket's Test plan holds its row, whatever the plan file holds" \
   || { show "G.6 (suite rc $SRC_RC, first gate rc $RC0)"; cat "$T/st0.txt"; }
 plan REPLACE 'ticket'; approve PLAN_T.md "$C"; check_head 72 --plan PLAN_T.md; st 72
@@ -543,7 +685,7 @@ plan72 DELETE; approve .claude/PLAN_72.md "$C"; A1=$(rev_of); check_head 72 --pl
 cp "$T/out.txt" "$T/st0.txt"; plan72 KEEP; approve .claude/PLAN_72.md "$C"; A2=$(rev_of); st 72
 [ "$A1" = "revision 4" ] && [ $SRC_RC -eq 0 ] && [ $RC0 -eq 0 ] && line "CURRENT HEAD" "REVIEWED at low" "$T/st0.txt" \
   && [ "$A2" = "revision 3" ] && [ $RC -eq 1 ] && line "CURRENT HEAD" "OLD TESTS OPEN (undeclared: tests.test_calc::test_add)" \
-  && line "  REGRESSION tests.test_calc::test_add" "no longer holds the row that declared it" \
+  && line "  REGRESSION tests.test_calc::test_add" "revision 4 of .claude/PLAN_72.md declared it, but the newest approved revision 3 no longer holds the row" \
   && ok "G.9 the KEEP text approved again withdraws the declaration of the newer revision 4, though it adds no revision" \
   || { show "G.9 ($A1, then $A2; suite rc $SRC_RC, first gate rc $RC0)"; cat "$T/st0.txt"; }
 plan72 REPLACE; approve .claude/PLAN_72.md "$C"; A1=$(rev_of); check_head 72 --plan .claude/PLAN_72.md; st 72
@@ -580,6 +722,37 @@ $DP --suite --base main --plan .claude/PLAN_74.md --repo "$W2" > "$T/suite.txt" 
   && has "declared by the Test plan (REPLACE, Source: ticket)" \
   && ok "G.12 a check in a new checkout of the head (another ticket) counts while the newest approved Test plan of the PR's ticket holds its row" \
   || show "G.12 (suite rc $SRC_RC)"
+# Ticket 72's REPLACE text (revision 2) is the one approved last (G.10). The KEEP text approved again withdraws its
+# declaration; the REPLACE text put back on disk without an approval declares nothing to --suite --plan either.
+plan72 KEEP; approve .claude/PLAN_72.md "$C"; A1=$(rev_of); plan72 REPLACE; check_head 72 --plan .claude/PLAN_72.md; st 72
+[ "$A1" = "revision 3" ] && [ $SRC_RC -eq 1 ] && line "OLD TESTS: UNDECLARED" "" "$T/suite.txt" \
+  && line "  REGRESSION tests.test_calc::test_add" "not declared" "$T/suite.txt" \
+  && grep -qF "note: the check reads revision 3 of .claude/PLAN_72.md, the newest approved one" "$T/suite.txt" \
+  && [ $RC -eq 1 ] && line "CURRENT HEAD" "OLD TESTS OPEN (undeclared: tests.test_calc::test_add)" \
+  && ok "G.13 --suite --plan reads the newest approved revision: a withdrawn text put back on disk unapproved declares nothing (exit 1)" \
+  || { show "G.13 ($A1; suite rc $SRC_RC)"; sed 's/^/    /' "$T/suite.txt"; }
+# The REPLACE text approved again declares test_add; the KEEP text approved after the check withdraws the declaration
+# in the test report as at the PR gate.
+plan72 REPLACE; approve .claude/PLAN_72.md "$C"; A1=$(rev_of); check_head 72 --plan .claude/PLAN_72.md; RC0=$SRC_RC
+cp "$T/suite.txt" "$T/suite0.txt"; plan72 KEEP; approve .claude/PLAN_72.md "$C"; A2=$(rev_of)
+$DP --report --plan .claude/PLAN_72.md --repo "$C" > "$T/out.txt" 2>&1; REP_RC=$?; REPORT=$(sed -n 's/^report: //p' "$T/out.txt")
+OLD=$([ -f "$REPORT" ] && awk '/^## /{p = ($0 == "## Old tests")} p' "$REPORT"); cp "$T/out.txt" "$T/report.txt"; st 72
+VOID="revision 2 of .claude/PLAN_72.md declared it, but the newest approved revision 3 no longer holds the row"
+[ "$A1" = "revision 2" ] && [ $RC0 -eq 0 ] && line "OLD TESTS: DECLARED" "" "$T/suite0.txt" && [ "$A2" = "revision 3" ] \
+  && [ $REP_RC -eq 0 ] && printf '%s\n' "$OLD" | grep -q "^OLD TESTS: UNDECLARED" \
+  && printf '%s\n' "$OLD" | grep -qF -- "- REGRESSION tests.test_calc::test_add: passed on the base, fails on the candidate; not declared: $VOID" \
+  && [ $RC -eq 1 ] && line "CURRENT HEAD" "OLD TESTS OPEN (undeclared: tests.test_calc::test_add)" \
+  && line "  REGRESSION tests.test_calc::test_add" "$VOID" \
+  && ok "G.14 a declaration withdrawn after the check: the test report shows the test undeclared now (UNDECLARED), as the PR gate does" \
+  || { show "G.14 ($A1, then $A2; suite rc $RC0, report rc $REP_RC)"; sed 's/^/    /' "$T/report.txt"; printf '%s\n' "$OLD"; }
+rm -f "$C/PLAN_T.md"; VERDICT=PASS runpr 75 low calc.py 'echo "# 75" >> calc.py'       # G.7's plan stays out of PR 75
+FAKE_JSON="$T/clean.txt" flash 75 fake/m --tier low || setup_failed "review of PR 75" "$T/out.txt"
+git -C "$C" show "$(hd 75):calc.py" > "$C/calc.py"                                 # the head's files, not committed
+$DP --suite --base main --repo "$C" > "$T/suite.txt" 2>&1; SRC_RC=$?; git -C "$C" checkout -q -- calc.py; st 75
+[ $SRC_RC -eq 0 ] && grep -q "not committed" "$T/suite.txt" && [ $RC -eq 1 ] \
+  && line "CURRENT HEAD" "OLD TESTS OPEN (not run on this head)" \
+  && ok "G.15 a check of the head's files before they were committed is no check of the head: OLD TESTS OPEN (exit 1)" \
+  || { show "G.15 (suite rc $SRC_RC)"; cat "$T/suite.txt"; }
 fi
 
 finish

@@ -323,6 +323,18 @@ def capture_tree(repo, globs=GENERATED_GLOBS, keep=frozenset()):
         return run("write-tree").strip()
 
 
+def head_tree(repo, head):
+    """The tree of commit `head` without the top-level PLAN_*.md plans, the way capture_tree leaves them out, so it can
+    be compared with a graded candidate."""
+    try:
+        with temporary_index(repo) as run:
+            run("read-tree", head)
+            run("rm", "--cached", "-q", "--ignore-unmatch", "--", ":(glob)PLAN_*.md")
+            return run("write-tree").strip()
+    except TreeError as exc:
+        die(f"cannot read the tree of {head}: {exc}")
+
+
 def graded_tree(repo, rec):
     """capture_tree under a run's rule (`rec`, its state or meta): its generated globs and the files it keeps."""
     return capture_tree(repo, tuple(rec.get("generated_globs") or GENERATED_GLOBS), frozenset(rec.get("tree_keep") or ()))
@@ -529,12 +541,12 @@ def pins_moved(top, rec):
 
 
 @contextlib.contextmanager
-def grading_copy(repo, tree, run_dir=None, pins=()):
-    """A temporary worktree of the repository that grading commands run in: detached at the checkout's HEAD with
-    HEAD's index (a checkout whose work is unstaged), its files `tree`, the folders grading_links names linked in, and
-    the grading inputs the run pinned (`pins`, read from <run_dir>/grading-inputs/) written over their paths, also
-    inside a linked folder. Hooks stay off. What a command writes stays in the copy, which is removed afterwards.
-    Raises TreeError when git fails or a pinned path leaves the checkout."""
+def grading_copy(repo, tree, run_dir=None, pins=(), commit=None):
+    """A temporary worktree of the repository that grading commands run in: detached at `commit` with that commit's
+    index (default: the checkout's HEAD, as for a checkout whose work is unstaged), its files `tree`, the folders
+    grading_links names linked in, and the grading inputs the run pinned (`pins`, read from <run_dir>/grading-inputs/)
+    written over their paths, also inside a linked folder. Hooks stay off. What a command writes stays in the copy,
+    which is removed afterwards. Raises TreeError when git fails or a pinned path leaves the checkout."""
     base, parent = Path(tempfile.gettempdir()).resolve(), None
     if run_dir is not None:              # one path per run, so paths in command output match across its copies
         with contextlib.suppress(OSError):
@@ -542,7 +554,7 @@ def grading_copy(repo, tree, run_dir=None, pins=()):
             parent = base / f"concord-grade-{run_dir.name}"
     parent = parent or Path(tempfile.mkdtemp(prefix="concord-grade-", dir=base))
     work = parent / Path(repo).name
-    head = git(repo, "rev-parse", "HEAD").strip()
+    head = commit or git(repo, "rev-parse", "HEAD").strip()
     made, added = [], False
     try:
         for cwd, args in ((repo, ["worktree", "add", "--detach", "--no-checkout", str(work), head]),

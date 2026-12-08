@@ -139,10 +139,10 @@ ETA: <N> min, lands at <hh:mm> local
   not list is rejected and cannot pass (exit 7). Source names the requirement a row's tests check: the ticket, an owner
   decision, a public interface, a real caller or an existing test; `--lint` prints a PLAN LINT line for a row that is
   not KEEP and names none. EXTEND keeps every old assertion of its tests; a row that changes an old expectation is
-  REPLACE, and DELETE removes a test. The old-test check (`concord.py --suite --plan <plan>`, `/concord:run` §8)
-  counts an old test that now fails as declared only by such a row of the approved plan, with its Source, whose
-  Existing tests name it by its id as the check prints it (in backticks), by its test file, or by a name no other
-  test has. A test that accepts any answer checks nothing: when two outputs are allowed, test the property both
+  REPLACE, and DELETE removes a test. The old-test check (`concord.py --suite --base <start> --plan <plan>`, `/concord:run` §8)
+  counts an old test that now fails as declared only by such a row of the plan's newest approved revision, with its
+  Source, whose Existing tests name it by its id as the check prints it (in backticks), by its test file (its path in
+  the base, or a file name no other base file has), or by a name no other test has. A test that accepts any answer checks nothing: when two outputs are allowed, test the property both
   must have.
 - A heading or a `Field:` line inside a closed code fence is example text. A phase with two headings, or a field
   given twice, draws a PLAN LINT line, and every command reads the first.
