@@ -64,6 +64,10 @@ Out of scope: <tempting edits>
 - <settled decisions, what the investigation learned>
 
 <!--
+- The verifier's APPROVE binds the ticket record, the Test plan and each phase's text but its `Executor:`, `After:`
+  and `Notes:`. Anything else may change after it (the design, the conflicts between sources, the open questions, the
+  handoff, those three fields): the report lists each such edit as a diff against the approved text. An edit of what
+  the APPROVE binds needs a new verdict.
 - The ticket record (`## Ticket`, `## Settled`, `## Defaults taken`) is approved text: the executor, the verifier and
   the reviewers read it from the approved revision, whole. `## Ticket` holds the ticket verbatim in a code fence, so
   that its own headings stay in it: a ticket outside a fence ends at its first `## ` heading, which every plan reader

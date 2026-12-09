@@ -10,7 +10,8 @@ import time
 from pathlib import Path
 
 from . import records
-from .plan import acceptance_tails, approval_text, current_revision, parse_scope, phase_spans, verified_hash
+from .plan import (acceptance_tails, approval_key, approval_text, current_revision, parse_scope, phase_spans,
+                   verified_hash)
 from .base import (NOTES_DIR, checkout_id, die, git, owner_rules, read_plan, repo_name, repo_root, run_git,
                    runs_root, ticket_checkout, ticket_hash, ticket_id, write_atomic)
 from .executors import ANSI
@@ -325,10 +326,36 @@ def run_ticket(state, ids):
     return ticket_hash(ids[repo], state["plan"])[0]
 
 
+def keep_approval(repo, plan_rel, text):
+    """Record the plan text as a revision of its own that keeps the APPROVE of the ticket's newest approved revision,
+    when no revision holds the text but it has that revision's approval key (plan.approval_key), read from that
+    revision's plan read while the read still holds what its APPROVE covered: an edit outside the ticket record, the
+    Test plan and the phases' requirements needs no new verdict. The new revision gets its plan read,
+    becomes the newest approved one and names in `kept` the verified revision that the report diffs it against. The
+    readers of the plan's approval (the run gate, --phases and --report) call it first."""
+    root = runs_root(repo, make=False)
+    if not root.is_dir():
+        return
+    with drift_update(root) as data:
+        entry = ticket_entry(data, repo, plan_rel)[1]
+        rev = current_revision(root, entry, text)
+        if rev is None or rev["hash"] == verified_hash(text):
+            return
+        approved = revision_text(rev, text)
+        if verified_hash(approved) != rev["hash"] or approval_key(text) != approval_key(approved):
+            return
+        kept = next(r for r in entry["revisions"] if r["n"] == rev["n"]).get("kept", rev["n"])
+        _path, h = write_plan_read(root, text)
+        entry["revisions"].append({"n": len(entry["revisions"]) + 1, "hash": h, "at": time.time(), "kept": kept})
+        entry["last_approved"] = len(entry["revisions"])
+
+
 def plan_gates(repo, plan_rel, text):
     """(exit code, refusal, revision) before --begin or an executor run: exit code 11 when this plan text is no approved
-    revision of the plan's ticket (no owner words satisfy it, --user-approved included), else None. The revision is the
-    ticket's newest one with this text, as {"ticket", "n", "hash", "path", "text"}."""
+    revision of the plan's ticket and keeps no approval (keep_approval; no owner words satisfy it, --user-approved
+    included), else None. The revision is the ticket's newest one with this text, as {"ticket", "n", "hash", "path",
+    "text"}."""
+    keep_approval(repo, plan_rel, text)
     root, h = runs_root(repo), verified_hash(text)
     tid, entry = ticket_entry(load_drift(root), repo, plan_rel)
     rev = current_revision(root, entry, text)
@@ -404,7 +431,7 @@ def cmd_plan_verdict(args):
             entry["revisions"].append(rev)
         entry["last_approved"] = rev["n"]
     print(f"plan verdict APPROVE recorded: revision {rev['n']} of ticket {tid[:8]} ({plan_rel}); plan read {read} "
-          "(a later edit of the approval-relevant text needs a new verdict)")
+          "(a later edit of the ticket record, the Test plan or a phase's requirements needs a new verdict)")
     return 0
 
 
