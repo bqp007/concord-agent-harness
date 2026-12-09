@@ -5,7 +5,8 @@ line. It reports and blocks nothing: whether the ticket requires a change to an 
 
 The candidate side runs first. The base side's results are kept per base commit and Suite line in the folder of the run
 records, which the worktrees share: a later check of the same base runs the base again only when the kept results list
-a broken test, so every test it lists failed or went missing against a fresh base run.
+a broken test or lack a test that fails on the candidate, so every test it lists failed or went missing against a fresh
+base run.
 
 It trusts the runner's report: a Suite command that imports the code under test from an installed or editable copy,
 not from its working folder, tests the same code on both sides. Both sides run with the checkout's Git metadata, and a
