@@ -3,7 +3,7 @@
 # findings and the hunks, numbered) and a cheap delta can close a finding and cover a file. A finding closes only by a
 # resolution (fixed yes, with evidence) of a review of a later head; a hunk is covered only when it is explained by a
 # finding the same answer closes (closure follows the finding, not the file). No network: fake gh, bare origin, fake qwen.
-#   D  a delta packet of a fix commit; refused with --files/--exclude, on a rebuilt branch
+#   D  a delta packet of a fix commit; refused with nothing new, with --files/--exclude, on a rebuilt branch
 #   Q  the delta prompt: no color codes, a quoted file name, a byte that is not UTF-8; a pathspec-looking name is literal
 #   S  a finding closes only by a resolution; a hunk is covered only when a closed finding explains it (also at high tier)
 #   F  a cheap delta closes F1 and leaves F2 open; a later full review covers the file and closes nothing

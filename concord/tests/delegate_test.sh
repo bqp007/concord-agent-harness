@@ -32,9 +32,9 @@ $DP --restore "$RID" --repo "$R" > "$T/rs.txt" 2>&1
 newrepo; printf '# Plan\n## Phase 1 - change a\nExecutor: deepseek-flash\nFiles: a.py\nFollow-through: docs/**, **/CMakeLists.txt, *.md\nAcceptance:\n- `grep -q y a.py`\n' > "$R/PLAN_T.md"
 approve PLAN_T.md "$R"
 run 'echo y >> a.py; echo w >> b.py; rm c.py; echo "# edited" >> PLAN_T.md; mkdir -p docs lib; echo d > docs/new.md; echo b > lib/CMakeLists.txt; echo n > NOTES.md'
-$DP --review "$(rid)" --packet --repo "$R" > "$T/pk.txt" 2>&1
-line "OUT OF SCOPE (source):" "b.py" && grep -q '^run .*, files .*b\.py' "$T/pk.txt" \
-  && ok "out-of-scope edit reported, and the phase review reads it" || { bad "out of scope"; grep -i "scope" "$T/out.txt"; cat "$T/pk.txt"; }
+echo q > "$R/later.py"; $DP --grade "$(rid)" --repo "$R" > /dev/null 2>&1; $DP --review "$(rid)" --packet --repo "$R" > "$T/pk.txt" 2>&1
+line "OUT OF SCOPE (source):" "b.py" && grep -q '^run .*, files .*b\.py' "$T/pk.txt" && ! grep -q '^run .*, files .*later\.py' "$T/pk.txt" \
+  && ok "out-of-scope edit reported, and the phase review reads it, but not a file changed after the run (later.py, then --grade)" || { bad "out of scope"; grep -i "scope" "$T/out.txt"; cat "$T/pk.txt"; }
 line "DELETED:" "c.py" && ok "deletion reported" || bad "deleted: $(grep '^DELETED' "$T/out.txt")"
 line "follow-through:" "docs/new.md" && line "follow-through:" "lib/CMakeLists.txt" && line "follow-through:" "NOTES.md" \
   && ! line "OUT OF SCOPE (source):" "docs/new.md" && $DP --verdict "$(rid)" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?

@@ -53,8 +53,8 @@ started without an explicit model. It cannot see which provider or account a har
 The script grades the work and leaves the judgment to the planner. It snapshots the working tree (including
 gitignored paths), hashes the plan, runs the CLI in the repo root, and reports the in-scope changes and the changes
 outside the phase's write scope, its `Files:` and `Follow-through:` lists (source counted; build and cache output
-listed separately), and deletions. On OpenCode the write scope is enforced through its edit permission rules; elsewhere
-it is advisory. The run gets a candidate, the checkout's tree, and its acceptance commands run on a grading copy of
+listed separately), and deletions. The write scope is advisory: only OpenCode's edit tools are kept from the plan and
+the grading files. The run gets a candidate, the checkout's tree, and its acceptance commands run on a grading copy of
 that tree against each command's expected result (exit 0, or a failing test for one marked `(fails until`). The
 planner reads the diff and those results, records the verdict with --verdict (a PASS is refused while a result is not
 the expected one, a grading file or the plan changed outside the phase's write scope, or the checkout no longer holds
