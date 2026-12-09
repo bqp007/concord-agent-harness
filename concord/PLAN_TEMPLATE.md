@@ -87,10 +87,9 @@ Out of scope: <tempting edits>
 - Files: every changed file with behavior, exact paths, comma-separated; a path in backticks is one path, spaces
   included; an entry ending in `/` covers a folder and what it will hold; a glob's `*` also crosses `/`; an absolute
   path or one with a `..` part refuses the run (exit 2). `Files:` is the planner's estimate, not an owner limit:
-  an executor that finds the defect's real source elsewhere reports it (BLOCKED), and the session widens
-  `Files:` within the ticket. Scope is enforced during the run only on
-  OpenCode, and every run's report checks it (OUT OF SCOPE); the run lock lets phases whose Files and Follow-through
-  are disjoint run in one checkout at once. Only planner phases list the repo's `Cases:` file.
+  an executor changes another file that the change needs and explains it (DEVIATIONS); the run's report lists it
+  (OUT OF SCOPE) and the review reads it. A file the change must not touch belongs under `Out of scope:`. The run
+  lock lets phases whose Files and Follow-through are disjoint run in one checkout at once. Only planner phases list the repo's `Cases:` file.
 - Follow-through: patterns for the files that change only because the phase's change requires it and carry no
   behavior of their own: docs that describe the changed code, build source lists, generated notes. They join the
   write scope and the lock, and the run's report lists the ones changed (`follow-through:`). Never
@@ -113,7 +112,9 @@ Out of scope: <tempting edits>
   or inside a parenthesised note is prose. Commands run under `/bin/sh -c` without pipefail. A command marked
   `(fails until …)` must fail as a test until then: a non-zero exit other than a timeout (124), a command that
   cannot run (126, 127) or a signal; an abort (134) counts as a failing test. Fast, deterministic offline commands
-  that check behaviour, not wiring, tell right from plausible wrong code, and fail on the untouched code (red run) unless marked `(characterization)`. A
+  that check behaviour, not wiring, tell right from plausible wrong code, and fail on the untouched code (red run) unless marked `(characterization)`.
+  A command that selects tests fails when it selects none: name the test, or use a runner that fails on an empty
+  selection (pytest exits 5; `go test -run X` and `cargo test X` pass when nothing matches). A
   behaviour-preserving phase sets `Baseline: pass`, optionally `Characterize: <command>` (output diffed before and
   after). Acceptance leaves the checkout as it found it: output goes to ignored paths or to
   cache output (built-in names and the `generated` setting). The ticket's changes stay uncommitted, so a check that

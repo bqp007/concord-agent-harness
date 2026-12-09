@@ -77,20 +77,6 @@ def split_out_of_scope(paths, post, globs=GENERATED_GLOBS, pre=None):
     return sorted(source), sorted(generated)
 
 
-def edit_patterns(repo, files):
-    """OpenCode `permission.edit` allow-patterns for the phase's Files: entries, in relative and absolute
-    form. A directory covers its contents: an entry that ends with `/` gets its child patterns whether or not it
-    exists yet, as does an entry that is a directory on disk. Everything else is denied for the edit/write/patch
-    tools."""
-    pats = []
-    for entry in files:
-        f = entry.rstrip("/")
-        forms = [f, f + "/*", f + "/**"] if entry.endswith("/") or (repo / f).is_dir() else [f]
-        for form in forms:
-            pats += [form, str(repo / form)]
-    return pats
-
-
 def in_scope(path, files):
     for f in files:
         f = f.rstrip("/")
@@ -254,9 +240,10 @@ def graded_tree(repo, rec):
 
 
 def trees_stored(repo, *trees):
-    """Whether git still holds these tree objects (nothing references them, so git gc prunes them after
-    gc.pruneExpire)."""
-    return all(run_git(["cat-file", "-e", t], repo).returncode == 0 for t in trees)
+    """Whether git still holds these objects, trees or commits (nothing references a run's trees, so git gc prunes
+    them after gc.pruneExpire). One git call: each missing object prints `<id> missing`."""
+    res = run_git(["cat-file", "--batch-check=%(objecttype)"], repo, stdin="".join(f"{t}\n" for t in trees))
+    return res.returncode == 0 and "missing" not in res.stdout.split()
 
 
 def tree_paths(repo, old, new, diff_filter=None):
@@ -464,11 +451,16 @@ def grading_copy(repo, tree, run_dir=None, pins=()):
 def in_write_scope(rec, path):
     """Whether a run may write `path`: its write scope (Files: and Follow-through:), and for a planner session run also
     the plan and the grading files (the planner writes the tests that grade a phase and edits the plan). Any other run
-    never writes the plan or a grading file, not even one its write scope covers (the repository's Cases file, a plan
+    never writes the plan, a grading file or a folder on the way to one, not even one its write scope covers (the repository's Cases file, a plan
     that a `Follow-through:` pattern matches). `rec` is a run's state or meta."""
     if rec.get("executor") == "planner":
         return in_scope(path, [*rec["files"], rec["plan"], *rec["grading_files"]])
-    return in_scope(path, rec["files"]) and path not in rec["grading_files"] and path != rec["plan"]
+    return in_scope(path, rec["files"]) and not on_grading_path(path, rec["grading_files"]) and path != rec["plan"]
+
+
+def on_grading_path(path, graders):
+    """Whether `path` is a grading file or a folder on the way to one, which a link there would redirect."""
+    return path in graders or any(g.startswith(path + "/") for g in graders)
 
 
 def phase_base(rec):
@@ -479,19 +471,20 @@ def phase_base(rec):
 
 
 def grading_changes(repo, rec, tree):
-    """The grading files outside the run's write scope that the run changed (its start tree against `tree`) or that an
-    earlier attempt of the phase changed and `tree` still holds changed: a file that an earlier attempt's closing
-    record names (`phase_changes`), or that changed while an attempt was open (`phase_recovered`, whoever made it), and
-    that differs between the phase base and `tree`. A grading file that changed between attempts with no attempt's
-    record naming it (`phase_unmatched`, such as the planner's fix of a test) does not count, nor does a file that a
-    run beside this one claims."""
+    """The grading files outside the run's write scope, and the folders on the way to them (on_grading_path), that
+    `tree` holds changed from their trusted content: the phase base's for a file that an earlier attempt of the phase
+    changed (one that an earlier attempt's closing record names, `phase_changes`, or that changed while an attempt was
+    open, `phase_recovered`, whoever made it), so a retry may put it back, and the run's start tree's for any other. A
+    grading file that changed between attempts with no attempt's record naming it (`phase_unmatched`, such as the
+    planner's fix of a test) does not count, nor does a file that a run beside this one claims."""
     earlier = {**(rec.get("phase_changes") or {}), **(rec.get("phase_recovered") or {})}
     changed = set(tree_paths(repo, rec["start_tree"], tree))
     if earlier and phase_base(rec) != rec["start_tree"]:
-        changed.update(p for p in tree_paths(repo, phase_base(rec), tree) if p in earlier)
-    concurrent = rec.get("concurrent_files") or []
-    return sorted(p for p in changed if in_scope(p, rec["grading_files"]) and not in_write_scope(rec, p)
-                  and not in_scope(p, concurrent))
+        changed = {p for p in changed if p not in earlier} | {
+            p for p in tree_paths(repo, phase_base(rec), tree) if p in earlier}
+    graders, concurrent = rec["grading_files"], rec.get("concurrent_files") or []
+    return sorted(p for p in changed if (in_scope(p, graders) or on_grading_path(p, graders))
+                  and not in_write_scope(rec, p) and not in_scope(p, concurrent))
 
 
 def observed_change(repo, rec):

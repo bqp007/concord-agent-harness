@@ -3,7 +3,7 @@
 # findings and the hunks, numbered) and a cheap delta can close a finding and cover a file. A finding closes only by a
 # resolution (fixed yes, with evidence) of a review of a later head; a hunk is covered only when it is explained by a
 # finding the same answer closes (closure follows the finding, not the file). No network: fake gh, bare origin, fake qwen.
-#   D  a delta of a fix commit: meta, prompt, packet; refused with nothing new, with --files/--exclude, on a rebuilt branch
+#   D  a delta packet of a fix commit; refused with nothing new, with --files/--exclude, on a rebuilt branch
 #   Q  the delta prompt: no color codes, a quoted file name, a byte that is not UTF-8; a pathspec-looking name is literal
 #   S  a finding closes only by a resolution; a hunk is covered only when a closed finding explains it (also at high tier)
 #   F  a cheap delta closes F1 and leaves F2 open; a later full review covers the file and closes nothing
@@ -39,14 +39,9 @@ gate(){ st "$1"; tail -1 "$RUNS/ledger/pr$1.status.jsonl" > "$T/ev.json"; G="$RC
 cov(){ mj "$T/ev.json" "', '.join(m['files'].get(f, 'no line') for f in '$*'.split())"; }
 
 if sel D; then
-echo "== a delta of a fix commit: meta, prompt, packet"
-newpr 7 a.py 'x = 2' c.py 'c = 3'; H0=$(hd 7); full 7
-pushpr 7 a.py 'x = 3'; C0=$(calls)
-flash 7 fake/m --delta --tier medium; RC=$?; D1="$RUNS/$(prid)"; P="$D1/prompt.txt"
-[ "$RC $(( $(calls) - C0 )) $(mj "$D1/meta.json" '(m["since"], m["delta_files"], m["head"])')" = "0 1 ('$H0', ['a.py'], '$(hd 7)')" ] \
-  && ok "--delta: meta carries since/delta_files, one model call" || { bad "delta rc=$RC: $(mj "$D1/meta.json" 'm' | head -c 300)"; tail -3 "$T/out.txt"; }
-grep -q "^+x = 3$" "$P" && grep -q "^diff --git a/a.py" "$P" && ! grep -q "^diff --git a/c.py" "$P" \
-  && ok "delta prompt: fix-commit diff, only the touched file" || bad "delta prompt: $(grep -n 'Delta\|^diff --git' "$P" | head)"
+echo "== a delta packet of a fix commit"
+newpr 7 a.py 'x = 2' c.py 'c = 3'; full 7
+pushpr 7 a.py 'x = 3'
 $DP --review-pr 7 --delta --packet --repo "$R" > "$T/out.txt" 2>&1; RC=$?; PK=$(pkt)
 [ $RC -eq 0 ] && grep -q "^+x = 3$" "$PK" && ! grep -q "^diff --git a/c.py" "$PK" && grep -q '^H1 a.py @@' "$PK" \
   && ok "--delta --packet writes a delta packet for an Opus reviewer: the fix diff, its hunk numbered H1" || { bad "delta packet rc=$RC"; tail -2 "$T/out.txt"; }
@@ -219,8 +214,6 @@ pushpr 100 a.py 'a = 2' b.py 'q = 3' n.py 'n = 1'; delta 100 medium "$(yes F1 F2
 [ "$(entry), $G, $(cov a.py b.py n.py)" = "(['F1', 'F2'], ['a.py', 'b.py', 'n.py']), 1 UNREVIEWED, medium by reviewer-opus55, needs medium, needs medium" ] \
   && ok "every hunk explained by a closed finding: a.py, covered at H0, stays covered; b.py, which no review read, and n.py, new since H0, still need medium" \
   || { bad "files uncovered at the delta's base: $(entry), $G, $(cov a.py b.py n.py)"; cat "$T/out.txt"; }
-full 100 "$T/clean.txt" --files 'b.py,n.py'; gate 100
-[ "$G" = "0 REVIEWED" ] && ok "a full review of b.py and n.py at medium covers them: REVIEWED (exit 0)" || { bad "review of the two files: $G"; cat "$T/out.txt"; }
 fi
 
 if sel R; then

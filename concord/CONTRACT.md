@@ -8,12 +8,14 @@ under `## Observations` are facts a session recorded, each with its source: chec
 
 ## Scope
 1. Read your assigned phase first, in the approved plan revision your task names (the plan file on disk may hold edits that are not approved).
-2. Modify only the files listed under the phase's `Files:` (creating one is allowed), and the files its
-   `Follow-through:` patterns cover, there only as the phase's change requires (a doc that describes the changed
-   code, a build list entry). If another file must change, stop and report STATUS: BLOCKED, naming it under
-   QUESTIONS, instead of changing it. `Files:` is the planner's estimate of where the change lands, not an owner
-   limit: when the real source of the defect lies outside it, report that file and the evidence this way rather
-   than work around the defect inside `Files:`.
+2. Change the files the phase's `Files:` lists (creating one is allowed), and the files its `Follow-through:`
+   patterns cover, there only as the phase's change requires (a doc that describes the changed code, a build list
+   entry). `Files:` is the planner's estimate of where the change lands, not an owner limit: when the change needs
+   another file, such as the defect's real source, change it rather than work around the defect inside `Files:`, and
+   name it under DEVIATIONS with the evidence; the run's report lists it as out of scope and the review reads it. A
+   limit the owner set binds: the ticket, the owner's answers, the repository notes' owner rules and the phase's
+   `Out of scope:`. When the change needs a file such a limit forbids, stop and report STATUS: BLOCKED, naming the
+   file under QUESTIONS, instead of changing it.
 3. Test files are off limits unless the phase lists them; you are graded by them.
 4. Deliver the phase's `Purpose:`, implement its `Interfaces:` exactly as written, and keep its `Decisions:` and
    `Out of scope:`. `Notes:` are guidance. When the phase gives `Steps:`, they are required operations: carry them out,

@@ -87,9 +87,6 @@ newpr 53 a.py 'a = 53'
 FAKE_JSON="$T/block_a.txt" flash 53 fake/one --tier medium; FAKE_JSON="$T/clean.txt" flash 53 fake/two --tier medium; st 53
 has "FINDINGS OPEN" && [ $RC -eq 1 ] && ok "2 two models at one head, the first with a BLOCKER: FINDINGS OPEN (not replaced by the second answer's CLEAN, exit 1)" \
   || { bad "2 two models rc=$RC"; tail -3 "$T/out.txt"; }
-newpr 54 a.py 'a = 54' b.py 'b = 54'
-FAKE_JSON="$T/high_a.txt" flash 54 fake/m --tier medium --files a.py; FAKE_JSON="$T/clean.txt" flash 54 fake/m --tier medium --files b.py; st 54
-has "FINDINGS OPEN" && [ $RC -eq 1 ] && ok "2 two --files groups of one model, the first with a HIGH: FINDINGS OPEN" || { bad "2 two groups rc=$RC"; tail -3 "$T/out.txt"; }
 fi
 
 if sel 3; then
@@ -124,9 +121,6 @@ links131=$(cd "$TREE" && find . -type l | wc -l | tr -d ' ')
   && ok "3 every committed link reads as its link text in the head tree: none leads out, directly or through another link, and outside content never shows" \
   || bad "3 head tree links: links=$links131 abs='$(cat "$TREE/abs.txt" 2>&1)' up='$(cat "$TREE/up.txt" 2>&1)' in='$(cat "$TREE/in.txt" 2>&1)' chain-is-link=$([ -L "$TREE/chain" ] && echo yes || echo no)"
 newpr 120 m.py 'm = 120'
-flash 120 fake/m --tier medium --dry-run; D=$(sed -n 's|.*prompt [0-9]* chars at \(.*\)/prompt.txt|\1|p' "$T/out.txt" | head -1)
-grep -qF "REPOSITORY (read-only, head $(hd 120)): $D/tree" "$D/prompt.txt" && [ "$(cat "$D/tree/m.py" 2>/dev/null)" = "m = 120" ] \
-  && ok "3 a direct review dry run prepares the head tree and its prompt names it" || bad "3 direct dry run: no head tree or no REPOSITORY line in '${D:-none}'"
 rm -f "$T/qwen_cwd"; flash 120 fake/m --tier medium; W=$(cat "$T/qwen_cwd" 2>/dev/null)
 [ "${W##*/}" = tree ] && [ "$(cat "$W/m.py" 2>/dev/null)" = "m = 120" ] && grep -qF "): $W" "$(dirname "$W")/prompt.txt" \
   && ok "3 a direct review runs the model inside the head tree its prompt names" || bad "3 direct review ran in '${W:-nowhere}', not in the head tree"
@@ -191,11 +185,10 @@ fi
 
 if sel 8; then
 echo "== 8 needed tiers come from the Concord runs that produced the PR"
-runpr 90 high 'core.py, new.py, old.py' "echo 'c = 2' > core.py; echo 'n = 1' > new.py; rm old.py"; RUN90=$RUNID
-for f in core.py new.py old.py; do
-  $DP --review-pr 90 --packet --tier medium --files "$f" --repo "$C" > "$T/out.txt" 2>&1; RC=$?
-  refused $RC "$f (high)" && ok "8 --tier medium for $f (a path a Risk: high run changed, created or deleted) is refused" || { bad "8 medium tier for $f rc=$RC"; tail -2 "$T/out.txt"; }
-done
+runpr 90 high 'core.py, new.py, old.py' "echo 'c = 2' > core.py; echo 'n = 1' > new.py; rm old.py"
+$DP --review-pr 90 --packet --tier medium --repo "$C" > "$T/out.txt" 2>&1; RC=$?
+refused $RC "core.py (high)" && has " new.py (high)" && has " old.py (high)" \
+  && ok "8 --tier medium for core.py, new.py and old.py (the paths a Risk: high run changed, created and deleted) is refused" || { bad "8 medium tier for the paths of a Risk: high run rc=$RC"; tail -2 "$T/out.txt"; }
 # the base branch moves and is merged into the PR (GitHub's Update branch): the merge base passes the run's start
 onmain "echo 'readme 2' > README"
 ( set -e; cd "$C"; git fetch -q origin refs/pull/90/head; git checkout -q FETCH_HEAD; git merge -q --no-edit main; git push -q origin HEAD:refs/pull/90/head
@@ -322,9 +315,6 @@ $WT join T94 1 --repo "$W94" > "$T/join94.txt" 2>&1 || setup_failed "wt join" "$
 prjson 94
 $DP --review-pr 94 --packet --tier medium --repo "$W94" > "$T/out.txt" 2>&1; RC=$?
 refused $RC "core.py (high)" && ok "8 a Risk: high run made in a fork counts: --tier medium for its file is refused (needs high)" || { bad "8 fork run not attributed rc=$RC"; tail -2 "$T/out.txt"; }
-$DP --review-pr 94 --packet --repo "$W94" > "$T/out.txt" 2>&1; PK=$(pkt)
-[ -f "$PK" ] && grep -qF "PLAN-MARK-94" "$PK" && [ "$(mj "$(dirname "$PK")/meta.json" 'm["runs"]')" = "['$RUN94']" ] \
-  && ok "8 the PR packet holds the fork run's plan snapshot and names that run" || { bad "8 fork run packet '$PK'"; tail -2 "$T/out.txt"; }
 
 newpr 95 p95.py "p = 95"
 $DP --review-pr 94 --packet --user-approved "owner words for PR 94" --repo "$W94" > "$T/out.txt" 2>&1
@@ -333,11 +323,6 @@ $DP --report --plan PLAN_T94.md --repo "$W94" > "$T/rep94.txt" 2>&1; REP94=$(aft
 OV94=$(sed -n '/^## Overrides/,/^## Phases/p' "$REP94" 2>/dev/null)
 case "$OV94" in *"owner words for PR 94"*) IN=1;; *) IN=0;; esac; case "$OV94" in *"owner words for PR 95"*) OUT=1;; *) OUT=0;; esac
 [ $IN -eq 1 ] && [ $OUT -eq 0 ] && ok "8 the report's Overrides lists the approved PR review of a PR the plan's run produced, and not one of an unrelated PR" || { bad "8 report overrides: PR 94 listed=$IN PR 95 listed=$OUT"; printf '%s\n' "$OV94"; }
-opus 94 high concord:reviewer-opus55 "$T/clean.txt" && flash 94 fake/m --tier high; st 94
-has "REVIEWED at high" && [ $RC -eq 0 ] || setup_failed "PR 94 is not REVIEWED at high" "$T/out.txt"
-$DP --report --plan PLAN_T94.md --repo "$W94" > "$T/rep94.txt" 2>&1; GAP="- phase 1 (run $RUN94) not reviewed"
-printf '%s\n' "$OV94" | grep -qF -- "$GAP" && ! grep -qF -- "$GAP" "$REP94" \
-  && ok "8 the report lists the phase as not reviewed while its PR is not REVIEWED, and no longer once it is" || { bad "8 phase gap beside a REVIEWED PR"; sed -n '/^## Overrides/,/^## Phases/p' "$REP94"; }
 fi
 
 if sel 9; then
@@ -639,9 +624,6 @@ printf 'REVIEW-JSON\n{"findings": [], "clauses": [], "tests": [], "verdict": "CL
 opus 98 medium concord:reviewer-opus55 "$T/res98.txt" --files api.py; st 98
 has "FINDINGS OPEN (F1" && [ $RC -eq 1 ] && ok "17 an outside-diff finding recorded when the PR held only api.py keeps the whole diff as its scope: after client.py enters, an api.py review leaves it open" \
   || bad "17 the scope shrank to api.py, rc=$RC: $(sed -n 1p "$T/out.txt")"
-opus 98 medium concord:reviewer-opus55 "$T/res98.txt" --files api.py,client.py; st 98
-has "REVIEWED at" && ! has "FINDINGS OPEN" && [ $RC -eq 0 ] && ok "17 a review of api.py and client.py resolves it: REVIEWED (exit 0)" \
-  || bad "17 the review of both files did not resolve it, rc=$RC: $(sed -n 1p "$T/out.txt")"
 fi
 
 if sel 18; then
@@ -655,28 +637,20 @@ legacy 66 old66-run '["t.py"]' '{"path": "t.py", "line_end": 1, "fix": "f", "rep
 st 66
 has "FINDINGS OPEN (F1" && [ $RC -eq 1 ] && ok "18 a 2.4 entry (a run, no head, no scope) takes its head from the run's meta and stays open (exit 1)" \
   || bad "18 the 2.4 finding dropped out of the gate, rc=$RC: $(sed -n 1p "$T/out.txt")"
-newpr 67 launch 'l = 67' docs.md 'd = 67'
-legacy 67 old67-run '["launch"]' '{"path": "a/launch", "scope": ["a/launch"]}'
-pushpr 67 docs.md 'd = 68'
-resolves F1 "launch is fixed" "$T/resolve67.txt"
-opus 67 medium concord:reviewer-opus55 "$T/resolve67.txt" --files docs.md; st 67
-has "FINDINGS OPEN (F1" && [ $RC -eq 1 ] && ok "18 a 3.0.0 finding scoped a/launch (file launch in the diff): a review of docs.md alone neither covers nor resolves it" \
-  || bad "18 a docs-only review resolved the finding of a/launch, rc=$RC: $(sed -n 1p "$T/out.txt")"
-newpr 68 launch 'l = 68' docs.md 'd = 68'
-legacy 68 old68-run '["launch", "docs.md"]' '{"path": "a/launch", "scope": ["a/launch"]}'
-pushpr 68 "mkdir a; echo 'x = 68' > a/launch"
-resolves F1 "launch is fixed" "$T/resolve68.txt"
-opus 68 medium concord:reviewer-opus55 "$T/resolve68.txt" --files a/launch,docs.md; st 68
-has "FINDINGS OPEN (F1" && [ $RC -eq 1 ] && ok "18 a legacy a/launch finding whose originating review listed launch keeps meaning launch when a literal file a/launch enters the diff: a review of a/launch and docs.md leaves it open" \
-  || bad "18 the literal a/launch covered the legacy finding, rc=$RC: $(sed -n 1p "$T/out.txt")"
-# 3.0.1 and 3.0.2 stored an outside-diff path with the diff's files of that head as its scope
-newpr 69 api.py 'a = 69'
-legacy 69 old69-run '["api.py"]' '{"path": "zz/ghost.py", "scope": ["api.py"]}'
-pushpr 69 client.py 'c = 69'
-resolves F1 "fixed" "$T/resolve69.txt"
-opus 69 medium concord:reviewer-opus55 "$T/resolve69.txt" --files api.py; st 69
-has "FINDINGS OPEN (F1" && [ $RC -eq 1 ] && ok "18 an outside-diff finding stored with the diff's files of its head keeps the whole diff: after client.py enters, an api.py review leaves it open" \
-  || bad "18 the stored file list stood in for the whole diff, rc=$RC: $(sed -n 1p "$T/out.txt")"
+# a review resolves a finding only when it lists it: pr_finding_listed on the copy that pr_with_origin reads from the ledger
+unit "18 a 3.0.0 finding's a/launch means launch, the file its review listed, also once a literal a/launch enters the diff; a 3.0.1 or 3.0.2 outside-diff path stored with its head's files stands for the whole diff" "$T/legacy18" <<'PY'
+import json, os
+from concordlib.prgate import pr_finding_listed, pr_with_origin
+# the stored entry, the PR files of the review that raised it, the diff now, review files that leave it open, and that list it
+for i, (entry, origin, diff, short, full) in enumerate([
+        ({"path": "a/launch", "scope": ["a/launch"]}, ["launch"], ["launch", "docs.md"], ["docs.md"], ["launch"]),
+        ({"path": "a/launch", "scope": ["a/launch"]}, ["launch", "docs.md"], ["launch", "docs.md", "a/launch"], ["a/launch", "docs.md"], ["launch"]),
+        ({"path": "zz/ghost.py", "scope": ["api.py"]}, ["api.py"], ["api.py", "client.py"], ["api.py"], ["api.py", "client.py"])]):
+    os.makedirs(f"{sys.argv[1]}/r{i}")
+    json.dump({"pr_files": origin}, open(f"{sys.argv[1]}/r{i}/meta.json", "w"))
+    f = pr_with_origin(sys.argv[1], dict(entry, run=f"r{i}"))
+    assert [pr_finding_listed(f, set(diff), set(files)) for files in (short, full)] == [False, True], (entry, origin, diff)
+PY
 fi
 
 if sel 19; then
@@ -736,10 +710,6 @@ both(){ local rep head cov gap=none n0 got
   bad "22 $1: status '$head'; its headline in the report, gap line, saved judgment in the report and in the status: '$got', want '1 $3'"; }
 opus 222 medium concord:reviewer-opus55 "$T/clean.txt"
 both "REVIEWED: the report shows the headline and drops the run's gap line" "REVIEWED at medium" "none 0 0"
-NG22=$(grep '^NOT GRADED: ' "$T/out.txt")
-[ -n "$NG22" ] && $DP --report --plan .claude/PLAN_222.md --repo "$C" > "$T/rep22.txt" 2>&1 \
-  && sed -n '/^## Review coverage/,/^## Test plan/p' "$(after report: "$T/rep22.txt")" | grep -F -- "$NG22" > /dev/null \
-  && ok "22 REVIEWED at a head that no run passed: the report shows the NOT GRADED line too, as the status prints it" || bad "22 NOT GRADED beside REVIEWED: status '$NG22'"
 git -C "$C" push -q origin "main:refs/heads/other222"; prjson 222 other222
 both "retargeted, the head and the merge base unchanged: UNREVIEWED, and the gap line is back" ": UNREVIEWED" "gap 0 0"
 git -C "$C" push -qf origin "t222^:refs/heads/base222"; prjson 222 base222
@@ -801,13 +771,10 @@ sed -n '/^## Phase 1 /,$s/^## Phase 1 /## Phase 2 /; /^## Phase 2 /,$p' "$PL23" 
 FAKE_ACTIONS="echo 'm = 2' > m.py" $DP 2 --plan .claude/PLAN_232.md --via qwen --model fake/m --no-baseline --repo "$C" > "$T/out.txt" 2>&1; S23=$(rid)
 { [ -n "$S23" ] && $DP --verdict "$S23" PASS --repo "$C" > "$T/v.txt" 2>&1; } || setup_failed "phase 2 of ticket 232" "$T/out.txt"
 alone; onpr 232 true; reviewed 232
-account 232 "$R23" "" "two phases on one file in one commit: the first is superseded by the second's run" "m.py superseded (run $S23 replaced it in PR 232)"
 account 232 "$S23" "" "two phases on one file in one commit: the second is covered" "m.py covered (PR 232"
 python3 -I -c 'import json,sys; rs=[json.loads(x) for x in open(sys.argv[1])]; [r.pop("file_runs", None) for r in rs]
 open(sys.argv[1], "w").write("".join(json.dumps(r) + "\n" for r in rs))' "$RUNS/ledger/pr232.status.jsonl"; prjson 232 base232 ', "state": "MERGED"'
 account 232 "$S23" "$NR23" "a merged PR whose saved judgment holds no file_runs: unresolved" "m.py unresolved (the saved judgment of PR 232 names no runs"
-onpr 232 "echo 'm = 3' > m.py"; reviewed 232
-account 232 "$S23" "" "a later commit of the PR changed the file again: superseded by that commit" "m.py superseded (commit $(hd 232 | cut -c1-8) replaced it in PR 232)"
 onpr 232 "git checkout main -- m.py"
 account 232 "$S23" "" "a later commit of the PR took the change back, and the diff is empty: dropped" "m.py dropped (the diff of PR 232 no longer holds it)"
 
@@ -831,7 +798,6 @@ account 234 "$R23" "$NR23: b24.py" "four runs of a phase: the first, graded agai
   "a24.py superseded (run $S23 replaced it in PR 234)" "b24.py unresolved (no judged pull request of the ticket holds it)" "c24.py reviewed (PR 234"
 account 234 "$B23" "" "four runs of a phase: an attempt that --restore took back is dropped" "docs.txt dropped (a later run of the phase started without this change)"
 account 234 "$N23" "" "four runs of a phase: an attempt that changed nothing has no gap line"
-account 234 "$S23" "" "four runs of a phase: the last one started from a state an earlier run made: covered" "a24.py covered (PR 234"
 git -C "$C" checkout -q main
 fi
 

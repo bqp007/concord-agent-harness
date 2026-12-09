@@ -94,9 +94,8 @@ def run_open(run_dir):
 
 def phase_states(root, approved, rev_n, runs):
     """{phase: (state, detail)} for each phase of the approved text `approved` (revision `rev_n`), from the last of its
-    counted runs among `runs` [(state, meta)], oldest first. PASS: that run passed the requirements this text holds
-    for the phase (phase_requirements of the phase.md it ran). CHANGED: it passed requirements that a later revision
-    changed. Else FAIL, OPEN, NO VERDICT or NOT RUN. A CHANGED, FAIL or NOT RUN phase needs a run; an OPEN run needs
+    counted runs among `runs` [(state, meta)], oldest first. PASS: that run passed the phase as this text holds it
+    (plan.phase_binding of the phase.md it ran, what an approval binds). CHANGED: a later revision changed that. Else FAIL, OPEN, NO VERDICT or NOT RUN. A CHANGED, FAIL or NOT RUN phase needs a run; an OPEN run needs
     --end and a verdict, a NO VERDICT run a verdict."""
     last, out = {}, {}
     for state, meta in runs:
@@ -115,7 +114,7 @@ def phase_states(root, approved, rev_n, runs):
                 out[number] = ("NO VERDICT", f"run {rid}")
         elif meta["verdict"] != "PASS":
             out[number] = ("FAIL", f"run {rid}, cause {meta.get('cause') or '-'}")
-        elif plan.phase_requirements((Path(root) / rid / "phase.md").read_text()) != plan.phase_requirements(
+        elif plan.phase_binding((Path(root) / rid / "phase.md").read_text()) != plan.phase_binding(
                 plan.extract_phase(approved, number)):
             out[number] = ("CHANGED", f"run {rid} passed revision {state.get('revision') or '?'}; revision {rev_n or '?'} "
                                       "changed the phase")

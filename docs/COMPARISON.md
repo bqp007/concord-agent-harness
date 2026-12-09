@@ -60,7 +60,7 @@ In five harnesses that flatten typed turns into text before summarizing them, Op
 ## What Concord still lacks
 
 - **Breadth and one-step install.** ECC and agentic-sdlc cover many more languages and stages. Concord covers one loop, and installs in two steps: a plugin for the commands and agents, which adds about 500 tokens to every session (ECC's catalog added roughly 33,000 on our setup), and a script for the dispatcher.
-- **Enforcement outside OpenCode's edit tools.** Claude Code's permission rules, hooks and sandbox act at the tool layer; Concord's scope check covers OpenCode's edit tools, not shell redirection, so the backup taken before every run is the real safety net.
+- **Enforcement outside OpenCode's edit tools.** Claude Code's permission rules, hooks and sandbox act at the tool layer; Concord holds back only OpenCode's edit tools, from the plan and the grading files, not shell redirection, so the backup taken before every run is the real safety net.
 - **A controlled evaluation.** Harness², MILO and Harmony Harness report benchmark results over repeated runs. Concord's numbers come from one developer's 46 days, and the planner assigned the failure causes.
 - **The rest of the governance model.** A machine-checked contract registry, and evidence bound to the whole state a check reads. Today a PASS is bound to the plan's approval text, the candidate tree and the pinned grading files; the checkout's Git state, ignored files, linked folders, the environment and the rest of the machine are not part of it.
 

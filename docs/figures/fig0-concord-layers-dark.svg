@@ -19,7 +19,7 @@
   <line x1="380" y1="174" x2="426" y2="174" stroke="#9198A1" stroke-width="1.5" marker-end="url(#ah)"/>
 
   <rect x="20" y="216" width="360" height="56" rx="8" fill="#2E1F5E" stroke="#A78BFA" stroke-width="1.5"/><text x="36" y="240" class="t">L2 Federated domains</text><text x="36" y="260" class="s">owned areas that change freely inside contracts</text>
-  <rect x="430" y="216" width="430" height="56" rx="8" fill="#161B22" stroke="#6E7681" stroke-width="1.5"/><text x="446" y="240" class="s">Short per-repository notes; each phase's Files: and</text><text x="446" y="260" class="s">Follow-through:, enforced on OpenCode, checked at grading</text>
+  <rect x="430" y="216" width="430" height="56" rx="8" fill="#161B22" stroke="#6E7681" stroke-width="1.5"/><text x="446" y="240" class="s">Short per-repository notes; each phase's Files: and</text><text x="446" y="260" class="s">Follow-through:, an estimate; outside changes are reviewed</text>
   <rect x="880" y="228" width="100" height="32" rx="16" fill="#161B22" stroke="#6E7681" stroke-width="1.5" stroke-dasharray="4 3"/><text x="930" y="249" text-anchor="middle" class="s" style="fill:#9198A1;font-weight:700">partial</text>
   <line x1="380" y1="244" x2="426" y2="244" stroke="#9198A1" stroke-width="1.5" marker-end="url(#ah)"/>
 
