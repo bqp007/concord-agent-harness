@@ -203,6 +203,10 @@ newrepo; FAKE_ACTIONS="echo 'y = 9' >> a.py" $DP 1 --plan PLAN_T.md --via pi --m
 X="$R/.git/concord/$(rid)"; S="$X/pi"
 grep -qxF "opencode-go/x:high" "$S/argv.txt" 2>/dev/null && [ -L "$S" ] && grep -qxF -- "$(readlink "$S")" "$S/argv.txt" && ! grep -qx -- "--no-session" "$S/argv.txt" \
   && ok "pi gets --model provider/id:high and a --session-dir outside the run folder that <run>/pi links to" || { bad "pi argv rc=$RC"; cat "$S/argv.txt" 2>/dev/null | head -20; tail -3 "$T/out.txt"; }
+EXT=$(awk 'p { print; exit } $0 == "-e" { p = 1 }' "$S/argv.txt" 2> /dev/null)
+grep -qF "event.input.timeout = 300" "$EXT" 2> /dev/null \
+  && ok "pi gets an extension that stops a bash call naming no timeout after check_timeout (300 seconds)" \
+  || bad "pi bash timeout extension: '${EXT:-none}'"
 [ "$(tr '\n' ' ' < "$S/env.txt" 2>/dev/null)" = "no-key offline=1 agent-ok " ] \
   && ok "pi without an OpenCode key runs as before: no OPENCODE_API_KEY, PI_OFFLINE=1 and its own agent folder with models.json" \
   || bad "pi env: $(tr '\n' ' ' < "$S/env.txt" 2>/dev/null)"

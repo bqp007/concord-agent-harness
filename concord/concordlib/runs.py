@@ -137,7 +137,8 @@ def start_state(run_dir, repo, plan, plan_rel, phase, phase_text, who, mode, tra
         die("a path the plan declares must stay inside the checkout (relative, with no `..` part): " + ", ".join(outside))
     want.timeout = parse_wall(conf.get("check_timeout") or f"{CHECK_TIMEOUT_S}s")
     if not want.files:
-        notes.append("phase has no parsable `Files:` list; every change will count as out of scope")
+        notes.append("phase has no parsable `Files:` list; every change will count as out of scope: add a `Files:` "
+                     "line to the phase")
     to_back_up, cap_note = expand_scope(repo, want.files)
     if cap_note:
         notes.append(cap_note)
@@ -496,11 +497,13 @@ def baseline_lines(run_dir, st):
     failed = [b["cmd"] for b in bl if not green_result(b["rc"], b.get("nothing_ran"))]
     if st.get("baseline_mode") == "pass":
         return ["BASELINE WARNING: acceptance was already failing before a behaviour-preserving phase: "
-                + "; ".join(failed) if failed else
+                + "; ".join(failed) + ". `Baseline: pass` expects every acceptance command to pass before the change: "
+                "fix the failing command, or drop `Baseline: pass` if the phase adds behaviour" if failed else
                 "baseline: acceptance passed before the change, as expected for a behaviour-preserving phase"]
     if not failed and st.get("baseline_green_unmarked", True):   # absent key (older state.json): warn
         return ["BASELINE WARNING: acceptance already passed before the change, so it does not test this "
-                "phase (TEST_DEFECT), or the phase preserves behaviour (set `Baseline: pass`)"]
+                "phase (TEST_DEFECT: record FAIL --cause TEST_DEFECT and fix the tests), or the phase preserves "
+                "behaviour (set `Baseline: pass`)"]
     if not failed:
         return ["baseline: every acceptance command passed before the change and is marked (characterization)"]
     lines, not_red = [], st.get("baseline_not_red") or []
@@ -508,8 +511,9 @@ def baseline_lines(run_dir, st):
         lines.append("BASELINE: these acceptance commands already passed before the change: " + "; ".join(passed))
     if not_red:
         lines.append("BASELINE WARNING: no failing test before the change (a timeout, a command that cannot run, "
-                     "one a signal other than an abort ended or a check where nothing ran is no red run): "
-                     f"{'; '.join(not_red)}; output: {run_dir / 'baseline.txt'}")
+                     "one a signal other than an abort ended or a check where nothing ran is not a failing test): "
+                     f"{'; '.join(not_red)}; output: {run_dir / 'baseline.txt'}. Before the change each acceptance "
+                     "command must run its tests and fail: fix the command or what stops it from running")
     if not passed and not not_red:
         lines.append("baseline: all acceptance commands failed before the change, as expected "
                      f"(check they failed for the intended reason: {run_dir / 'baseline.txt'})")
@@ -794,7 +798,8 @@ def print_dry_run(run_dir, repo, who, phase_text, shown, env, notes):
           f"characterize: {parse_backticked(phase_text, 'Characterize') or '-'}")
     print(f"repo notes: {'yes (' + str(NOTES_DIR / (repo_name(repo) + '.md')) + ')' if repo_notes(repo) else 'none'}")
     if not files:
-        print("note: phase has no parsable `Files:` list; every change will count as out of scope")
+        print("note: phase has no parsable `Files:` list; every change will count as out of scope: add a `Files:` line "
+              "to the phase")
     for note in notes:
         print(f"note: {note}")
     print(f"prompt: {run_dir / 'prompt.txt'}")
@@ -975,7 +980,9 @@ def cmd_begin(args):
         if st.get("baseline_not_red"):
             bl_line += ("\nBASELINE WARNING: no failing test before the change (a timeout, a command that cannot run, "
                         "one a signal other than an abort ended or a check where nothing ran): "
-                        + "; ".join(st["baseline_not_red"]))
+                        + "; ".join(st["baseline_not_red"]) + ". Before the change each acceptance command must run "
+                        "its tests and fail: fix the command or what stops it from running, then --abort and --begin "
+                        "again")
     print(f"BEGIN {run_dir.name}\nexecutor: {who}\nrisk: {st['risk']}\nfiles in scope: {st['files'] or '-'}\n"
           f"acceptance: {st['acceptance'] or '-'}\n{bl_line}\nbacked up: {len(st['backed_up'])} file(s)\n"
           + "".join(f"note: {n}\n" for n in st["notes"])

@@ -98,8 +98,9 @@ def acceptance_problems(rec, after, nothing=None):
         elif expect[k] == "green" and not green_result(after[k], empty):
             out.append(f"exit {after[k]}{' but no test ran' if after[k] == 0 else ''}, expected green: {cmd}")
         elif expect[k] == "red" and not red_result(after[k], empty):
-            out.append(f"exit {after[k]}, not red as expected (a timeout, a command that cannot run, a signal "
-                       f"other than an abort or a check where nothing ran is not a failing test): {cmd}")
+            out.append(f"exit {after[k]}, not red as expected: the command is marked `(fails until …)`, so it must "
+                       f"still end as a failing test, and a timeout, a command that cannot run, a signal other than "
+                       f"an abort or a check where nothing ran is not one: {cmd}")
     return out
 
 

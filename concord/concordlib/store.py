@@ -99,7 +99,8 @@ def check_free(holders, files):
                 f"--end {h.get('run')} or --abort {h.get('run')}")
     for h in holders:
         theirs = h.get("files") or []
-        collide = f"another delegated run is active in this checkout ({h.get('run')}); edits would collide"
+        collide = (f"another delegated run is active in this checkout ({h.get('run')}); edits would collide (wait for "
+                   "it to end, or run this phase in a fork: wt.py fork <TICKET> <phase>)")
         both = lock_overlap(files, theirs)
         if not theirs:
             die(f"{collide} (it lists no Files:)")
