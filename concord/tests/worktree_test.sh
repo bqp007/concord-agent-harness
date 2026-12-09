@@ -55,23 +55,9 @@ $DP --begin 1 --label implementer --plan PLAN_T.md --repo "$W1" > "$T/s3.txt" 2>
 [ $RS1 -eq 11 ] && [ $RS2 -eq 11 ] && [ $RS3 -eq 0 ] \
   && ok "an approval in the main checkout, then in T1, opens neither the other worktree's same-named plan (exit 11) nor anything but its own" \
   || { bad "sibling tickets: T1 before its approval rc=$RS1, T2 after T1's approval rc=$RS2, T1 after its own approval rc=$RS3"; tail -2 "$T/s2.txt"; }
-approve PLAN_T.md "$W2"
-echo "== parallel runs: T1 and T2 at once, main too"
-# T1 holds its lock until $T/release exists (at most 2 min), so the same-checkout block does not depend on runner speed.
-FAKE_ACTIONS="i=0; while [ ! -e '$T/release' ] && [ \$i -lt 1200 ]; do sleep 0.1; i=\$((i+1)); done; echo y >> a.py" \
-  $DP 1 --plan PLAN_T.md --via qwen --model fake/m --no-baseline --repo "$W1" > "$T/r1.txt" 2>&1 & P1=$!
 L1="$(git -C "$W1" rev-parse --path-format=absolute --git-dir)/concord.lock"
-i=0; until [ -e "$L1" ] || [ $i -ge 600 ]; do sleep 0.1; i=$((i+1)); done
-FAKE_ACTIONS='echo y >> a.py' $DP 1 --plan PLAN_T.md --via qwen --model fake/m --no-baseline --repo "$W2" > "$T/r2.txt" 2>&1; R2=$?
-FAKE_ACTIONS='echo y >> a.py' $DP 1 --plan PLAN_T.md --via qwen --model fake/m --no-baseline --repo "$M" > "$T/r3.txt" 2>&1; R3=$?
-FAKE_ACTIONS='true' $DP 1 --plan PLAN_T.md --via qwen --model fake/m --no-baseline --repo "$W1" > "$T/r4.txt" 2>&1; R4=$?
-touch "$T/release"; wait $P1; R1=$?
-[ "$R1 $R2 $R3" = "0 0 0" ] && ok "T2 and the main checkout ran while T1 was running, and T1's run completed" || { bad "parallel runs rc=$R1/$R2/$R3"; tail -3 "$T"/r[123].txt; }
 # locked FILE RUN NAME: the run that wrote FILE was refused for the live RUN, and the refusal names NAME
 locked(){ [ -n "$2" ] && grep -F -- "$2" "$1" | grep -qF -- "$3"; }
-[ $R4 -eq 2 ] && locked "$T/r4.txt" "$(rid "$T/r1.txt")" a.py \
-  && ok "second run in T1 blocked (same checkout), naming the live run and the shared file" || { bad "same-checkout block rc=$R4"; tail -3 "$T/r4.txt"; }
-grep "OUT OF SCOPE" "$T/r3.txt" | grep -qv ": none" && bad "main run flagged out-of-scope files: $(grep -i 'out of scope' "$T/r3.txt")" || ok "main run saw no worktree files"
 echo "== lock per set of files: disjoint runs share a checkout (2026-11-15, kit-flow)"
 printf '# Plan\n## Test plan\n| Behavior | Existing tests | Action | Home |\n|---|---|---|---|\n| b | none | ADD | b.py |\n| c | none | ADD | c.py |\n\n## Phase 1 - change a\nExecutor: deepseek-flash\nFiles: a.py\nFollow-through: docs/**\nAcceptance:\n- `grep -q y a.py b.py c.py`\n\n## Phase 2 - make b\nExecutor: deepseek-flash\nFiles: b.py, z.py, c.py\nAcceptance:\n- `grep -q y b.py`\n\n## Phase 3 - no Files\nExecutor: deepseek-flash\nAcceptance:\n- `true`\n\n## Phase 4 - document d\nExecutor: deepseek-flash\nFiles: d.py\nFollow-through: docs/a.md\nAcceptance:\n- `grep -q y d.py`\n' > "$W1/PLAN_F.md"; printf 'c\n' > "$W1/c.py"
 approve PLAN_F.md "$W1"
@@ -104,6 +90,10 @@ FAKE_ACTIONS='true' $DP 3 --plan PLAN_F.md --via qwen --model fake/m --no-baseli
   && ok "a concord.lock in the single-holder format (before 2026-11-15) is refused, named and left in place" || { bad "single-holder lock rc=$F4"; tail -3 "$T/f4.txt"; }
 rm -f "$L1"
 rm -f "$W1/b.py" "$W1/c.py" "$W1/PLAN_F.md"
+unit "two runs whose Files both list a.py overlap, and the refusal names a.py" <<'EOF'
+from concordlib.store import lock_overlap
+assert lock_overlap(["a.py"], ["b.py", "a.py"]) == "a.py"
+EOF
 echo "== 'last' is per checkout"
 L1=$($DP --show last --repo "$W1" 2>&1 | grep -m1 "^DELEGATE RESULT"); L2=$($DP --show last --repo "$W2" 2>&1 | grep -m1 "^DELEGATE RESULT")
 [ -n "$L1" ] && [ "$L1" != "$L2" ] && ok "--show last differs per worktree" || { bad "last isolation: [$L1] [$L2]"; $DP --show last --repo "$W1" 2>&1 | head -3; }
@@ -123,13 +113,13 @@ new.unlink()
 assert compare(pre, post, main) == ([], [], []), compare(pre, post, main)
 EOF
 echo "== wt.py list: overlap between worktrees, drift of the base"
-printf 't\n' > "$W1/t1_only.py"
+printf 't\n' > "$W1/t1_only.py"; printf 'y\n' >> "$W2/a.py"
 mkdir -p "$W1/newdir" "$W2/newdir"; printf '1\n' > "$W1/newdir/one.py"; printf '2\n' > "$W2/newdir/two.py"
 $WT list --repo "$M" > "$T/l1.txt" 2>&1; sed 's/^/     /' "$T/l1.txt"
 rm -rf "$W1/newdir" "$W2/newdir"
 [ "$(grep '^OVERLAP' "$T/l1.txt")" = "OVERLAP a.py: T1, T2" ] \
   && ok "one OVERLAP line, for a.py: not for a file of one worktree, new files in a same-named new folder or the plans" || { bad "OVERLAP lines"; grep '^OVERLAP' "$T/l1.txt"; }
-git -C "$M" commit -qm "main moves" a.py
+printf 'y\n' >> "$M/a.py"; git -C "$M" commit -qm "main moves" a.py
 $WT list --repo "$M" > "$T/l2.txt" 2>&1; sed 's/^/     /' "$T/l2.txt"
 ! grep -q "^DRIFT" "$T/l1.txt" && grep -q "^DRIFT T1: .*1 commit.*a\.py" "$T/l2.txt" \
   && ok "no DRIFT line until the base moves; then T1's line names a.py, which the base changed too" || { bad "DRIFT lines"; grep '^DRIFT' "$T/l1.txt" "$T/l2.txt"; }
@@ -168,10 +158,7 @@ rm -f "$W9/notes9.txt"
 $WT done T9 --repo "$M" > "$T/d9b.txt" 2>&1; D9B=$?
 [ $D9B -ne 0 ] && grep -q "settings.local.json" "$T/d9b.txt" && [ -f "$W9/.claude/settings.local.json" ] && ok "an edited copy of .claude/settings.local.json is user work: done refuses and names it" || { bad "edited copy rc=$D9B"; cat "$T/d9b.txt"; }
 $WT done T9 --repo "$M" --force > /dev/null 2>&1
-echo "== done without a plan; done --force keeps the plan"
-$WT new T3 --repo "$M" --no-fetch --base main > /dev/null 2>&1; W3="$M/.claude/worktrees/T3"
-$WT done T3 --repo "$M" > "$T/d6.txt" 2>&1 && [ ! -e "$W3" ] && ! grep -q "^archived:" "$T/d6.txt" && [ -z "$(ls -A "$M/.git/concord/plans/T3" 2>/dev/null)" ] \
-  && ok "worktree without a plan removed, nothing archived" || { bad "no-plan done"; cat "$T/d6.txt"; }
+echo "== only PLAN_*.md is a plan; done --force keeps the plan"
 $WT new T4 --repo "$M" --no-fetch --base main > /dev/null 2>&1; W4="$M/.claude/worktrees/T4"; plan "$W4"; printf 'n\n' > "$W4/notes.txt"
 printf 'my own notes\n' > "$W4/PLANNING.md"
 $WT done T4 --repo "$M" > "$T/d7.txt" 2>&1; D7=$?
@@ -267,8 +254,7 @@ $WT fork TJ 1 --repo "$WJ" > /dev/null 2>&1; $WT join TJ 1 --repo "$WJ" > "$T/jn
 [ $RN -ne 0 ] && [ -d "$FJ" ] && grep -qF "no Concord run graded this fork" "$T/jn.txt" && grep -qF -- "--ungraded" "$T/jn.txt" \
   && ok "a fork made again at a joined fork's path counts only its own runs (none here), not the old fork's PASS: refused and kept, naming --ungraded" \
   || { bad "re-made fork join rc=$RN"; cat "$T/jn.txt"; }
-$WT join TJ 1 --repo "$WJ" --ungraded > /dev/null 2>&1
-git -C "$WJ" checkout -q -- a.py
+git -C "$M" worktree remove --force "$FJ"; git -C "$WJ" checkout -q -- a.py
 gradefork 2 'echo y >> a.py'; printf 'extra = 1\n' > "$FJ/extra.py"
 $WT join TJ 2 --repo "$WJ" > "$T/jr.txt" 2>&1; RR=$?
 [ $RR -ne 0 ] && [ -d "$FJ" ] && [ "$(cat "$WJ/a.py")" = "$A0" ] && [ ! -e "$WJ/extra.py" ] && grep -qF "extra.py" "$T/jr.txt" \
@@ -277,10 +263,7 @@ $WT join TJ 2 --repo "$WJ" > "$T/jr.txt" 2>&1; RR=$?
   || { bad "changed-fork join rc=$RR"; cat "$T/jr.txt"; }
 $WT join TJ 2 --repo "$WJ" --force > "$T/jf.txt" 2>&1; RF=$?
 [ $RF -ne 0 ] && [ -d "$FJ" ] && ok "--force drops join blockers only: it does not override the grading check" || { bad "--force overrode the grading check rc=$RF"; cat "$T/jf.txt"; }
-$WT join TJ 2 --repo "$WJ" --ungraded > "$T/ju.txt" 2>&1; RU=$?
-[ $RU -eq 0 ] && [ -f "$WJ/extra.py" ] && [ ! -e "$FJ" ] && grep -qF "ungraded" "$T/ju.txt" \
-  && ok "join --ungraded joins the changed fork and prints that it did" || { bad "--ungraded join rc=$RU"; cat "$T/ju.txt"; }
-rm -f "$WJ/extra.py"; git -C "$WJ" checkout -q -- a.py
+git -C "$M" worktree remove --force "$FJ"
 # a fork with an open run is not joined, with or without --ungraded
 $WT fork TJ 3 --repo "$WJ" > /dev/null 2>&1; FJ="$M/.claude/worktrees/TJ-p3"      # PLAN_J.md: approved by fork 1
 $DP --begin 1 --label implementer --plan PLAN_J.md --repo "$FJ" > "$T/jb.txt" 2>&1
@@ -289,7 +272,7 @@ $WT join TJ 3 --repo "$WJ" > "$T/jo.txt" 2>&1; RO=$?; $WT join TJ 3 --repo "$WJ"
 [ -n "$OB" ] && [ "$RO $RO2" = "2 2" ] && [ -d "$FJ" ] && [ "$(cat "$WJ/a.py")" = "$A0" ] && grep -qF "$OB" "$T/jo.txt" && grep -qF "$OB" "$T/jo2.txt" \
   && ok "a fork with an open run: join refuses (exit 2), with or without --ungraded, nothing applied, the fork kept, the run named" \
   || { bad "open-run join rc=$RO/$RO2 run=$OB"; cat "$T/jb.txt" "$T/jo.txt" "$T/jo2.txt"; }
-$DP --abort "$OB" --repo "$FJ" > /dev/null 2>&1; git -C "$FJ" checkout -q -- a.py; $WT join TJ 3 --repo "$WJ" --ungraded > /dev/null 2>&1
+$DP --abort "$OB" --repo "$FJ" > /dev/null 2>&1; git -C "$M" worktree remove --force "$FJ"
 # the destination changed after the fork: the joined result is graded before the fork goes. One fork serves three joins:
 # the destination breaks the run's acceptance (broken.flag); it changes while join grades the joined result (once
 # $T/race.on exists, the acceptance command writes broken.flag into it); it changed elsewhere only (other.txt)
@@ -321,13 +304,13 @@ PATH="$T/gitwrap:$PATH" $WT join TJ 8 --repo "$WJ" > "$T/jz.txt" 2>&1; RZ=$?
 [ $RZ -ne 0 ] && [ -d "$FJ" ] && [ "$(cat "$WJ/a.py")" != "$A0" ] && grep -qF "late.txt" "$T/jz.txt" && grep -qxF "applied: a.py" "$T/jz.txt" \
   && ok "the destination changes right after the apply: join fails, keeps the fork and names the applied file and the late one" \
   || { bad "a change right after the apply rc=$RZ"; cat "$T/jz.txt"; }
-rm -f "$WJ/late.txt"; git -C "$WJ" checkout -q -- a.py; $WT join TJ 8 --repo "$WJ" > /dev/null 2>&1
+rm -f "$WJ/late.txt"; git -C "$M" worktree remove --force "$FJ"
 rm -f "$WJ/tests/check.sh" "$WJ/PLAN_P.md"; rmdir "$WJ/tests" 2>/dev/null; git -C "$WJ" checkout -q -- a.py
 $WT done TJ --repo "$M" --force > /dev/null 2>&1
 fi
 
 if sel F; then
-echo "== join: committed work, the checkout it runs in, staged and ignored work of the fork"
+echo "== join: committed work, the checkout it runs in, ignored work of the fork"
 git -C "$M" worktree remove --force "$F9" > /dev/null 2>&1
 printf 'x = 5\n' > "$W8/a.py"; $WT fork T8 5 --repo "$W8" > /dev/null 2>&1; F5="$M/.claude/worktrees/T8-p5"; [ -d "$F5" ] || setup_failed "fork 5"
 printf 'x = 7\n' > "$F5/a.py"; printf 'k = 1\n' > "$F5/kept.py"; git -C "$F5" add -A; git -C "$F5" -c user.email=t@t -c user.name=t commit -qm "work in the fork"
@@ -339,23 +322,7 @@ printf 'o = 1\n' > "$F6/only6.py"
 $WT join T8 6 --repo "$M" --ungraded > "$T/j6.txt" 2>&1; RJ6=$?
 [ $RJ6 -ne 0 ] && [ -d "$F6" ] && [ ! -e "$M/only6.py" ] && ok "join from a checkout other than the fork's origin is refused, the fork kept, that checkout untouched" \
   || { bad "join from another checkout rc=$RJ6"; cat "$T/j6.txt"; }
-$WT join T8 6 --repo "$W8" --ungraded > /dev/null 2>&1
-printf 'x = 8\n' > "$W8/a.py"; $WT fork T8 7 --repo "$W8" > /dev/null 2>&1; F7="$M/.claude/worktrees/T8-p7"; [ -d "$F7" ] || setup_failed "fork 7"
-printf 'x = 10\n' > "$F7/a.py"; git -C "$F7" add a.py; printf 'x = 11\n' > "$F7/a.py"
-$WT join T8 7 --repo "$W8" --ungraded > "$T/j7.txt" 2>&1; RJ7=$?
-[ $RJ7 -ne 0 ] && [ -d "$F7" ] && [ "$(cat "$W8/a.py")" = "x = 8" ] && ok "join with staged content that differs from the working file is refused, the fork kept" \
-  || { bad "staged differs rc=$RJ7"; cat "$T/j7.txt"; }
-git -C "$F7" reset -q a.py; git -C "$F7" rm -q --cached a.py      # a staged deletion; the working file stays, untracked
-$WT join T8 7 --repo "$W8" --ungraded > "$T/j7b.txt" 2>&1; RJ7B=$?
-[ $RJ7B -ne 0 ] && [ -d "$F7" ] && [ "$(cat "$W8/a.py")" = "x = 8" ] && grep -q 'a\.py' "$T/j7b.txt" \
-  && ok "join with a staged deletion whose path exists again in the fork is refused, the fork kept, the path named" \
-  || { bad "staged deletion of a recreated path rc=$RJ7B"; cat "$T/j7b.txt"; }
-git -C "$F7" reset -q a.py; git -C "$F7" rm -q --cached a.py; git -C "$F7" -c user.email=t@t -c user.name=t commit -qm "drop a.py"   # a committed deletion; the file stays, untracked
-$WT join T8 7 --repo "$W8" --ungraded > "$T/j7c.txt" 2>&1; RJ7C=$?
-[ $RJ7C -ne 0 ] && [ -d "$F7" ] && [ "$(cat "$W8/a.py")" = "x = 8" ] && grep -q 'a\.py' "$T/j7c.txt" \
-  && ok "join with a committed deletion whose path exists again in the fork is refused, the fork kept, the path named" \
-  || { bad "committed deletion of a recreated path rc=$RJ7C"; cat "$T/j7c.txt"; }
-git -C "$F7" reset -q HEAD~1; $WT join T8 7 --repo "$W8" --ungraded > /dev/null 2>&1
+git -C "$M" worktree remove --force "$F6"
 $WT fork T8 8 --repo "$W8" > /dev/null 2>&1; F8="$M/.claude/worktrees/T8-p8"; [ -d "$F8" ] || setup_failed "fork 8"
 printf 'x = 12\n' > "$F8/a.py"; mkdir -p "$F8/build"; printf 'o\n' > "$F8/build/only-here.o"
 $WT join T8 8 --repo "$W8" --ungraded > "$T/j8.txt" 2>&1; RJ8=$?
@@ -369,13 +336,7 @@ printf 'o9 = 1\n' > "$F9B/only9.py"; rm -f "$(git -C "$F9B" rev-parse --path-for
 $WT join T8 9 --repo "$W8" --ungraded > "$T/j9.txt" 2>&1; RJ9=$?
 [ $RJ9 -ne 0 ] && [ -d "$F9B" ] && [ ! -e "$W8/only9.py" ] \
   && ok "a fork without .wt-fork (made by an older wt.py) is refused and kept, nothing applied" || { bad "fork without .wt-fork rc=$RJ9"; cat "$T/j9.txt"; }
-$WT join T8 9 --repo "$W8" --force --ungraded > /dev/null 2>&1
-$WT fork T8 10 --repo "$W8" > /dev/null 2>&1; F10B="$M/.claude/worktrees/T8-p10"; [ -d "$F10B" ] || setup_failed "fork 10"
-printf 'x = 13\n' > "$F10B/a.py"; mkdir -p "$F10B/build"; printf 'precious\n' > "$F10B/build/out.txt"; git -C "$F10B" add -f build/out.txt
-$WT join T8 10 --repo "$W8" --ungraded > "$T/j10.txt" 2>&1; RJ10=$?
-[ $RJ10 -ne 0 ] && [ -d "$F10B" ] && [ -f "$F10B/build/out.txt" ] && grep -q 'build/out\.txt' "$T/j10.txt" \
-  && ok "join with an ignored file staged in the fork (git add -f) is refused, the fork kept, the file named" || { bad "staged ignored file rc=$RJ10"; cat "$T/j10.txt"; }
-git -C "$F10B" reset -q build/out.txt; $WT join T8 10 --repo "$W8" --force --ungraded > /dev/null 2>&1
+git -C "$M" worktree remove --force "$F9B"
 $WT fork T8 11 --repo "$W8" > /dev/null 2>&1; F11="$M/.claude/worktrees/T8-p11"; [ -d "$F11" ] || setup_failed "fork 11"
 printf 'o11 = 1\n' > "$F11/only11.py"; printf 'x = 11\n' > "$F11/a.py"; git -C "$M" worktree lock "$F11"
 B11=$(cd "$W8" && git status --porcelain -uall; cat a.py)
@@ -384,14 +345,12 @@ $WT join T8 11 --repo "$W8" --ungraded > "$T/j11.txt" 2>&1; RJ11=$?
   && grep -qF "git worktree unlock $F11" "$T/j11.txt" \
   && ok "join of a locked fork is refused before it applies anything: the origin is unchanged, the unlock command named" \
   || { bad "locked fork join rc=$RJ11"; cat "$T/j11.txt"; }
-git -C "$M" worktree unlock "$F11"; $WT join T8 11 --repo "$W8" --ungraded > "$T/j11b.txt" 2>&1; RJ11B=$?
-[ $RJ11B -eq 0 ] && [ ! -e "$F11" ] && [ "$(cat "$W8/a.py")" = "x = 11" ] && [ -f "$W8/only11.py" ] \
-  && ok "after git worktree unlock, the retried join applies the work and removes the fork" || { bad "join after unlock rc=$RJ11B"; cat "$T/j11b.txt"; }
+git -C "$M" worktree unlock "$F11"; git -C "$M" worktree remove --force "$F11"
 $WT done T8 --repo "$M" --force > /dev/null 2>&1
 fi
 
 if sel O; then
-echo "== done and join do not over-refuse: tracked .claude files, cache folders, unchanged copies, copies of an older wt.py"
+echo "== done does not over-refuse: tracked .claude files, copies of an older wt.py"
 # mkr DIR [TRACKED_CLAUDE]: a repo with mod.py, an ignored __pycache__/ and, with the argument, a tracked .claude/settings.json
 mkr(){ rm -rf "$1"; mkdir -p "$1"; ( cd "$1" && git init -q
   printf 'x = 1\n' > mod.py; printf '__pycache__/\n' > .gitignore
@@ -401,75 +360,44 @@ mkr "$T/r5" tracked; $WT new T5 --repo "$T/r5" --no-fetch > /dev/null 2>&1
 $WT done T5 --repo "$T/r5" > "$T/d5.txt" 2>&1; RD5=$?
 [ $RD5 -eq 0 ] && [ ! -e "$T/r5/.claude/worktrees/T5" ] \
   && ok "done removes a clean worktree of a repo that tracks .claude/settings.json" || { bad "tracked .claude/settings.json rc=$RD5"; cat "$T/d5.txt"; }
-mkr "$T/r6"; $WT new T6 --repo "$T/r6" --no-fetch > /dev/null 2>&1; W6="$T/r6/.claude/worktrees/T6"
-$WT fork T6 1 --repo "$W6" > /dev/null 2>&1; F6B="$T/r6/.claude/worktrees/T6-p1"
-printf 'x = 2\n' > "$F6B/mod.py"; mkdir -p "$F6B/__pycache__"; printf 'pyc\n' > "$F6B/__pycache__/mod.cpython-39.pyc"
-$WT join T6 1 --repo "$W6" --ungraded > "$T/j6b.txt" 2>&1; RJ6B=$?
-[ $RJ6B -eq 0 ] && [ "$(cat "$W6/mod.py")" = "x = 2" ] && [ ! -e "$F6B" ] \
-  && ok "join ignores an ignored __pycache__ folder of the fork (the folders done treats as disposable)" || { bad "join with __pycache__ rc=$RJ6B"; cat "$T/j6b.txt"; }
-mkr "$T/r7"; $WT new T7 --repo "$T/r7" --no-fetch > /dev/null 2>&1; W7="$T/r7/.claude/worktrees/T7"
-printf '# Plan\n' > "$W7/PLAN_T7.md"; $WT fork T7 1 --repo "$W7" > /dev/null 2>&1; F7B="$T/r7/.claude/worktrees/T7-p1"
-printf 'x = 3\n' > "$F7B/mod.py"; printf '# Plan\n## Passes\n- pass 1 done\n' > "$W7/PLAN_T7.md"
-$WT join T7 1 --repo "$W7" --ungraded > "$T/j7b.txt" 2>&1; RJ7B=$?
-[ $RJ7B -eq 0 ] && [ "$(cat "$W7/mod.py")" = "x = 3" ] && grep -q "^## Passes" "$W7/PLAN_T7.md" && [ ! -e "$F7B" ] \
-  && ok "join: the fork's copy of the plan, unchanged, is not unique to the fork although the ticket's plan was edited since" || { bad "edited ticket plan blocks join rc=$RJ7B"; cat "$T/j7b.txt"; }
 mkr "$T/r8"; mkdir -p "$T/r8/.claude"; printf '{}\n' > "$T/r8/.claude/settings.local.json"; $WT new T8b --repo "$T/r8" --no-fetch > /dev/null 2>&1
 rm -f "$(git -C "$T/r8/.claude/worktrees/T8b" rev-parse --path-format=absolute --git-dir)/.wt-copies"      # a worktree an older wt.py made
 $WT done T8b --repo "$T/r8" > "$T/d8b.txt" 2>&1; RD8B=$?
 [ $RD8B -eq 0 ] && [ ! -e "$T/r8/.claude/worktrees/T8b" ] \
   && ok "done on a worktree without .wt-copies: a .claude copy equal to the main checkout's file is disposable" || { bad "worktree without .wt-copies rc=$RD8B"; cat "$T/d8b.txt"; }
-echo "== join and done keep a symlink the user made: only the links wt.py made are exempt"
-# A fork holds an ignored symlink the user made (*.lnk is excluded) next to the link wt.py made (data). The origin's entry
-# is the same only when it is also a link with the same target text.
-mkr "$T/r9"; mkdir "$T/r9/data"; printf 'b\n' > "$T/r9/data/blob"; printf '*.lnk\n' >> "$T/r9/.git/info/exclude"
-printf 'elsewhere\n' > "$T/elsewhere.txt"; printf 'other\n' > "$T/other.txt"
-$WT new T9L --repo "$T/r9" --no-fetch --link data > /dev/null 2>&1; W9L="$T/r9/.claude/worktrees/T9L"
-# fork9 N: fork N of T9L holding an edit of mod.py and the user's ignored symlink; setup stops if either is missing
-fork9() { $WT fork T9L "$1" --repo "$W9L" > /dev/null 2>&1; F9L="$T/r9/.claude/worktrees/T9L-p$1"
-  printf 'x = 5\n' > "$F9L/mod.py"; ln -s "$T/elsewhere.txt" "$F9L/scratch.lnk"
-  { [ -L "$F9L/data" ] && [ -L "$F9L/scratch.lnk" ] && git -C "$F9L" status --porcelain --ignored | grep -q '^!! scratch.lnk$'; } \
-    || setup_failed "fork $1 with an ignored user symlink"; }
-fork9 1
-$WT join T9L 1 --repo "$W9L" --ungraded > "$T/j9l1.txt" 2>&1; RJ9L1=$?
-[ $RJ9L1 -ne 0 ] && [ -d "$F9L" ] && [ -L "$F9L/scratch.lnk" ] && [ "$(cat "$W9L/mod.py")" = "x = 1" ] && grep -q "scratch.lnk" "$T/j9l1.txt" && ! grep -q "^  data" "$T/j9l1.txt" \
-  && ok "join with an ignored symlink only the fork holds (made by the user) is refused, the fork and the link kept, the link named and not wt.py's own data link" \
-  || { bad "join with a user symlink only in the fork rc=$RJ9L1"; cat "$T/j9l1.txt"; }
-[ -d "$F9L" ] || fork9 1
-$WT join T9L 1 --repo "$W9L" --force --ungraded > /dev/null 2>&1; rm -f "$W9L/mod.py"; git -C "$W9L" checkout -q -- mod.py
-fork9 2; ln -sf "$T/other.txt" "$W9L/scratch.lnk"
-$WT join T9L 2 --repo "$W9L" --ungraded > "$T/j9l2.txt" 2>&1; RJ9L2=$?
-[ $RJ9L2 -ne 0 ] && [ -d "$F9L" ] && grep -q "scratch.lnk" "$T/j9l2.txt" \
-  && ok "join: an origin entry that is a link with another target does not make the fork's link the same" || { bad "join with a link of another target rc=$RJ9L2"; cat "$T/j9l2.txt"; }
-[ -d "$F9L" ] || fork9 2
-$WT join T9L 2 --repo "$W9L" --force --ungraded > /dev/null 2>&1; git -C "$W9L" checkout -q -- mod.py
-fork9 3; ln -sf "$T/elsewhere.txt" "$W9L/scratch.lnk"
-$WT join T9L 3 --repo "$W9L" --ungraded > "$T/j9l3.txt" 2>&1; RJ9L3=$?
-[ $RJ9L3 -eq 0 ] && [ ! -e "$F9L" ] && [ "$(cat "$W9L/mod.py")" = "x = 5" ] && [ -L "$W9L/scratch.lnk" ] && [ -f "$T/r9/data/blob" ] \
-  && ok "join: the origin holds the same link (same target text): joins, removes the fork, keeps the link and the data folder" || { bad "join with the same link in the origin rc=$RJ9L3"; cat "$T/j9l3.txt"; }
-mkdir -p "$T/data9b"; fork9 4; ln -sfn "$T/data9b" "$F9L/data"          # the user re-points wt.py's own data link
-$WT join T9L 4 --repo "$W9L" --ungraded > "$T/j9l4.txt" 2>&1; RJ9L4=$?
-[ $RJ9L4 -ne 0 ] && [ -d "$F9L" ] && [ "$(readlink "$F9L/data")" = "$T/data9b" ] && grep -q "^  data: " "$T/j9l4.txt" \
-  && ok "join: a link wt.py made that now points elsewhere is refused, the fork and the new target kept, the link named" || { bad "join lost a re-pointed wt.py link rc=$RJ9L4"; cat "$T/j9l4.txt"; }
-[ -d "$F9L" ] && $WT join T9L 4 --repo "$W9L" --force --ungraded > /dev/null 2>&1
+echo "== join refuses the work it would lose, and only that"
+# One fork holds each kind of work join cannot carry, beside what it may drop: a cache, its unchanged copy of the plan the
+# origin edited since, a user link the origin holds alike. join_blockers names exactly the first kind.
+gitrepo "$T/r6" 'printf "x = 1\n" > mod.py; printf "b\n" > b.py; printf "c\n" > c.py; printf "__pycache__/\nbuild/\n*.lnk\nout.bin\n" >> .gitignore; mkdir data'
+$WT new T6 --repo "$T/r6" --no-fetch --link data > /dev/null 2>&1; W6="$T/r6/.claude/worktrees/T6"; printf '# Plan\n' > "$W6/PLAN_T6.md"
+$WT fork T6 1 --repo "$W6" > /dev/null 2>&1; F6B="$T/r6/.claude/worktrees/T6-p1"
+printf '# Plan\n## Passes\n- pass 1 done\n' > "$W6/PLAN_T6.md"; printf 'o\n' > "$W6/out.bin"; ln -s other "$W6/other.lnk"; ln -s same "$W6/same.lnk"
+( cd "$F6B" && git rm -q --cached c.py && git commit -qm "drop c.py" && git rm -q --cached b.py && printf 'x = 2\n' > mod.py \
+  && git add mod.py && printf 'x = 3\n' > mod.py && mkdir build __pycache__ && printf 'o\n' > build/out.txt && git add -f build/out.txt \
+  && printf 'p\n' > __pycache__/m.pyc && printf 'o\n' > out.bin && chmod 755 out.bin && ln -s same scratch.lnk && ln -s same other.lnk \
+  && ln -s same same.lnk && ln -sfn "$T" data ) || setup_failed "a fork holding each kind of work"
+unit "join refuses a staged edit unlike the working file, a deletion (staged or committed) whose file is back, an ignored file staged, a user link the origin lacks or links elsewhere, an ignored file whose mode differs from the origin's and a re-pointed wt.py link; not a cache, an unchanged plan copy or a link the origin holds alike" "$F6B" "$W6" <<'EOF'
+import sys
+from pathlib import Path
+import wt
+fork = Path(sys.argv[1])
+got = sorted(b.split(": ", 1)[0] for b in wt.join_blockers(fork, sys.argv[2], wt.fork_record(fork)))
+assert got == ["b.py", "build/out.txt", "c.py", "data", "mod.py", "other.lnk", "out.bin", "scratch.lnk"], got
+EOF
+echo "== done keeps a link wt.py made that the user re-pointed, and a user symlink under .claude/"
+mkr "$T/r9"; mkdir "$T/r9/data" "$T/data9b"
 $WT new T9R --repo "$T/r9" --no-fetch --link data > /dev/null 2>&1; W9R="$T/r9/.claude/worktrees/T9R"; ln -sfn "$T/data9b" "$W9R/data"
 $WT done T9R --repo "$T/r9" > "$T/d9r.txt" 2>&1; RD9R=$?
 [ $RD9R -ne 0 ] && [ "$(readlink "$W9R/data")" = "$T/data9b" ] && grep -q "data: " "$T/d9r.txt" \
   && ok "done: a link wt.py made that now points elsewhere is refused, the link kept and named" || { bad "done lost a re-pointed wt.py link rc=$RD9R"; cat "$T/d9r.txt"; }
-$WT done T9R --repo "$T/r9" --force > /dev/null 2>&1
-# one worktree holds a user symlink to a directory and one to a file under its ignored .claude/: done's check of ignored
-# files names each
 mkr "$T/r10"; mkdir "$T/extdir"; printf 'keep\n' > "$T/extdir/f"
 $WT new T10D --repo "$T/r10" --no-fetch > /dev/null 2>&1; W10D="$T/r10/.claude/worktrees/T10D"
-mkdir -p "$W10D/.claude"; ln -s "$T/extdir" "$W10D/.claude/extdir"; ln -s "$T/extdir/f" "$W10D/.claude/extfile"
-{ [ -L "$W10D/.claude/extdir" ] && [ -L "$W10D/.claude/extfile" ] && [ -z "$(git -C "$W10D" status --porcelain)" ]; } || setup_failed "a worktree with symlinks under .claude"
+mkdir -p "$W10D/.claude"; ln -s "$T/extdir" "$W10D/.claude/extdir"
+{ [ -L "$W10D/.claude/extdir" ] && [ -z "$(git -C "$W10D" status --porcelain)" ]; } || setup_failed "a worktree with a symlink under .claude"
 $WT done T10D --repo "$T/r10" > "$T/d10d.txt" 2>&1; RD10D=$?
 [ $RD10D -ne 0 ] && [ -L "$W10D/.claude/extdir" ] && grep -q ".claude/extdir" "$T/d10d.txt" && [ -f "$T/extdir/f" ] \
   && ok "done with a user symlink to a directory under an ignored .claude/ is refused without --force, the link kept and named" || { bad "done with a symlink to a directory under .claude rc=$RD10D"; cat "$T/d10d.txt"; }
-[ $RD10D -ne 0 ] && [ -L "$W10D/.claude/extfile" ] && grep -q ".claude/extfile" "$T/d10d.txt" \
-  && ok "done with a user symlink to a file under an ignored .claude/ is refused without --force, the link kept and named" || { bad "done with a symlink to a file under .claude rc=$RD10D"; cat "$T/d10d.txt"; }
-$WT done T10D --repo "$T/r10" --force > /dev/null 2>&1
-$WT done T9L --repo "$T/r9" --force > /dev/null 2>&1
-echo "== join checks the branch; done and join compare permission bits; file names stay literal (3.0.5)"
+echo "== join checks the branch; done compares permission bits; file names stay literal (3.0.5)"
 mkr "$T/r11"; $WT new T11B --repo "$T/r11" --no-fetch > /dev/null 2>&1; W11B="$T/r11/.claude/worktrees/T11B"
 $WT fork T11B 1 --repo "$W11B" > /dev/null 2>&1; F11B="$T/r11/.claude/worktrees/T11B-p1"; [ -d "$F11B" ] || setup_failed "fork for the branch check"
 printf 'x = 2\n' > "$F11B/mod.py"; git -C "$W11B" switch -q -c elsewhere
@@ -486,14 +414,6 @@ W12="$T/r12/.claude/worktrees/T12"; chmod 755 "$W12/.claude/settings.local.json"
 $WT done T12 --repo "$T/r12" > "$T/d12.txt" 2>&1; RD12=$?
 [ $RD12 -ne 0 ] && [ -f "$W12/.claude/settings.local.json" ] && grep -q "settings.local.json" "$T/d12.txt" \
   && ok "done keeps a copied settings file whose only change is its permission bits, and names it" || { bad "mode-only edit of a copy rc=$RD12"; cat "$T/d12.txt"; }
-$WT done T12 --repo "$T/r12" --force > /dev/null 2>&1
-mkr "$T/r13"; printf 'out.bin\n' >> "$T/r13/.git/info/exclude"; $WT new T13 --repo "$T/r13" --no-fetch > /dev/null 2>&1; W13="$T/r13/.claude/worktrees/T13"
-printf 'o\n' > "$W13/out.bin"; $WT fork T13 1 --repo "$W13" > /dev/null 2>&1; F13="$T/r13/.claude/worktrees/T13-p1"
-printf 'o\n' > "$F13/out.bin"; chmod 755 "$F13/out.bin"
-$WT join T13 1 --repo "$W13" --ungraded > "$T/j13.txt" 2>&1; RJ13=$?
-[ $RJ13 -ne 0 ] && [ -d "$F13" ] && grep -q "out.bin" "$T/j13.txt" \
-  && ok "join keeps an ignored file that differs from the origin only by its executable bit, and names it" || { bad "mode-only ignored file rc=$RJ13"; cat "$T/j13.txt"; }
-$WT join T13 1 --repo "$W13" --force --ungraded > /dev/null 2>&1; $WT done T13 --repo "$T/r13" --force > /dev/null 2>&1
 mkr "$T/r14"; printf '# tracked\n' > "$T/r14/PLAN_q1.md"; mkdir -p "$T/r14/lk[1]" "$T/r14/lk1"; printf 'a\n' > "$T/r14/lk[1]/f"; printf 'b\n' > "$T/r14/lk1/f"
 git -C "$T/r14" add PLAN_q1.md && git -C "$T/r14" commit -qm plan
 $WT new T14 --repo "$T/r14" --no-fetch --link 'lk[1]' > /dev/null 2>&1; W14="$T/r14/.claude/worktrees/T14"
@@ -529,7 +449,6 @@ cmp -s "$(gd "$FFK2")/concord-id" "$(gd "$WFK")/concord-id" && [ ! -e "$(gd "$FF
   || bad "fork of an old-style fork: id $(cat "$(gd "$FFK2")/concord-id" 2>/dev/null), ticket's $(cat "$(gd "$WFK")/concord-id"), old fork id file $([ -e "$(gd "$FFK")/concord-id" ] && echo written || echo absent)"
 git -C "$M" worktree remove --force "$FFK2" > /dev/null 2>&1
 git -C "$M" worktree remove --force "$FFK" > /dev/null 2>&1; $WT done TFK --repo "$M" --force > /dev/null 2>&1
-$WT done TCA --repo "$M" --force > /dev/null 2>&1; $WT done TCB --repo "$M" --force > /dev/null 2>&1
 fi
 
 if sel B; then

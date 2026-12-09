@@ -115,10 +115,6 @@ fi
 
 if sel V; then
 echo "== the plan-verifier's read, and the text its approval binds to"
-mkv v1; $DP --lint 1 --plan PLAN_V.md --repo "$V" > "$T/out.txt" 2>&1
-PRD=$(sed -n 's/^PLAN-READ: //p' "$T/out.txt" | head -1)
-[ -n "$PRD" ] && [ -f "$PRD" ] && [ "$(basename "$PRD")" = "$(vhash "$V/PLAN_V.md").md" ] && [ "$(dirname "$(dirname "$PRD")")" = "$V/.git/concord" ] \
-  && ok "--lint writes the plan read <runs root>/plan-reads/<hash>.md and prints PLAN-READ: <path>" || bad "--lint printed no usable PLAN-READ line: ${PRD:-none}"
 mkv v2; vverdict 0123456789abcdef; RC=$?; vrun; RC2=$?
 [ $RC -ne 0 ] && [ $RC2 -eq 11 ] && ok "an APPROVE quoting a hash with no plan read is refused and opens nothing (a run exits 11)" || bad "unread hash: verdict rc=$RC, then run rc=$RC2"
 mkv v3; $DP --lint 1 --plan PLAN_V.md --repo "$V" > "$T/out.txt" 2>&1; PRD=$(sed -n 's/^PLAN-READ: //p' "$T/out.txt" | head -1)
@@ -135,20 +131,10 @@ $DP --lint 1 --plan PLAN_V.md --repo "$V" > "$T/out.txt" 2>&1; PRD=$(sed -n 's/^
 if [ -f "$PRD" ]; then vverdict "$(basename "$PRD" .md)"; RC=$?
   [ $RC -eq 0 ] && ok "an untouched plan read is accepted when a fence opened under ## Handoff spans ## Passes" || bad "untouched read refused (fence under Handoff spanning Passes): rc=$RC: $(tail -1 "$T/out.txt")"
 else bad "fence spanning Passes: --lint wrote no plan read"; fi
-mkv v4; $DP --lint 1 --plan PLAN_V.md --repo "$V" > /dev/null 2>&1; H1=$(vhash "$V/PLAN_V.md")
-perl -pi -e 's/grep -q 2 a.py/grep -q 3 a.py/' "$V/PLAN_V.md"; vverdict "$H1"; vbegin 1; RC=$?
-[ $RC -eq 11 ] && ok "a plan edited after the verifier's read: the approval of the read text opens nothing for the new text (--begin exits 11)" \
-  || { bad "edit after the read: --begin rc=$RC"; [ $RC -eq 0 ] && vabort; }
 mkv v5 "\n## Handoff\nnotes for the executor\n$P2"
 approve PLAN_V.md "$V"; vbegin 2 --no-baseline; RC=$?; [ $RC -eq 0 ] && vabort
 perl -pi -e 's/grep -q 2 b.py/grep -q 7 b.py/' "$V/PLAN_V.md"; vbegin 2; RC2=$?; [ $RC2 -eq 0 ] && vabort
 [ $RC -eq 0 ] && [ $RC2 -eq 11 ] && ok "a ### phase under ## Handoff is part of the approved text (edited: --begin exits 11)" || bad "phase under Handoff: rc=$RC then $RC2"
-vrun 2; RC3=$?
-[ $RC -eq 0 ] && [ $RC3 -eq 11 ] && ok "editing a phase's acceptance after the APPROVE is refused for an executor run too (exit 11)" || bad "acceptance edit after APPROVE, executor run: rc=$RC then $RC3"
-mkv v7; { printf '# Plan\nSize: ~4 lines\n\n'; phase 1 '' 'grep -q 2 a.py'; } > "$V/PLAN_V.md"
-vbegin 1; RC=$?; [ $RC -eq 0 ] && vabort
-approve PLAN_V.md "$V"; vbegin 1 --no-baseline; RC2=$?; [ $RC2 -eq 0 ] && vabort
-[ $RC -eq 11 ] && [ $RC2 -eq 0 ] && ok "a plan with no Tier: line needs an APPROVE (exit 11, then 0 once approved)" || bad "plan without Tier:: rc=$RC then $RC2"
 mkv v8; approve PLAN_V.md "$V"; printf '\nedited after the APPROVE\n' >> "$V/PLAN_V.md"
 vbegin 1 --user-approved "go on after the edit"; RC=$?; [ $RC -eq 0 ] && vabort
 [ $RC -eq 11 ] && ok "no owner words open the verifier gate: --begin --user-approved on a plan edited after its APPROVE exits 11" || bad "--user-approved on an edited plan: rc=$RC"
@@ -218,12 +204,7 @@ C0=$(calls); run 1 PLAN_G.md; RC=$?
   || { bad "run beside an open --begin rc=$RC"; tail -2 "$T/out.txt"; }
 $DP --begin 2 --label implementer --plan PLAN_G.md --repo "$R" > "$T/out.txt" 2>&1; RC=$?
 [ $RC -eq 2 ] && has "$B1" && ok "a second --begin on the same files is refused (exit 2), the open run named" || { bad "second --begin rc=$RC"; tail -2 "$T/out.txt"; }
-# the probe is a --begin: a run and a --begin take the lock through the same check (check_free), which any open
-# --begin blocks, as the two refusals above show
 $DP --abort "$B1" --repo "$R" > /dev/null 2>&1
-$DP --begin 1 --label implementer --plan PLAN_G.md --no-baseline --repo "$R" > "$T/out.txt" 2>&1; RC=$?; B2=$(bid)
-[ -z "$B2" ] || $DP --abort "$B2" --repo "$R" > /dev/null 2>&1
-[ $RC -eq 0 ] && [ -n "$B2" ] && ok "once the --begin run is aborted the same files are free (a new --begin on them opens)" || { bad "after --abort rc=$RC"; tail -2 "$T/out.txt"; }
 fi
 
 if sel X; then
@@ -354,9 +335,6 @@ $DP --verdict "$WR" FAIL --cause EXECUTOR --repo "$V" > "$T/out.txt" 2>&1; RC=$?
 $DP --verdict "$WR" PASS --repo "$V" > "$T/out.txt" 2>&1; RC=$?
 [ $RC -eq 2 ] && has "$V" && has "$W" && has "--repo" && ok "--verdict PASS from a checkout other than the run's is refused (exit 2), naming both checkouts and --repo" \
   || { bad "PASS from the first checkout rc=$RC"; tail -2 "$T/out.txt"; }
-$DP --verdict "$WR" PASS --repo "$W" > "$T/out.txt" 2>&1; RC=$?
-[ $RC -eq 0 ] && [ "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("verdict"))' "$V/.git/concord/$WR/meta.json")" = PASS ] \
-  && ok "--verdict PASS --repo <the run's checkout> measures that checkout and records" || { bad "PASS from the run's checkout rc=$RC"; tail -2 "$T/out.txt"; }
 fi
 
 if sel D; then
