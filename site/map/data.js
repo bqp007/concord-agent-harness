@@ -44,11 +44,11 @@ window.CONCORD_MAP = {
  ],
  "nodes": {
   "approve": {
-   "detail": "First the planning session asks at most five blocking questions, each with the default it takes without an answer. Then you give one go or no-go on the lane diagram, the computed ETA, the verifier's cuts and the open items. A go holds while each phase stays as you saw it: when a fix or a later revision changes a phase in more than its executor, size, wait, notes or risk, that phase comes back to you for a new go.",
+   "detail": "First the planning session asks at most five blocking questions, each with the default it takes without an answer. Then you give one go or no-go on the phases and their order, the verifier's cuts and the open items. A go holds while each phase stays as you saw it: when a fix or a later revision changes a phase in more than its executor, size, wait, notes or risk, that phase comes back to you for a new go.",
    "facts": [
     [
      "Never",
-     "No owner words stand in for the verifier's APPROVE: --user-approved lifts a drift block or the review-round cap, never exit 11."
+     "No owner words stand in for the verifier's APPROVE: --user-approved lifts the attempt cap or the review-round cap, never exit 11."
     ]
    ],
    "id": "approve",
@@ -59,7 +59,7 @@ window.CONCORD_MAP = {
    "title": "You approve"
   },
   "begin-end": {
-   "detail": "Wraps a phase written by the planning session or a Claude implementer subagent, so it gets the same gates, backup, scope report and plan check as an executor run. --begin refuses a plan text with no APPROVE (exit 11) and a drift block (exit 10), takes the run lock and prints the run's snapshot of the approved plan; --end writes the report and refuses an executor run, a run begun in another checkout and one without its session lock; --abort stops a live executor run first.",
+   "detail": "Wraps a phase written by the planning session or a Claude implementer subagent, so it gets the same gates, backup, scope report and plan check as an executor run. --begin refuses a plan text with no APPROVE (exit 11) and a phase with three attempts since its last PASS (exit 10), takes the run lock and prints the run's snapshot of the approved plan; --end writes the report and refuses an executor run, a run begun in another checkout and one without its session lock; --abort stops a live executor run first.",
    "facts": [
     [
      "Command",
@@ -103,7 +103,7 @@ window.CONCORD_MAP = {
    "title": "the code"
   },
   "check": {
-   "detail": "After a run the checkout becomes its candidate, and the dispatcher runs the acceptance commands on a copy of it, never on the executor's account. The planning session reads the report and the change, then records PASS or FAIL with a cause. A PASS is refused (exit 7) when a result is missing or unexpected, the run was rejected, or the checkout no longer holds the graded candidate and the state it was graded in. --grade needs the checkout to itself. Only EXECUTOR failures count as attempts: three, then you decide.",
+   "detail": "After a run the checkout becomes its candidate, and the dispatcher runs the acceptance commands on a copy of it, never on the executor's account. The planning session reads the report and the change, then records PASS or FAIL with a cause. A PASS is refused (exit 7) when a result is missing or unexpected, the run was rejected, or the checkout no longer holds the graded candidate and the state it was graded in. --grade needs the checkout to itself. A phase gets three attempts since its last PASS, a PROVIDER failure aside; then you decide.",
    "facts": [
     [
      "Command",
@@ -123,7 +123,7 @@ window.CONCORD_MAP = {
       ],
       [
        "--cause {EXECUTOR,PLAN_GAP,TEST_DEFECT,FLAKY,PROVIDER,BLOCKED}",
-       "with --verdict: why a FAIL failed (only EXECUTOR counts as an attempt)"
+       "with --verdict: why a FAIL failed (a PROVIDER failure is no attempt)"
       ],
       [
        "--grade RUN_ID",
@@ -141,7 +141,7 @@ window.CONCORD_MAP = {
    "title": "check"
   },
   "commit": {
-   "detail": "The session never commits: you read the test report and the diff, then commit and merge. For a pull request, concord.py --pr-status exits 0 only when the PR's current diff is REVIEWED. Between your two decisions a run still comes back to you when a phase changes, a drift limit is reached, a phase fails three times or a choice is yours to make.",
+   "detail": "The session never commits: you read the test report and the diff, then commit and merge. For a pull request, concord.py --pr-status exits 0 only when the PR's current diff is REVIEWED. Between your two decisions a run still comes back to you when a phase changes, a phase has used its three attempts or a choice is yours to make.",
    "facts": [],
    "id": "commit",
    "kind": "you",
@@ -226,40 +226,14 @@ window.CONCORD_MAP = {
    "view": "design-review"
   },
   "drift-json": {
-   "detail": "In the runs root, per ticket: the approved revisions (the plan read hashes), the ETA that --estimate stored, the drift clock, and whether the report closed the plan. --drift warns at 1.2 times the measure and blocks at 1.5 times (exit 10).",
+   "detail": "In the runs root, per ticket: the approved revisions (the plan read hashes) and the ticket's base, the commit its first gated run started from, which the report measures from.",
    "facts": [],
    "id": "drift-json",
    "kind": "file",
    "name": "drift.json",
    "source": "concord/concord.py",
-   "sub": "Approvals, ETA, clock",
+   "sub": "Approvals",
    "title": "drift.json"
-  },
-  "estimate": {
-   "detail": "Turns each phase's Size: and After: waits, and the median and p75 run times in the run ledger, into phase minutes, the lanes, the critical path and the ETA, and stores the ETA for the drift gate. ESTIMATE LINT lines name the waits it ignores. Code computes; the model challenges.",
-   "facts": [
-    [
-     "Command",
-     "python3 ~/.claude/concord/concord.py --estimate",
-     "code"
-    ],
-    [
-     "concord.py --help",
-     [
-      [
-       "--estimate",
-       "phase minutes from the run ledger, lanes, critical path and ETA of the plan; stores the ETA for the drift gate"
-      ]
-     ],
-     "flags"
-    ]
-   ],
-   "id": "estimate",
-   "kind": "step",
-   "name": "--estimate",
-   "source": "concord/concord.py",
-   "sub": "Lanes, critical path, ETA",
-   "title": "--estimate"
   },
   "executor": {
    "detail": "In delegate mode a phase whose Executor: names a model from models.conf runs on an external coding-agent CLI (OpenCode, pi, Qwen Code and others) under the shared executor contract. Claude models never run there: they run as the implementer subagents. The write scope is enforced during the run only on OpenCode, which also runs under a macOS sandbox profile.",
@@ -523,7 +497,7 @@ window.CONCORD_MAP = {
    "title": "findings ledger"
   },
   "lint": {
-   "detail": "A read-only pre-flight of a phase that makes no model call: ACCEPTANCE LINT lines for defects in acceptance commands that plan reviews kept rediscovering, and PLAN LINT lines for missing Size:, ETA: or Tests: lines and for a phase with two headings or a field given twice. It writes the plan's approval-relevant text to a plan read named by its hash and prints PLAN-READ: <path>.",
+   "detail": "A read-only pre-flight of a phase that makes no model call: ACCEPTANCE CONFLICT lines for a check that fails on correct work, and PLAN LINT lines for a missing or unfenced ## Ticket, a default with no Source: and a Test plan row with no Source. It writes the plan's approval-relevant text to a plan read named by its hash and prints PLAN-READ: <path>.",
    "facts": [
     [
      "Command",
@@ -622,7 +596,7 @@ window.CONCORD_MAP = {
     ],
     [
      "Never",
-     "Edits code while planning, writes minutes (concord.py --estimate computes them), or overwrites a plan without asking."
+     "Edits code while planning or overwrites a plan without asking."
     ]
    ],
    "id": "plan",
@@ -634,7 +608,7 @@ window.CONCORD_MAP = {
    "view": "plan"
   },
   "plan-file": {
-   "detail": "One page at the repository root, kept out of git: Done when, Design, Test plan, open questions and, per phase, Executor:, Risk:, Size:, Files:, Follow-through:, Purpose: and the acceptance commands. The verifier's APPROVE binds to its approval-relevant text: an edit outside the prose of ## Open questions, ## Handoff and ## Passes needs a new verdict.",
+   "detail": "One page at the repository root, kept out of git: Done when, Design, Test plan, open questions and, per phase, Executor:, Risk:, Files:, Follow-through:, Purpose: and the acceptance commands. The verifier's APPROVE binds to its approval-relevant text: an edit outside the prose of ## Open questions, ## Handoff and ## Passes needs a new verdict.",
    "facts": [],
    "id": "plan-file",
    "kind": "file",
@@ -834,7 +808,7 @@ window.CONCORD_MAP = {
    "title": "repo notes"
   },
   "report": {
-   "detail": "Writes the test report once every run of the plan has a verdict. It opens with the overrides (forced PASS, PASS with no acceptance command, skipped red runs, owner words and their use, waivers, files reviewed below their risk), then each phase with who wrote it, the plan revision, the graded candidate and its review, the Test plan, each PR finding's outcome, the open items and the time against the ETA. It is a status export, not a check that every phase passed. Writing it stops the drift clock and closes the plan to new runs (exit 10).",
+   "detail": "Writes the test report once every run of the plan has a verdict. It opens with the overrides (forced PASS, PASS with no acceptance command, skipped red runs, owner words and their use, waivers, files reviewed below their risk), then each phase with who wrote it, the plan revision, the graded candidate and its review, the Test plan, each PR finding's outcome, the open items and the time from the first run's start to the last run's end. It is a status export, not a check that every phase passed.",
    "facts": [
     [
      "Command",
@@ -850,7 +824,7 @@ window.CONCORD_MAP = {
      [
       [
        "--report",
-       "write the test report for the owner's acceptance test (REPORT_<ticket>-<id>.md in the runs root) and stop the drift clock"
+       "write the test report for the owner's acceptance test (REPORT_<ticket>-<id>.md in the runs root)"
       ]
      ],
      "flags"
@@ -864,7 +838,7 @@ window.CONCORD_MAP = {
    "title": "report"
   },
   "report-file": {
-   "detail": "The report --report writes in the runs root, for your acceptance test: overrides first, then the phases, the Test plan, the reviews and each finding's outcome, the open items and the time against the ETA.",
+   "detail": "The report --report writes in the runs root, for your acceptance test: overrides first, then the phases, the Test plan, the reviews and each finding's outcome, the open items and the time the runs took.",
    "facts": [],
    "id": "report-file",
    "kind": "file",
@@ -1075,7 +1049,7 @@ window.CONCORD_MAP = {
     ],
     [
      "Writes",
-     "The plan: the grill's answers under ## Settled and ## Defaults taken, the lanes under ## Passes and, when the context runs large, ## Handoff. After the report, the repo-notes observations the ticket taught; the owner rules only on the owner's word."
+     "The plan: the grill's answers under ## Settled and ## Defaults taken and, when the context runs large, ## Handoff. After the report, the repo-notes observations the ticket taught; the owner rules only on the owner's word."
     ],
     [
      "Never",
@@ -1126,7 +1100,7 @@ window.CONCORD_MAP = {
    "title": "each run"
   },
   "runs-jsonl": {
-   "detail": "~/.claude/concord/runs.jsonl: one line per run and per verdict, across repositories, written best effort (a sandbox may make it read-only). --estimate reads its run times; the weekly rules review reads its verdicts and causes.",
+   "detail": "~/.claude/concord/runs.jsonl: one line per run and per verdict, across repositories, written best effort (a sandbox may make it read-only). The weekly rules review reads its verdicts and causes.",
    "facts": [],
    "id": "runs-jsonl",
    "kind": "file",
@@ -1493,12 +1467,6 @@ window.CONCORD_MAP = {
      "from": "run",
      "kind": "calls",
      "route": "h",
-     "to": "estimate"
-    },
-    {
-     "from": "run",
-     "kind": "calls",
-     "route": "h",
      "to": "begin-end"
     },
     {
@@ -1583,7 +1551,6 @@ window.CONCORD_MAP = {
     {
      "ids": [
       "wt",
-      "estimate",
       "begin-end",
       "executor-run",
       "check",
@@ -1649,67 +1616,62 @@ window.CONCORD_MAP = {
     {
      "id": "wt",
      "x": 448,
-     "y": 60
-    },
-    {
-     "id": "estimate",
-     "x": 448,
-     "y": 132
+     "y": 96
     },
     {
      "id": "begin-end",
      "x": 448,
-     "y": 204
+     "y": 168
     },
     {
      "id": "executor-run",
      "x": 448,
-     "y": 276
+     "y": 240
     },
     {
      "id": "check",
      "x": 448,
-     "y": 348
+     "y": 312
     },
     {
      "id": "report",
      "x": 448,
-     "y": 420
+     "y": 384
     },
     {
      "id": "planning-session",
      "x": 672,
-     "y": 60
+     "y": 24
     },
     {
      "id": "implementer",
      "x": 672,
-     "y": 132
+     "y": 96
     },
     {
      "id": "implementer-opus48",
      "x": 672,
-     "y": 204
+     "y": 168
     },
     {
      "id": "executor",
      "x": 672,
-     "y": 276
+     "y": 240
     },
     {
      "id": "exit-6",
      "x": 672,
-     "y": 348
+     "y": 312
     },
     {
      "id": "exit-7",
      "x": 672,
-     "y": 420
+     "y": 384
     },
     {
      "id": "report-file",
      "x": 672,
-     "y": 492
+     "y": 456
     }
    ],
    "title": "Command: /concord:run"
@@ -2831,12 +2793,6 @@ window.CONCORD_MAP = {
      "to": "report-file"
     },
     {
-     "from": "runs-jsonl",
-     "kind": "feeds",
-     "route": "h",
-     "to": "estimate"
-    },
-    {
      "from": "ledger",
      "kind": "feeds",
      "route": "h",
@@ -2950,11 +2906,6 @@ window.CONCORD_MAP = {
      "id": "report-file",
      "x": 672,
      "y": 384
-    },
-    {
-     "id": "estimate",
-     "x": 896,
-     "y": 192
     },
     {
      "id": "pr-status",

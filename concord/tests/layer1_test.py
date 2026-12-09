@@ -87,18 +87,6 @@ class PlanTest(unittest.TestCase):
             with self.subTest(text):
                 self.assertEqual(plan.verified_hash(text) != plan.verified_hash(text.replace("MARK", "other")), changes)
 
-    def test_waits(self):
-        """After: takes the leading phase numbers of each item; the rest of the item, or its parentheses, is the reason."""
-        for value, waits, lint in (
-                ("1 waits for 2 files", [(1, "waits for 2 files")], 0),
-                ("2 (shares a.py), 3", [(2, "shares a.py"), (3, "")], 0),
-                ("Phase 1 and 2 (needs both)", [(1, "needs both"), (2, "needs both")], 0),
-                ("none", [], 0),
-                ("2 (needs the parser", [], 1)):                              # an unclosed reason is linted
-            with self.subTest(value):
-                got, bad = plan.est_after(phase(f"After: {value}\n"))
-                self.assertEqual((got, len(bad)), (waits, lint))
-
     def test_requirements(self):
         """What a PASS stands for leaves out Executor:, Size:, After: and the Notes: list, and nothing else: not a line in a
         code fence, an indented line, the text below the list, or a field written as a list item."""

@@ -23,9 +23,6 @@ VERIFY_SKIP = ("open questions", "handoff", "passes")   # headings of prose writ
 ATX_HEAD = re.compile(r"^ {0,3}(#{1,2})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$")    # an ATX heading of level 1 or 2
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 
-AFTER_LEAD = re.compile(r"\s*(?:and\s+)?(?:(?:phases?\s*|p\s*)?\d+(?:\.\d+)*"
-                        r"(?:\s*(?:&|\band\b)\s*|\s+)?)*", re.I)
-
 SCHEDULE_FIELDS = ("executor", "size", "after", "notes")
 LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s")
 
@@ -94,13 +91,6 @@ def extract_phase(plan_text, number):
             return plan_text[start:end].strip()
     found = ", ".join(str(key) for key, _, _ in spans) or "none"
     raise PlanError(f"phase {number} not found in plan (phases found: {found})", 2)
-
-
-def field_names(phase_text):
-    """The field names of a phase as written, one per line that names a field outside a closed code fence."""
-    lines = phase_text.splitlines()
-    fenced = fenced_lines(lines)
-    return [m.group(1) for i, line in enumerate(lines) if i not in fenced and (m := FIELD.match(line))]
 
 
 def field_block(phase_text, name):
@@ -325,11 +315,6 @@ def test_plan_files(plan_text):
     return list(dict.fromkeys(out))
 
 
-def plan_number(text, label):
-    m = re.search(rf"^{label}:\s*~?(\d[\d,_]*)", text, re.M)          # `Size: ~1,200 lines` is 1200
-    return int(re.sub(r"[,_]", "", m.group(1))) if m else None
-
-
 def fenced_lines(lines):
     """Indices of the lines of each closed code fence, its fence lines included. A fence that never closes is no fence,
     so it can never hide a heading."""
@@ -387,45 +372,13 @@ def current_revision(root, entry, text):
     None for a ticket with no revision. The newest approved revision is the one approved last (`last_approved`), also
     when its text was approved before and that approval added no revision; an entry that names none (recorded before
     approvals named it) takes its last revision. The gate admits only the first kind, so a run and every reader of the
-    revision (drift, the hook, the report, the review packet) agree on it, also after the plan is put back to an
-    earlier approved text."""
+    revision (the report, the review packet) agree on it, also after the plan is put back to an earlier approved
+    text."""
     revs = (entry or {}).get("revisions") or []
     h = verified_hash(text) if text else None
     newest = next((r for r in revs if r["n"] == (entry or {}).get("last_approved")), revs[-1] if revs else None)
     rev = next((r for r in reversed(revs) if r["hash"] == h), newest)
     return rev and {"n": rev["n"], "hash": rev["hash"], "path": root / "plan-reads" / f"{rev['hash']}.md"}
-
-
-def est_after(phase_text):
-    """([(phase number, reason)], [items naming no phase]) from `After: 1 waits for 2 files, Phase 3 and 4 (reason)`:
-    only the leading number run of an item counts (an optional Phase, Phases or P before each number, numbers joined
-    by `and`, `&` or spaces), so a digit later in the item is never a wait. A comma, a semicolon, a bullet line or
-    the `)` that closes a reason ends an item (a comma inside parentheses does not); its parenthesized text is the
-    reason, else the rest of the item after the run is. An item with no leading number (other than `none`, `-` or
-    `and`) is linted."""
-    inline, body = field_block(phase_text, "After")
-    value = " ".join([re.sub(r"^[-*+]\s+", "", inline)]
-                     + [re.sub(r"^[-*+]\s+", "; ", ln.strip()) for ln in body]) + ","
-    out, bad, depth, item = [], [], 0, ""
-    for ch in value:
-        depth += (ch == "(") - (ch == ")")
-        if depth > 0 or ch not in ",;":
-            item += ch
-        if depth > 0 or ch not in ",;)":
-            continue
-        text = item.strip()
-        if text:
-            head, _sep, rest = text.partition("(")
-            run = AFTER_LEAD.match(head).group(0)
-            nums = [phase_key(x) for x in re.findall(r"\d+(?:\.\d+)*", run)]
-            reason = rest.rsplit(")", 1)[0].strip() if rest else head[len(run):].strip()
-            out += [(x, reason) for x in nums if x is not None]
-            if not any(x is not None for x in nums) and head.strip().lower() not in ("none", "-", "and"):
-                bad.append(text)
-        depth, item = 0, ""
-    if item.strip():
-        bad.append(item.strip())             # a `(` still open at the end of the value
-    return out, bad
 
 
 def plan_section(text, name, fences=False):
