@@ -1,6 +1,5 @@
 # Plan: fix the shop cart total
 
-Tests: +12/−0 lines
 Done when: `cart.total` multiplies each price by its quantity and `python3 tests/check_cart.py` passes.
 Ship: no PR; `scripts/demo.sh` runs this plan on a throwaway shop repository with a scripted executor.
 
@@ -34,10 +33,3 @@ Decisions: an empty list still totals `0`.
 Acceptance:
 - `python3 tests/check_cart.py`
 Out of scope: any file other than `cart.py`; do not edit the test.
-
-## Passes
-One pass: Phase 2 starts as soon as Phase 1's test exists.
-```text
-Phase 1  planner              5 min ──> Phase 2  free-deepseek-flash  10 min
-```
-ETA: 15 min (critical path); started at 10:00, it lands at 10:15.

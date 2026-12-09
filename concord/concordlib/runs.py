@@ -13,12 +13,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from .plan import (acceptance_tails, approval_text, clean_executor_name, current_revision, default_entries,
-                   field_names, parse_acceptance, parse_acceptance_marked, parse_backticked, parse_executor,
-                   parse_files, parse_notes_pointers, parse_scope, parse_word, phase_spans, plan_number, plan_rows,
-                   plan_section, row_action, row_source, test_plan_files, text_hash, ticket_outside_fence,
-                   ticket_record)
-from .records import read_json, run_records
-from .rules import (RESOURCE_RC, acceptance_problems, baseline_failing, green_result, nothing_ran, phase_run_folder,
+                   parse_acceptance, parse_acceptance_marked, parse_backticked, parse_executor, parse_files,
+                   parse_notes_pointers, parse_scope, parse_word, plan_rows, plan_section, row_action, row_source,
+                   test_plan_files, text_hash, ticket_outside_fence, ticket_record)
+from .records import read_json
+from .rules import (RESOURCE_RC, acceptance_problems, baseline_all_green, baseline_failing, green_result, nothing_ran,
                     red_result)
 from .base import (CONF, HERE, NOTES_DIR, branch_of, conf_flag, die, extract_phase, file_hash, file_identity,
                    file_mode, fork_origin, git, load_conf, load_models, load_plan_phase, plan_text, repo_name,
@@ -35,11 +34,11 @@ from .tree import (GENERATED_GLOBS, PHASE_RECORDS, capture_tree, changed_keys, c
 from .checks import (CHECK_TIMEOUT_S, characterize, index_append, post_run_checks, run_check, static_findings,
                      static_runner)
 from .interfaces import python_signatures
-from .store import (acquire_lock, decision_lock, find_run, latest_run, load_drift, lock_file, lock_guard, lock_shared,
+from .store import (acquire_lock, find_run, latest_run, load_drift, lock_file, lock_guard, lock_shared,
                     new_run_dir, phase_attempts, phase_changes, record_child, release_lock, run_registering,
                     stop_executor, write_holders, write_meta, write_state)
-from .gates import (acceptance_conflicts, acceptance_lint, closed_refusal, conflict_lines, notes_pointer_text,
-                    plan_gates, record_found_notes, repo_cases, repo_notes, ticket_notes, write_plan_read)
+from .gates import (acceptance_conflicts, conflict_lines, notes_pointer_text, plan_gates, record_base,
+                    record_found_notes, repo_cases, repo_notes, ticket_notes, write_plan_read)
 from .review import prose_line
 
 
@@ -47,6 +46,7 @@ CONTRACT = HERE / "CONTRACT.md"
 GUARDS_NOTE = ("guards: the contract and bash deny rules are advisory; the write scope is enforced only on OpenCode "
                "(edit/write/patch tools, not shell redirection); the backup is the real safety net")
 FAILS_UNTIL = re.compile(r"\(fails until")
+ATTEMPT_CAP = 3          # attempts of a phase since its last PASS (counts_toward_cap) before the owner's words
 
 
 def acceptance_list(repo, plan_text, files):
@@ -364,8 +364,8 @@ def log_lines(run_dir, st, end):
         return lines
     question = executor_blocked(ANSI.sub("", log.read_bytes().decode("utf-8", "replace")))
     if question is not None:
-        lines.insert(0, f"EXECUTOR BLOCKED: {question} (answer it in the phase's Decisions, record FAIL --cause "
-                        "BLOCKED: not an attempt; a second BLOCKED on this phase is a PLAN_GAP)")
+        lines.insert(0, f"EXECUTOR BLOCKED: {question} (answer it in the phase's Decisions, then record FAIL "
+                        "--cause BLOCKED)")
     if end.rc == RESOURCE_RC:                 # the watchdog's RESOURCE LIMIT line ends the log
         lines.insert(0, tail(log, 1))
     # Only a failed run can be a provider refusal, and the refusal ends the log: read its tail, not the source
@@ -653,19 +653,11 @@ def pick_executor(args, target, phase, conf, entries):
     return res["name"], executor, model
 
 
-def register_run(root, run_dir, repo, plan_rel, phase):
-    """Record the run in the runs root under the decision lock (drift.lock), the lock --report holds for its final
-    check of the plan's runs and its close: a run either registers before that check (the report refuses and names
-    it) or finds the plan closed here. Returns (10, text) when the plan is closed, or (None, None) once the run is
-    registered. The placeholder state.json is replaced by start_state's; both writes are atomic (write_state), so the
-    placeholder is never torn."""
-    with decision_lock(root):
-        closed = closed_refusal(repo, plan_rel)
-        if closed:
-            return 10, closed
-        write_state(run_dir, {"run_id": run_dir.name, "repo": str(repo), "plan": plan_rel, "phase": phase,
-                              "started": time.time(), "registering": True})
-    return None, None
+def register_run(run_dir, repo, plan_rel, phase):
+    """Record the run in the runs root: a placeholder state.json, which start_state's replaces; both writes are atomic
+    (write_state), so the placeholder is never torn."""
+    write_state(run_dir, {"run_id": run_dir.name, "repo": str(repo), "plan": plan_rel, "phase": phase,
+                          "started": time.time(), "registering": True})
 
 
 def launched(repo, run_dir, pid):
@@ -738,42 +730,42 @@ def approved_text(revision):
         return ""
 
 
-def phase_runs(root, repo, plan_rel, phase):
-    """(started, run_id, meta) for this checkout, plan and phase's runs; dry, lint, review and partial runs skipped."""
-    runs = []
-    for _run, rec in run_records(root):
-        run_id = str(rec.get("run_id") or "")
-        if not run_id or not phase_run_folder(run_id):
-            continue
-        if rec.get("kind") == "pr-review" or rec.get("repo") != str(repo) or rec.get("plan") != plan_rel:
-            continue
-        if str(phase) == str(rec.get("phase")):          # a missing phase never matches
-            started = rec.get("started")
-            runs.append((started if isinstance(started, (int, float)) and not isinstance(started, bool) else 0,
-                         run_id, rec))
-    return runs
-
-
 def phase_gates(args, repo, plan, plan_rel, phase, phase_text, dry_run=False):
     """The gates a phase passes before it starts, for a run and a session run alike: the plan is not one an executor
-    left, and the DRIFT and approval gates. Prints the refusal and returns (exit code, None), or (None, start): the
-    runs root, the phase text as approved, its revision and the run's first notes. A dry run takes no DRIFT or approval
-    gate: its prompt names the ticket's newest revision, if it has one."""
+    left, the approval gate and the attempt cap. Prints the refusal and returns (exit code, None), or (None, start): the
+    runs root, the phase text as approved, its revision and the run's first notes. A dry run takes neither gate: its
+    prompt names the ticket's newest revision, if it has one."""
     root = runs_root(repo)
     if refusal := plan_change_check(repo, plan, plan_rel):
         die(refusal)
-    approval = " ".join((args.user_approved or "").split())     # the owner's words: they lift a DRIFT BLOCK only
+    approval = " ".join((args.user_approved or "").split())     # the owner's words: they lift the attempt cap only
     tid = ticket_id(repo, plan_rel)[0]
     if dry_run:
         revision = current_revision(root, (load_drift(root).get("tickets") or {}).get(tid), plan_text(plan))
     else:
-        code, refusal, revision = plan_gates(repo, plan_rel, plan_text(plan), approval)
+        code, refusal, revision = plan_gates(repo, plan_rel, plan_text(plan))
+        attempts = sum(counts_toward_cap(*attempt) for attempt in phase_attempts(root, repo, plan_rel, phase, tid))
+        if not code and attempts >= ATTEMPT_CAP and not approval:
+            code, refusal = 10, (f"REFUSED: phase {phase} has {attempts} attempts since its last PASS (the cap is "
+                                 f"{ATTEMPT_CAP}): stop and report to the owner; a further run needs "
+                                 "--user-approved \"<the owner's words>\"")
         if code:
             print(refusal)
             return code, None
+        record_base(repo, plan_rel)
         phase_text = extract_phase(revision["text"], phase)      # the phase as approved (equal to the plan's own)
     notes = [f"user approved: {approval}"] if approval else []
     return None, SimpleNamespace(root=root, phase_text=phase_text, revision=revision, notes=notes)
+
+
+def counts_toward_cap(state, meta):
+    """Whether an attempt of the ticket's phase (phase_attempts) counts toward the attempt cap. A run recorded as FAIL
+    --cause PROVIDER does not: the provider's refusal says nothing about the plan or the executor. Neither does a
+    session run closed without a result after its red run found every acceptance command passing, since its BASELINE
+    WARNING sends it back to fix the tests, as an executor run is refused then before its executor starts."""
+    if meta.get("cause") == "PROVIDER":
+        return False
+    return bool(meta) or not (state.get("mode") == "session" and baseline_all_green(state))
 
 
 def edit_scope_note(allow_edit, files, executor):
@@ -869,10 +861,7 @@ def cmd_run(args, target, phase):
 
     acquire_lock(repo, run_dir.name, files=files)
     try:
-        code, refusal = register_run(root, run_dir, repo, plan_rel, phase)
-        if code:                         # the finally below releases the lock
-            print(refusal)
-            return code
+        register_run(run_dir, repo, plan_rel, phase)
         st = start_state(run_dir, repo, plan, plan_rel, phase, phase_text, who, "full",
                          not args.no_ignored and conf_flag(conf, "track_ignored", True), notes,
                          executor=executor, model=model, name=name, conf=conf, do_baseline=not args.no_baseline,
@@ -905,35 +894,15 @@ def cmd_run(args, target, phase):
 
 
 def cmd_lint(args):
-    """Zero-token pre-flight of one phase and the plan head: ACCEPTANCE LINT and PLAN LINT lines, no model call.
-    A MODEL word, --via, --model and --dry-run are accepted and ignored (older callers)."""
+    """Zero-token pre-flight of one phase and the plan: ACCEPTANCE CONFLICT and PLAN LINT lines, no model call; it
+    writes the plan read for the plan-verifier. A MODEL word, --via, --model and --dry-run are accepted and ignored
+    (older callers)."""
     phase = args.lint
-    repo, plan, _plan_rel, phase_text = load_plan_phase(args, phase)
-    files = parse_files(phase_text)
-    for f in acceptance_lint(repo, phase_text, files):
-        print(f"ACCEPTANCE LINT: {f}")
+    repo, plan, _plan_rel, _phase_text = load_plan_phase(args, phase)
     text = plan_text(plan)
     approved = approval_text(text)
     for line in conflict_lines(acceptance_conflicts(repo, approved), phase):
         print(f"ACCEPTANCE CONFLICT: {line}")
-    spans = phase_spans(approved)
-    head = approved[:spans[0][1]] if spans else approved                   # title, Done when, Ship
-    keys = [key for key, _, _ in spans]
-    for key in dict.fromkeys(k for k in keys if keys.count(k) > 1):
-        print(f"PLAN LINT: phase {key} has {keys.count(key)} headings; every command reads the first")
-    fields = {}
-    for name in field_names(phase_text):
-        fields.setdefault(name.lower(), [name, 0])[1] += 1
-    for name, count in fields.values():
-        if count > 1:
-            print(f"PLAN LINT: phase {phase} has {count} `{name}:` fields; only the first counts")
-    if re.search(r"\b((port|mirror)(s|ed|ing)?|parity)\b", head, re.I) and "mismatch" not in text.lower():
-        print("ACCEPTANCE LINT: port with no differential oracle (a first phase printing mismatches: 0 vs the reference)")
-    for label in ("Size", "ETA"):
-        if plan_number(text, label) is None:
-            print(f"PLAN LINT: no `{label}:` line, so --drift cannot measure it")
-    if not re.search(r"^Tests:", head, re.M):
-        print("PLAN LINT: no `Tests:` line (the planning estimate of test lines added and removed)")
     if not plan_section(approved, "Ticket", fences=True):
         print("PLAN LINT: no `## Ticket` section: paste the ticket there verbatim, in a code fence; the executor, the "
               "verifier and the reviewers read it from the approved plan")
@@ -949,17 +918,6 @@ def cmd_lint(args):
         if row_action(row) not in ("", "KEEP") and not row_source(row):
             print(f'PLAN LINT: Test plan row "{row.get("behavior", "")}" ({row_action(row)}) names no Source: the '
                   "ticket, an owner decision, a public interface, a real caller or an existing test")
-    cases = repo_cases(repo)
-    if cases and (parse_executor(phase_text) or "").lower() not in ("planner", "session") and in_scope(cases, files):
-        print(f"PLAN LINT: phase {phase} lists the Cases file {cases} in Files; only the session merges case changes "
-              "(KB step)")
-    size = plan_number(text, "Size")
-    added = re.search(r"^Tests:\s*\+(\d[\d,_]*)", head, re.M)
-    if size is not None and added:
-        n = int(re.sub(r"[,_]", "", added.group(1)))
-        if n * 2 > size:
-            print(f"PLAN LINT: Tests: +{n} is more than half of Size: ~{size}; the test budget is 1, 2 or 4 new "
-                  "cases per behaviour by Risk (lean-testing)")
     read, _h = write_plan_read(runs_root(repo), text)
     print(f"PLAN-READ: {read}")
     return 0
@@ -996,11 +954,7 @@ def cmd_begin(args):
     run_dir = new_run_dir(root, label, phase)
     acquire_lock(repo, run_dir.name, manual=True, files=files)
     try:
-        code, refusal = register_run(root, run_dir, repo, plan_rel, phase)
-        if code:
-            release_lock(repo, run_dir.name)
-            print(refusal)
-            return code
+        register_run(run_dir, repo, plan_rel, phase)
         st = start_state(run_dir, repo, plan, plan_rel, phase, start.phase_text, who, "session", track_ignored,
                          start.notes, executor=executor, model=label, name=label, conf=conf,
                          do_baseline=not args.no_baseline, revision=start.revision)
@@ -1011,7 +965,7 @@ def cmd_begin(args):
     bl = st["baseline"]
     if not bl:
         bl_line = f"baseline: not run (Baseline: {st['baseline_mode']})"
-    elif st["baseline_mode"] == "fail" and all(green_result(b["rc"], b.get("nothing_ran")) for b in bl):
+    elif baseline_all_green(st):
         bl_line = ("BASELINE WARNING: every acceptance command already passes before the change; the tests do not "
                    "test this phase. Fix them first (or set `Baseline: pass`), then --abort and --begin again")
     else:

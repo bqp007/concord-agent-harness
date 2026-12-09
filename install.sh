@@ -75,9 +75,9 @@ put() { if [ "${3:-}" = keep ] && [ -e "$2" ]; then
 # here. This run only validates; install_settings merges again from the file as it is at write time, so an edit made in
 # between is kept, and stops with the same message if the edit broke the file.
 settings_py() {   # $1 = check (validate and report kept hooks) or write (merge and replace settings.json)
-python3 -B -I - "$1" "$DEST/settings.json" "$A/settings.snippet.json" "$DEST" "$GITNET" <<'PY'
+python3 -B -I - "$1" "$DEST/settings.json" "$A/settings.snippet.json" "$GITNET" <<'PY'
 import json, os, re, shutil, sys
-mode, settings, snippet, dest, gitnet = sys.argv[1:6]
+mode, settings, snippet, gitnet = sys.argv[1:5]
 def refuse(msg):
     if mode == "write":
         sys.exit(f"error: {settings} {msg}; settings.json was left as it was; fix or move it, then run install.sh again")
@@ -93,15 +93,6 @@ if os.path.exists(settings):
         refuse(f"is not a JSON object (it holds a {type(base).__name__})")
 if os.path.exists(snippet):
     with open(snippet) as f: snip = json.load(f)
-    # The token sits inside single quotes in an sh command: a single quote in the path is closed, escaped and reopened.
-    # The substitution runs on the parsed strings, so json.dump escapes the path for the JSON file.
-    home = dest.replace("'", "'\\''")
-    def fill(v):
-        if isinstance(v, str): return v.replace("@CONCORD_HOME@", home)
-        if isinstance(v, list): return [fill(x) for x in v]
-        if isinstance(v, dict): return {k: fill(x) for k, x in v.items()}
-        return v
-    snip = fill(snip)
     if gitnet != "1":    # the sandbox exclusions are opt-in: a default install adds none and leaves an existing list as it is
         sandbox = snip.get("sandbox")
         if isinstance(sandbox, dict):
@@ -118,7 +109,6 @@ if os.path.exists(snippet):
                 if not isinstance(b[k], list):
                     refuse(f"holds {path}{k} as a {type(b[k]).__name__}; the merge reads a list there")
                 b[k] += [x for x in v if x not in b[k]]
-    hooks = snip.pop("hooks", {})
     have_hooks = base.get("hooks", {})
     if not isinstance(have_hooks, dict):
         refuse(f"holds hooks as a {type(have_hooks).__name__}; the merge reads an object of event lists")
@@ -134,27 +124,19 @@ if os.path.exists(snippet):
                     refuse(f"holds a hook in hooks.{event} whose command is a {type(h['command']).__name__}, not a string "
                            f"(entry {json.dumps(h)})")
     merge(base, snip, "")
-    # A hook is replaced only when its whole command equals one this installer ships or shipped before:
+    # Concord ships no hook. A hook is removed only when its whole command equals one this installer shipped before:
     # `python3 "$HOME/.claude/concord/concord.py" --drift-hook 2>/dev/null || true` (or --lessons-hook), or
     # `sh '<home>/concord/drift_hook.sh' 2>/dev/null || true` (double quotes before; the quoted path holds no quote, so a
-    # user's command before the shipped one is no part of it), or the exact command this run writes, whatever its home
-    # path holds. A user's own hook stays, and so does a shipped command with anything added; the installer names each
-    # such kept hook.
+    # user's command before the shipped one is no part of it). A user's own hook stays, and so does a shipped command
+    # with anything added; the installer names each such kept hook.
     TAIL = r" 2>/dev/null \|\| true"
     SHIPPED = re.compile(r'^(python3 "\$HOME/\.claude/concord/concord\.py" --(drift|lessons)-hook|'
                          r'sh (["\'])[^"\']*/concord/drift_hook\.sh\3)' + TAIL + "$")
     CONTAINS = re.compile(r'python3 "\$HOME/\.claude/concord/concord\.py" --(drift|lessons)-hook\b|/concord/drift_hook\.sh')
-    OWN = {h.get("command") for entries in hooks.values() for e in entries for h in e.get("hooks", [])}
-    def shipped(h): return h.get("command") in OWN or bool(SHIPPED.match(h.get("command", "")))
-    # Each snippet hook joins its event's existing list once, replacing the shipped hooks that stand there.
-    for event, entries in hooks.items():
-        have = base.setdefault("hooks", {}).setdefault(event, [])
-        for e in have:
-            e["hooks"] = [h for h in e.get("hooks", []) if not shipped(h)]
-        base["hooks"][event] = [e for e in have if e.get("hooks")] + entries
-    for event, entries in list(base.get("hooks", {}).items()):      # a retired hook of an event the snippet no longer names
+    def shipped(h): return bool(SHIPPED.match(h.get("command", "")))
+    for event, entries in list(base.get("hooks", {}).items()):
         for e in entries:
-            e["hooks"] = [h for h in e.get("hooks", []) if not (shipped(h) and event not in hooks)]
+            e["hooks"] = [h for h in e.get("hooks", []) if not shipped(h)]
         base["hooks"][event] = [e for e in entries if e["hooks"]]
     kept = [h["command"] for entries in base.get("hooks", {}).values() for e in entries for h in e["hooks"]
             if isinstance(h.get("command"), str) and CONTAINS.search(h["command"]) and not shipped(h)]
@@ -190,12 +172,12 @@ while IFS= read -r f; do put "$f" "$DEST/${f#"$SRC"/}"; done \
 put "$SRC/LICENSE" "$DEST/concord/LICENSE"   # the MIT notice travels with the installed copy
 for f in "$SRC"/concord/tests/*.sh "$SRC"/concord/tests/*.py; do put "$f" "$DEST/concord/tests/$(basename "$f")"; done
 RETIRED_SUITES="acclint card fixreview harmony lean lessons map reuse slim worktree_locks codex_A codex_B codex_C codex_D codex_E govern_flow govern_live govern_steer govern_view"   # suites Concord shipped and retired; any other suite in tests/ is the user's
-RETIRED_MODULES="govern.py concordlib/decisions.py concordlib/view"   # files Concord shipped and removed: a leftover makes --check report a differing dispatcher
+RETIRED_FILES="govern.py concordlib/decisions.py concordlib/view drift_hook.sh"   # files Concord shipped and removed: a leftover makes --check report a differing dispatcher
 remove_retired() { [ -e "$1" ] || return 0
   if [ "$DRY" = 1 ]; then echo "would remove $1"; else rm -r "$1"; say "remove $1"; fi; }
 if [ -n "${BK:-}" ]; then   # the backup above keeps them
   for n in $RETIRED_SUITES; do remove_retired "$DEST/concord/tests/${n}_test.sh"; done
-  for n in $RETIRED_MODULES; do remove_retired "$DEST/concord/$n"; done
+  for n in $RETIRED_FILES; do remove_retired "$DEST/concord/$n"; done
 fi
 for f in "$SRC"/concord/models.conf "$SRC"/concord/executors.conf "$SRC"/concord/worktrees.conf \
     "$SRC"/concord/style.conf "$SRC"/concord/repo-notes/README.md; do

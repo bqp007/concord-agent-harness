@@ -4,13 +4,13 @@
 
 ## Setup
 
-- **Tickets.** About ten real tickets, taken in pairs that match in repository, `Size:` and `Risk:` tier.
+- **Tickets.** About ten real tickets, taken in pairs that match in repository, size and `Risk:` tier.
 - **Arms.** In each pair, one ticket runs the full loop and the other runs the lighter path. Alternate which arm takes the first ticket of a pair.
 - **Same bar for both arms.** Before merge, the acceptance commands of every phase pass on the final tree, and both pull requests of a pair are reviewed to the same final standard: the same pull-request tier, the higher of the tiers `concord.py --pr-status` requires for the two, until `--pr-status` prints REVIEWED for each.
 
 | Arm | What runs |
 |---|---|
-| Full loop | Plan, verifier, estimate, phases on executors, a review of each implementing phase, the PR gate |
+| Full loop | Plan, verifier, phases on executors, a review of each implementing phase, the PR gate |
 | Lighter path | One plan you approve, the planner writes the code directly, the PR gate |
 
 ## Measures

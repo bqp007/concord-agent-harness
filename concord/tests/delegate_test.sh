@@ -2,7 +2,7 @@
 # A delegated run's report and its executor (no network, fake executors): the report lines for each kind of change, inside
 # and outside the checkout; --restore; the billing guard (exit 5); OpenCode's permission set; the pi adapter; model names,
 # their harness and billing; provider refusals; a phase without Steps: on pi; the run watchdog (memory cap, free-disk floor; the memory check needs ps,
-# which Claude Code's own sandbox denies); --check; --estimate lanes, critical path and ETA relation (no pinned minutes).
+# which Claude Code's own sandbox denies); --check.
 # Run: bash ~/.claude/concord/tests/delegate_test.sh   (exit 0 = all passed)
 # newrepo: a fresh repository at $R with PLAN_T.md approved. The first one is built and approved here and kept as a
 # template before anything touches it; later calls copy it to the same path (the approval names the checkout's path).
@@ -398,56 +398,5 @@ for c in 'rm "$P/installed_plugins.json"' 'printf "{" > "$P/installed_plugins.js
   market; eval "$c"; chk; rel "not checked" && ! has "Traceback" || { N=$((N+1)); echo "    $c: rc=$RC"; grep release "$T/out.txt"; }
 done
 [ $N -eq 0 ] && rel "in sync" && ok "a record or source that is missing or malformed: 'not checked', exit 0; without the dispatcher's source the plugin line still comes" || bad "$N of 5 records"
-
-echo "== --estimate: lanes, critical path, ETA relation, lint (no pinned minutes)"
-newrepo
-python3 -I -c 'import json, sys
-r = [dict(run_id=f"f{i}", name="deepseek-flash", verdict="PASS", seconds=300 + 50 * i, diff_lines=180) for i in range(6)]
-r += [dict(run_id=f"p{i}", name="planner", verdict="PASS", seconds=60 * (i + 1)) for i in range(6)]
-r += [dict(run_id="x", name="deepseek-flash", verdict="FAIL", seconds=9000), dict(run_id="y", name="deepseek-flash", seconds=9000)]
-open(sys.argv[1], "w").write("".join(json.dumps(x) + "\n" for x in r))' "$T/concord/runs.jsonl"
-ph(){ printf '\n## Phase %s - p%s\nExecutor: %s\n%b\n' "$1" "$1" "$2" "$3"; }
-{ printf '# Plan\nTier: M\nSize: ~1500 lines\nETA: 100 min\n'; ph 1 planner 'Size: ~90 lines\nFiles: t.sh'
-  ph 2 deepseek-flash 'Risk: high\nSize: ~360 lines\nAfter: 1 (needs its tests)\nFiles: a.py'
-  ph 3 deepseek-flash 'Size: ~180 lines\nAfter: 1\nFiles: a.py, b.py'; ph 4 deepseek-flash 'Size: ~40 lines\nAfter: 2 (shares a.py)\nFiles: c.py'
-  ph 5 deepseek-flash 'Size: ~600 lines\nAfter: 3 (shares b.py)\nFiles: b.py'; ph 6 deepseek-flash 'Files: d.py'
-  ph 7 glm-flash 'Size: ~180 lines\nFiles: e.py'; } > "$R/PLAN_E.md"
-$DP --estimate --plan PLAN_E.md --repo "$R" > "$T/out.txt" 2>&1; RC=$?
-[ $RC -eq 0 ] && line "ESTIMATE" "PLAN_E.md" && python3 -I -c 'import json,sys; v=[t for t in json.load(open(sys.argv[1]))["tickets"].values() if t["plan"] == "PLAN_E.md"][0]["estimate"]; assert isinstance(v, int) and v > 0' \
-  "$R/.git/concord/drift.json" 2>/dev/null && ok "E.1 --estimate exits 0, names the plan and stores an integer ETA for the drift gate" || { bad "E.1 rc=$RC"; tail -5 "$T/out.txt"; }
-grep -Eqx "Phase 1 planner [0-9]+ min ──> Phase 2 deepseek-flash [0-9]+ min ──> Phase 4 deepseek-flash [0-9]+ min" "$T/out.txt" \
-  && grep -Eqx "Phase 3 deepseek-flash [0-9]+ min ──> Phase 5 deepseek-flash [0-9]+ min" "$T/out.txt" \
-  && grep -Eqx "Phase 6 deepseek-flash [0-9]+ min" "$T/out.txt" \
-  && ok "E.4 PASSES: one lane per line; a phase continues the lane of its latest-finishing wait once" || { bad "E.4 lanes"; sed -n '/^PASSES/,/^CRITICAL/p' "$T/out.txt"; }
-eta_rel(){ python3 -I - "$T/out.txt" <<'PY'
-import re, sys
-t = open(sys.argv[1]).read()
-m = re.search(r"^CRITICAL PATH: .*= (\d+) min; session lane (\d+) min; final revision (\d+) min$", t, re.M); e = re.search(r"^ETA: (\d+) min, lands at [0-2]\d:[0-5]\d local$", t, re.M)
-sys.exit(0 if m and e and int(e.group(1)) == max(int(m.group(1)), int(m.group(2))) + int(m.group(3)) else 1)
-PY
-}
-grep -Eq "^CRITICAL PATH: 1 → 3 → 5 = [0-9]+ min;" "$T/out.txt" && eta_rel \
-  && ok "E.3 critical path from After: waits (1 -> 3 -> 5); ETA = max(critical path, session lane) + final revision" || { bad "E.3 path/ETA"; grep -E "^(CRITICAL|ETA)" "$T/out.txt"; }
-# elint N "A|B"...: --estimate printed exactly N lint lines, and for each pair one that holds both texts
-elint(){ local n=$1 w; shift; MISS=""
-  for w in "$@"; do grep "^ESTIMATE LINT: " "$T/out.txt" | grep -F -- "${w%%|*}" | grep -qF -- "${w#*|}" || MISS="$MISS [$w]"; done
-  [ -z "$MISS" ] && [ "$(grep -c "^ESTIMATE LINT: " "$T/out.txt")" = "$n" ]; }
-elint 7 "Phase 3 |Phase 1 " "Phases 2 and 3 |a.py" "Phase 4 |tier S" "Phase 5 |600" "Phase 6 |Size:" "glm-flash|ledger" "ETA 100 min|computed" \
-  && ok "E.5 seven estimate lint lines; no overlap line for phases ordered by After: or with disjoint Files" \
-  || { bad "E.5 lint missing:$MISS"; grep "^ESTIMATE LINT" "$T/out.txt"; }
-{ printf '# Plan\nTier: S\n'; ph 1 planner 'Size: ~1800 lines\nFiles: t.sh'; ph 2 deepseek-flash 'Size: ~180 lines\nFiles: a.py'; } > "$R/PLAN_S.md"
-$DP --estimate --plan PLAN_S.md --repo "$R" > "$T/out.txt" 2>&1
-LANE=$(sed -nE 's/^CRITICAL PATH: .*= ([0-9]+) min; session lane ([0-9]+) min;.*/\1 \2/p' "$T/out.txt")
-eta_rel && [ -n "$LANE" ] && [ "${LANE#* }" -gt "${LANE% *}" ] \
-  && ok "E.6 ETA = max(critical path, session lane) + final revision on a plan whose session lane is the longer" || { bad "E.6 session lane"; grep -E "^(CRITICAL|ETA)" "$T/out.txt"; }
-{ printf '# Plan\nTier: S\n'; ph 1 planner 'Size: ~180 lines\nFiles: t.sh'; ph 2 deepseek-flash 'Size: ~180 lines\nFiles: a.py'
-  ph 3 deepseek-flash 'Size: ~180 lines\nAfter: Phase 1 and 2 (needs both), tests\nFiles: b.py'
-  ph 4 deepseek-flash 'Size: ~180 lines\nFiles: src/a*.py'; ph 5 deepseek-flash 'Size: ~180 lines\nFiles: src/*b.py'
-  ph 6 deepseek-flash 'Size: ~180 lines\nAfter:\n- 3\n- 4 (shares src/ab.py) and 5 (shares src/ab.py)\nFiles: src/ab.py'; } > "$R/PLAN_A.md"
-$DP --estimate --plan PLAN_A.md --repo "$R" > "$T/out.txt" 2>&1
-grep -Eq "^CRITICAL PATH: 2 → 3 → 6 = [0-9]+ min;" "$T/out.txt" \
-  && elint 3 "Phase 3 |'tests'" "Phase 6 |Phase 3 " "Phases 4 and 5 |src/*b.py, src/a*.py" \
-  && ok "E.7 After: takes Phase, 'and', bullet lines and one reason per phase; an item naming no phase is linted; two globs that can share a file overlap" \
-  || { bad "E.7 After forms"; grep -E "^(CRITICAL|ESTIMATE LINT)" "$T/out.txt"; }
 
 finish

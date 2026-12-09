@@ -1,8 +1,5 @@
 # Plan: <ticket title>
 
-Tier: <S|M|L>
-Size: ~<N> lines
-Tests: +<A>/−<D> lines
 Done when: <the result and the command or number showing it>
 Ship: <PR to <branch>, or no PR and why>
 
@@ -35,7 +32,6 @@ Ship: <PR to <branch>, or no PR and why>
 ## Phase 1 - Failing tests for <behaviour>
 Executor: planner
 Risk: low
-Size: ~<N> lines
 Files: tests/test_module.py
 Baseline: skip
 Purpose: failing tests that tell the intended behaviour from the current one and the obvious wrong fix.
@@ -45,7 +41,6 @@ Acceptance:
 ## Phase 2 - <short name>
 Executor: free-deepseek-flash
 Risk: medium
-Size: ~<N> lines
 After: 1 (<the reason it waits>)
 Files: path/to/module.py
 Follow-through: docs/module.md
@@ -64,14 +59,6 @@ Acceptance:
 - `git diff --quiet HEAD -- include/` (characterization: no phase changes include/)
 Out of scope: <tempting edits>
 
-## Passes
-<copied from `concord.py --estimate --plan PLAN_<ticket>.md` after the verifier's APPROVE>
-```text
-Phase 1 planner 4 min ──> Phase 2 free-deepseek-flash 20 min
-CRITICAL PATH: 1 → 2 = 24 min; session lane 7 min; final revision 20 min
-```
-ETA: <N> min, lands at <hh:mm> local
-
 ## Handoff
 (if another session runs it)
 - <settled decisions, what the investigation learned>
@@ -88,11 +75,8 @@ ETA: <N> min, lands at <hh:mm> local
   text, which none of them reads: a choice that a phase depends on goes in `## Defaults taken`. `--lint` prints a
   PLAN LINT line for a plan with no `## Ticket`, for a ticket outside a fence and for a default with no `Source:`.
   No one after the planner sees the owner's original, so the planner's copy is the ticket that binds.
-- The schedule (`## Passes`) and its diagram: `/concord:run` §4. The planner writes `Size:` and `After:`, never
-  minutes; `--estimate` turns them and the run ledger into minutes. `After:` names only a real wait, with its reason. `After:` and `Executor:` are scheduling advice:
-  no run checks that the phases it waits for passed or that its executor is the one named.
-- Tier: the planner's judgment of the plan's size, which sets the estimate's final revision and turns on the drift clock;
-  no line count decides it.
+- `After:` names only a real wait, with its reason. `After:` and `Executor:` are scheduling advice: no run checks that
+  the phases it waits for passed or that its executor is the one named.
 - Risk (default medium) picks the review: low = approve-only flash, medium = the reviewer-opus55 agent, high = the
   reviewer-opus55 agent and a flash review from another model family, both of the same change. High: untrusted
   input, scores or thresholds, security, money, data deletion or concurrency.
@@ -105,7 +89,7 @@ ETA: <N> min, lands at <hh:mm> local
   are disjoint run in one checkout at once. Only planner phases list the repo's `Cases:` file.
 - Follow-through: patterns for the files that change only because the phase's change requires it and carry no
   behavior of their own: docs that describe the changed code, build source lists, generated notes. They join the
-  write scope, the lock and the drift check, and the run's report lists the ones changed (`follow-through:`). Never
+  write scope and the lock, and the run's report lists the ones changed (`follow-through:`). Never
   tests, fixtures, grading files or the `Cases:` file: a Test plan Home file stays a grading file whatever a pattern
   covers.
 - `Purpose:` says the observable behaviour, `Interfaces:` and `Decisions:` the binding constraints, `Notes:` guidance.
@@ -136,15 +120,14 @@ ETA: <N> min, lands at <hh:mm> local
   one that covers a tracked file of such a phase's `Files:` fails on correct work: `--lint` prints an ACCEPTANCE
   CONFLICT line for it and `--plan-verdict` records no APPROVE.
 - Test plan: the rows and actions follow the `concord:lean-testing` skill, within its budget of new cases per behaviour
-  (low 1, medium 2, high 4 by the phase's Risk); `--lint` flags a `Tests:` estimate above half of `Size:`. `Tests:` is a planning estimate: the report
-  prints it beside the actual test lines and it decides nothing. Home names the test file: an executor phase that changes a Home file its Files: does
-  not list is rejected and cannot pass (exit 7). Source names the requirement a row's tests check: the ticket, an owner
+  (low 1, medium 2, high 4 by the phase's Risk). Home names the test file: an executor phase that changes a Home file
+  its Files: does not list is rejected and cannot pass (exit 7). Source names the requirement a row's tests check: the ticket, an owner
   decision, a public interface, a real caller or an existing test; `--lint` prints a PLAN LINT line for a row that is
   not KEEP and names none. EXTEND keeps every old assertion of its tests; a row that changes an old expectation is
   REPLACE, and DELETE removes a test. The old-test check (`concord.py --suite --base <start>`, `/concord:run` §8) lists
   each old test the change broke, and the reviewer checks it against these rows and their Source. A test that accepts
   any answer checks nothing: when two outputs are allowed, test the property both must have.
 - A heading or a `Field:` line inside a closed code fence is example text. A phase with two headings, or a field
-  given twice, draws a PLAN LINT line, and every command reads the first.
+  given twice: every command reads the first.
 - One phase: about 5 files and one purpose; Steps, Notes, Interfaces, Decisions, Out of scope only when needed.
 -->

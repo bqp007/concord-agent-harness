@@ -55,7 +55,7 @@ layout_ok() { local p bad="" old="agent-workflow"; old="$old-kit"   # assembled,
       docs/WORKFLOW.md docs/SETUP.md docs/COMPARISON.md docs/figures/fig2-loop.svg assets/concord-wordmark.svg site/index.html site/map/index.html \
       $A/.claude-plugin/plugin.json $A/settings.snippet.json \
       $(printf "$A/agents/%s.md " $AGENTS) $(printf "$A/commands/%s.md " $COMMANDS) $(printf "$A/hookify/%s.md " $HOOKS) \
-      $(printf "$K/%s " concord.py concordlib/__init__.py wt.py drift_hook.sh CONTRACT.md PLAN_TEMPLATE.md REVIEW.md models.conf \
+      $(printf "$K/%s " concord.py concordlib/__init__.py wt.py CONTRACT.md PLAN_TEMPLATE.md REVIEW.md models.conf \
         executors.conf worktrees.conf style.conf repo-notes/README.md tests/run_all.sh tests/lib.sh); do
     [ -e "$p" ] || bad="$bad; no $p"; done
   for p in kit claude-code; do [ ! -e "$p" ] || bad="$bad; an old folder $p"; done
@@ -125,10 +125,10 @@ inst_k() { local m c d bad="" k=concord   # the markers are assembled, so this f
 inst_l() { local m; m=$(python3 -B -I -c "import json; print(sorted(json.load(open('$A/settings.snippet.json'))['modelSettings'])[0])")
   mkdir -p "$H/.claude" && printf '{"myKey":"keep","modelSettings":{"%s":{"autoCompactWindow":123}}}' "$m" > "$H/.claude/settings.json" &&
   inst --no-tests >/dev/null &&
-  python3 -B -I -c "import json; d=json.load(open('$H/.claude/settings.json')); s=json.load(open('$A/settings.snippet.json')); assert d['myKey']=='keep'; assert d['modelSettings']=={**s['modelSettings'], '$m': {'autoCompactWindow': 123}}; assert not d.get('sandbox', {}).get('excludedCommands'); assert sum('drift_hook.sh' in h['command'] for e in d['hooks']['PostToolUse'] for h in e['hooks'])==1; assert not any('--lessons-hook' in h['command'] for v in d['hooks'].values() for e in v for h in e['hooks'])" &&
+  python3 -B -I -c "import json; d=json.load(open('$H/.claude/settings.json')); s=json.load(open('$A/settings.snippet.json')); assert d['myKey']=='keep'; assert d['modelSettings']=={**s['modelSettings'], '$m': {'autoCompactWindow': 123}}; assert not d.get('sandbox', {}).get('excludedCommands'); assert not d.get('hooks')" &&
   printf '%s' '{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"other"},{"type":"command","command":"python3 \"$HOME/.claude/concord/concord.py\" --lessons-hook 2>/dev/null || true","timeout":5}]},{"hooks":[{"type":"command","command":"python3 \"$HOME/.claude/concord/concord.py\" --lessons-hook 2>/dev/null || true","timeout":5}]}]}}' > "$H/.claude/settings.json" &&
   inst --no-tests >/dev/null && inst --no-tests >/dev/null &&
-  python3 -B -I -c "import json; d=json.load(open('$H/.claude/settings.json'))['hooks']; c=[h['command'] for v in d.values() for e in v for h in e['hooks']]; assert 'other' in c and not any('--lessons-hook' in x for x in c) and sum('drift_hook.sh' in x for x in c)==1 and all(e['hooks'] for v in d.values() for e in v), c"; }
+  python3 -B -I -c "import json; d=json.load(open('$H/.claude/settings.json'))['hooks']; c=[h['command'] for v in d.values() for e in v for h in e['hooks']]; assert c == ['other'] and all(e['hooks'] for v in d.values() for e in v), c"; }
 # --plugin removes only the links this checkout made: a link of the same name to the user's own skill stays, and is named
 inst_ee() { inst --no-tests >/dev/null && local own="$H/mine/concord-design-review" l="$H/.claude/skills/concord:design-review" &&
   mkdir -p "$own" && echo mine > "$own/SKILL.md" && ln -sfn "$own" "$l" && inst --plugin --no-tests > "$H/out" &&
@@ -142,7 +142,7 @@ inst_m() { inst --no-tests >/dev/null && links_made && inst --plugin --no-tests 
 # a symlinked settings.json keeps its link: the merge goes to its target, and the backup is a plain file with the old content
 inst_o() { local s="$H/.claude/settings.json" b; mkdir -p "$H/.claude" "$H/dot" && printf '{"mine": 1}\n' > "$H/dot/settings.json" &&
   ln -s "$H/dot/settings.json" "$s" && inst --no-tests >/dev/null && [ -L "$s" ] &&
-  grep -qF '"mine": 1' "$H/dot/settings.json" && grep -qF drift_hook.sh "$H/dot/settings.json" &&
+  grep -qF '"mine": 1' "$H/dot/settings.json" && grep -qF modelSettings "$H/dot/settings.json" &&
   b=$(ls "$H"/.claude/concord/backup/*/settings.json | head -1) && [ ! -L "$b" ] && [ "$(cat "$b")" = '{"mine": 1}' ]; }
 inst_q() { mkdir -p "$H/.claude/concord/tests" && echo mine > "$H/.claude/concord/tests/mine_test.sh" &&
   inst --no-tests >/dev/null && { [ -f "$H/.claude/concord/tests/mine_test.sh" ] || ls "$H"/.claude/concord/backup/*/tests/mine_test.sh >/dev/null 2>&1; }; }
@@ -152,24 +152,15 @@ inst_r() { mkdir -p "$H/.claude/concord" && echo mine > "$H/.claude/concord/CONT
 # a settings.json that does not parse stops the install before anything is written
 inst_s() { mkdir -p "$H/.claude" && printf '{"myKey": ' > "$H/.claude/settings.json" && ! inst --no-tests > "$H/out" 2>&1 &&
   [ "$(cat "$H/.claude/settings.json")" = '{"myKey": ' ] && [ ! -e "$H/.claude/concord" ] && [ ! -e "$H/.claude/CLAUDE.md" ]; }
-# a user's own hook that calls a concord.py of theirs stays; the hooks this installer shipped before are replaced
+# a user's own hook that calls a concord.py of theirs stays, and the installer adds no hook
 inst_u() { mkdir -p "$H/.claude" && printf '%s' '{"hooks":{"PostToolUse":[{"hooks":[{"type":"command","command":"python3 /home/me/tools/concord.py --my-hook"}]}]}}' > "$H/.claude/settings.json" &&
   inst --no-tests >/dev/null && inst --no-tests >/dev/null &&
-  python3 -B -I -c "import json; d=json.load(open('$H/.claude/settings.json'))['hooks']; c=[h['command'] for v in d.values() for e in v for h in e['hooks']]; assert any('/home/me/tools/concord.py --my-hook' in x for x in c), c; assert sum('drift_hook.sh' in x for x in c)==1, c"; }
-# the hook is written with the path under the CLAUDE_HOME the installer installs to
-inst_v() { env HOME=$H CLAUDE_HOME=$H/x bash install.sh --no-tests >/dev/null && [ -f "$H/x/concord/drift_hook.sh" ] &&
-  python3 -B -I -c "import json; d=json.load(open('$H/x/settings.json'))['hooks']; c=[h['command'] for v in d.values() for e in v for h in e['hooks']]; assert any('$H/x/concord/drift_hook.sh' in x for x in c), c" &&
-  ! grep -qF '.claude/concord' "$H/x/settings.json"; }
-# a CLAUDE_HOME whose name holds a space, a single and a double quote: settings.json stays valid JSON and the hook command, split as sh splits it, names the script
+  python3 -B -I -c "import json; d=json.load(open('$H/.claude/settings.json'))['hooks']; c=[h['command'] for v in d.values() for e in v for h in e['hooks']]; assert c == ['python3 /home/me/tools/concord.py --my-hook'], c"; }
+# a CLAUDE_HOME whose name holds a space, a single and a double quote: a second install over the first works, and settings.json
+# stays valid JSON
 inst_w() { local d="$H/it's a \"odd\" home"; env HOME=$H CLAUDE_HOME="$d" bash install.sh --no-tests >/dev/null &&
   env HOME=$H CLAUDE_HOME="$d" bash install.sh --no-tests > "$H/out" 2>&1 && ! grep -q 'keep hook' "$H/out" &&
-  python3 -B -I -c "
-import json, shlex, sys, os
-d = sys.argv[1]
-c = [h['command'] for v in json.load(open(d + '/settings.json'))['hooks'].values() for e in v for h in e['hooks']]
-words = shlex.split(c[0])
-assert len(c) == 1 and words[:2] == ['sh', d + '/concord/drift_hook.sh'] and os.path.isfile(words[1]), c
-" "$d"; }
+  [ -f "$d/concord/concord.py" ] && python3 -B -I -c "import json, sys; json.load(open(sys.argv[1] + '/settings.json'))" "$d"; }
 # a settings.json that parses but is not an object, or whose "hooks" is not an object: the install stops with exit 2 naming the
 # file, and nothing is written (no dispatcher copied, no CLAUDE.md)
 inst_refuses_settings() { mkdir -p "$H/.claude" && printf '%s' "$1" > "$H/.claude/settings.json" &&
@@ -183,19 +174,19 @@ settings_with_hooks() { mkdir -p "$H/.claude" && python3 -B -I -c '
 import json, sys
 json.dump({"hooks": {"PostToolUse": [{"hooks": [{"type": "command", "command": c}]} for c in sys.argv[2:]]}}, open(sys.argv[1], "w"))' "$H/.claude/settings.json" "$@"; }
 hook_commands() { python3 -B -I -c "import json; d=json.load(open('$H/.claude/settings.json'))['hooks']; print('\n'.join(h['command'] for v in d.values() for e in v for h in e['hooks']))"; }
-# a hook command that is a shipped command with more before or after it is the user's own: it stays, and the installer names it; the
-# shipped hook is added once (the quoted path of a shipped form holds no quote, so a user's command before it is no part of it)
+# a hook command that is a shipped command with more before or after it is the user's own: it stays, and the installer names it
+# (the quoted path of a shipped form holds no quote, so a user's command before it is no part of it)
 inst_z() { local u
   settings_with_hooks "$OLD_DRIFT; my-metrics" && inst --no-tests > "$H/out" 2>&1 && hook_commands > "$H/cmds" &&
-  grep -qxF "$OLD_DRIFT; my-metrics" "$H/cmds" && [ "$(grep -c 'drift_hook.sh' "$H/cmds")" = 1 ] && grep -q 'my-metrics' "$H/out" || return 1
+  grep -qxF "$OLD_DRIFT; my-metrics" "$H/cmds" && ! grep -q 'drift_hook.sh' "$H/cmds" && grep -q 'my-metrics' "$H/out" || return 1
   for u in "sh '/opt/team/pre-check.sh' 2>/dev/null || true; sh '/Users/x/.claude/concord/drift_hook.sh' 2>/dev/null || true" \
            "sh '/opt/team/notify.sh' 'concord'; sh '/Users/x/.claude/concord/drift_hook.sh' 2>/dev/null || true"; do
     settings_with_hooks "$u" && inst --no-tests > "$H/out" 2>&1 && hook_commands > "$H/cmds" &&
-    grep -qxF "$u" "$H/cmds" && [ "$(grep -c 'drift_hook.sh' "$H/cmds")" = 2 ] && grep -qF "keep hook $u" "$H/out" || return 1
+    grep -qxF "$u" "$H/cmds" && [ "$(grep -c 'drift_hook.sh' "$H/cmds")" = 1 ] && grep -qF "keep hook $u" "$H/out" || return 1
   done; }
-# the exact old shipped command is replaced by the current one, once
-inst_aa() { settings_with_hooks "$OLD_DRIFT" && inst --no-tests > "$H/out" 2>&1 && hook_commands > "$H/cmds" &&
-  ! grep -qxF "$OLD_DRIFT" "$H/cmds" && [ "$(grep -c 'drift_hook.sh' "$H/cmds")" = 1 ] && [ "$(wc -l < "$H/cmds")" -eq 1 ]; }
+# the exact commands the installer shipped before are removed
+inst_aa() { settings_with_hooks "$OLD_DRIFT" "sh '$H/.claude/concord/drift_hook.sh' 2>/dev/null || true" &&
+  inst --no-tests > "$H/out" 2>&1 && hook_commands > "$H/cmds" && [ -z "$(cat "$H/cmds")" ]; }
 # Skills: --link links each skill directory $A/skills/<n> as $DEST/skills/concord:<n>; --plugin removes those links. Claude
 # Code names a linked skill after its folder and a plugin skill <plugin>:<folder>, so each is concord:<n> in both modes; its
 # `name:` says the same, and every concord:<name> that the shipped instructions use names a shipped skill, agent or command
@@ -284,16 +275,8 @@ SHIM
   [ -e "$H/shim/done" ] && python3 -B -I -c "
 import json, sys
 d = json.load(open(sys.argv[1]))
-assert d.get('mine') == 2 and 'hooks' in d, d
+assert d.get('mine') == 2 and 'modelSettings' in d, d
 " "$d/settings.json"; }
-# a relative CLAUDE_HOME: the hook names an absolute script that exists
-inst_ii() { mkdir -p "$H/proj" && (cd "$H/proj" && env HOME=$H CLAUDE_HOME=rel/home bash "$ROOT/install.sh" --no-tests >/dev/null) &&
-  python3 -B -I -c "
-import json, shlex, sys, os
-c = [h['command'] for v in json.load(open(sys.argv[1]))['hooks'].values() for e in v for h in e['hooks']]
-w = shlex.split(c[0])[1]
-assert os.path.isabs(w) and os.path.isfile(w), c
-" "$H/proj/rel/home/settings.json"; }
 # a hook whose command is not a string: exit 2 naming the event, no traceback, nothing written
 inst_jj() { mkdir -p "$H/.claude" && printf '%s' '{"hooks":{"PostToolUse":[{"hooks":[{"type":"command","command":null}]}]}}' > "$H/.claude/settings.json" &&
   { inst --no-tests > "$H/out" 2>&1; [ $? = 2 ]; } && grep -qF 'PostToolUse' "$H/out" && ! grep -q Traceback "$H/out" &&
@@ -326,7 +309,7 @@ inst_ss() { local s="$H/.claude/settings.json"; mkdir -p "$H/.claude" && printf 
   ! grep -q 'rest of the install is done' "$H/err"; }
 # the MIT notice is installed with the dispatcher, from the checkout's LICENSE
 inst_uu() { inst --no-tests >/dev/null && cmp -s LICENSE "$H/.claude/concord/LICENSE"; }
-s_install() { local c; for c in a b c d e f g h j k l m o q r s u v w x y z aa bb dd ee ff gg hh ii jj kk ll mm nn oo qq ss uu; do H=$(tmpd); check "install/$c" "inst_$c"; done; }
+s_install() { local c; for c in a b c d e f g h j k l m o q r s u w x y z aa bb dd ee ff gg hh jj kk ll mm nn oo qq ss uu; do H=$(tmpd); check "install/$c" "inst_$c"; done; }
 
 # Release hygiene: the two manifest versions and the version the site shows are equal; the plugin's copy of LICENSE is the
 # root LICENSE (install/uu has the installed one); no PLAN_*.md (bar the two templates) or __pycache__ is tracked; the scrub
@@ -371,7 +354,7 @@ s_site() { check site/map-data "python3 -B -I scripts/site_map.py --check"; }
 SCOPE="python3 -B -I $ROOT/scripts/ci_scope.py"
 FULL=$'bash concord/tests/run_all.sh\nbash tests/package_test.sh\nbash tests/demo_test.sh'
 scope_module() { local out; out=$($SCOPE concord/concordlib/report.py) || return 1
-  for c in handoff review_coverage delegate; do grep -qx "bash concord/tests/${c}_test.sh" <<< "$out" || return 1; done
+  for c in handoff review_coverage; do grep -qx "bash concord/tests/${c}_test.sh" <<< "$out" || return 1; done
   grep -qx 'bash tests/package_test.sh' <<< "$out" && grep -qx 'bash tests/demo_test.sh' <<< "$out" && ! grep -q run_all <<< "$out"; }
 scope_merge() { local d; d=$(tmpd)
   ( cd "$d" && git init -q -b main && echo a > README.md && echo x > x.py \

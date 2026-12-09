@@ -5,7 +5,7 @@
 #   F  fork and join of a ticket's uncommitted work; committed, staged and ignored work of the fork (T8)
 #   G  join of a fork graded by a PASS run (TJ)
 #   O  done and join do not over-refuse; user symlinks; the branch, permission bits, literal names (repositories r5-r14)
-#   C  a closed plan is closed for its ticket checkout and its forks; a fork runs under its origin's approval
+#   C  a fork runs under its origin's approval
 #   B  wt.py new: the base it cuts from, branch names, nothing left behind by a failed add, no .git/config write
 #   L  done and join against the run locks
 # Run: bash concord/tests/worktree_test.sh [N|F|G|O|C|B|L]...   (no key = every section; exit 0 = all passed)
@@ -515,30 +515,6 @@ $WT done T14 --repo "$T/r14" > "$T/d14.txt" 2>&1; RD14=$?
 fi
 
 if sel C; then
-echo "== a closed plan is closed for its ticket checkout and its forks, not for a sibling ticket"
-$WT new TCA --repo "$M" --no-fetch --base main > /dev/null 2>&1; WCA="$M/.claude/worktrees/TCA"
-$WT new TCB --repo "$M" --no-fetch --base main > /dev/null 2>&1; WCB="$M/.claude/worktrees/TCB"
-for w in "$WCA" "$WCB"; do plan "$w"; mv "$w/PLAN_T.md" "$w/PLAN_C.md"; done
-approve PLAN_C.md "$WCA"; approve PLAN_C.md "$WCB"       # each ticket has its own approval
-$DP --report --plan PLAN_C.md --repo "$WCA" > "$T/c1.txt" 2>&1 || setup_failed "--report in TCA" "$T/c1.txt"
-$DP --begin 1 --label implementer --plan PLAN_C.md --repo "$WCB" > "$T/c2.txt" 2>&1; RCB=$?; [ $RCB -eq 0 ] && $DP --abort last --repo "$WCB" > /dev/null 2>&1
-$DP --begin 1 --label implementer --plan PLAN_C.md --repo "$WCA" > "$T/c3.txt" 2>&1; RCA=$?
-$WT fork TCA 1 --repo "$WCA" > /dev/null 2>&1; FCA="$M/.claude/worktrees/TCA-p1"
-$DP --begin 1 --label implementer --plan PLAN_C.md --repo "$FCA" > "$T/c4.txt" 2>&1; RCF=$?
-[ $RCB -eq 0 ] && [ $RCA -eq 10 ] && [ $RCF -eq 10 ] \
-  && ok "after --report in one ticket checkout: its --begin and its fork's exit 10; a sibling ticket checkout's --begin starts" \
-  || { bad "report closure scope: sibling rc=$RCB, same checkout rc=$RCA, fork rc=$RCF"; tail -2 "$T/c2.txt"; }
-# 3.0.3 and earlier keyed a closure by the plan alone: such an entry still closes that plan, in every checkout
-plan "$WCB"; mv "$WCB/PLAN_T.md" "$WCB/PLAN_L.md"; approve PLAN_L.md "$WCB"
-python3 - "$M/.git/concord/drift.json" <<'EOF' || setup_failed "legacy closure entry"
-import json, sys, time
-p = sys.argv[1]; d = json.load(open(p)); d.setdefault("reports", {})["PLAN_L.md"] = time.time(); json.dump(d, open(p, "w"))
-EOF
-$DP --begin 1 --label implementer --plan PLAN_L.md --repo "$WCB" > "$T/c5.txt" 2>&1; RCL=$?
-[ $RCL -eq 10 ] \
-  && ok "a closure recorded by 3.0.3 (keyed by the plan alone) still closes the plan: --begin exits 10" \
-  || { bad "legacy closure ignored rc=$RCL"; [ $RCL -eq 0 ] && $DP --abort last --repo "$WCB" > /dev/null 2>&1; tail -2 "$T/c5.txt"; }
-git -C "$M" worktree remove --force "$FCA" > /dev/null 2>&1
 echo "== a wt.py fork runs under its origin's approval and records its origin's ticket"
 $WT new TFK --repo "$M" --no-fetch --base main > /dev/null 2>&1; WFK="$M/.claude/worktrees/TFK"
 plan "$WFK"; approve PLAN_T.md "$WFK"

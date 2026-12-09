@@ -81,7 +81,7 @@ echo "== 4 --report: the test report for the Dev Acceptance Test (2026-11-15, ki
 H="$T/h"; mkdir -p "$H/tests"
 ( set -e; cd "$H"; git init -q
   printf 'x = 1\n' > a.py; printf 'echo old\n' > tests/a_test.sh; git add -A; git commit -qm init
-  printf '# Plan\nTier: M\nSize: ~10 lines\nTests: +1/−0 lines, net ≤ +1\nETA: 30 min\n\n## Open questions\n- Q1 which name to show\n
+  printf '# Plan\nTier: M\n\n## Open questions\n- Q1 which name to show\n
 ## Test plan (behavior ledger)\n| Behavior | Existing tests | Action | Home |\n|---|---|---|---|\n| marker-behavior-row | none | ADD | tests/a_test.sh |
 \n## Phase 1 - change a\nExecutor: deepseek-flash\nFiles: a.py, tests/a_test.sh\nAcceptance:\n- `grep -q 2 a.py`\n- `grep -q NEVER a.py`\n' > PLAN_rep.md
 ) || setup_failed "the repository"
@@ -120,20 +120,15 @@ grep -qE '^plan revision: 1 \([0-9a-f]{12}\)$' "$T/r1.txt" && [ -n "$CAND" ] \
 sec "Test plan" | grep -qF "marker-behavior-row" && ! sec "Test plan" | grep -qF "marker-live-edit" \
   && ok "4.4 the Test plan is the approved revision's, not an unapproved edit of the plan on disk" || { bad "4.4 test plan"; sec "Test plan"; }
 sec "Test lines" | grep -qF "| tests/a_test.sh | 2 | 0 |" && ! sec "Test lines" | grep -qF "| a.py |" \
-  && sec "Test lines" | grep -F "+2 -0" | grep -qF "+1/−0 lines, net ≤ +1" \
-  && ok "4.5 test lines: test files only, the actual total beside the plan's Tests: estimate, which fails nothing though the actual is above it" || { bad "4.5 test lines"; sec "Test lines"; }
+  && sec "Test lines" | grep -qxF "Total: +2 -0 lines" \
+  && ok "4.5 test lines: test files only, and their total" || { bad "4.5 test lines"; sec "Test lines"; }
 sec Review | grep -qF "| r1 | opus55 | 0 | 0 | 1 | 1 |" && ok "4.6 review row: BLOCKER/HIGH/MEDIUM/NOTE per reviewer and run" || { bad "4.6 review"; sec Review; }
 O=$(sec "Open items for the DAT")
 echo "$O" | grep -qF "medium-thing" && echo "$O" | grep -qF "note-thing" \
   && echo "$O" | grep -qF "Q1 which name to show" \
   && ok "4.7 open items: open and note findings, open questions" || { bad "4.7 open items"; echo "$O"; }
-grep -Eq '^Elapsed [0-9]+ min against ETA 30 min \(plan\)' "$REP" && grep -q '^Concurrency: 1.00' "$REP" \
-  && ok "4.8 time against the plan's ETA; concurrency of one run" || { bad "4.8 time"; sec Time; }
-python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert [t for t in d["tickets"].values() if t["checkout"] == sys.argv[2]][0].get("reported")' "$H/.git/concord/drift.json" "$H" 2>/dev/null \
-  && $DP --drift --plan PLAN_rep.md --repo "$H" 2>&1 | grep -q "DRIFT OFF" && ok "4.9 the report stops the drift clock" || bad "4.9 drift still on"
-python3 -I -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); [t for t in d["tickets"].values() if t["checkout"] == sys.argv[2]][0]["estimate"] = 12; json.dump(d,open(p,"w"))' "$H/.git/concord/drift.json" "$H"
-$DP --report --plan PLAN_rep.md --repo "$H" > /dev/null 2>&1
-grep -Eq '^Elapsed [0-9]+ min against ETA 12 min \(computed\)' "$REP" && ok "4.10 a stored estimate is the ETA the report uses" || { bad "4.10"; grep '^Elapsed' "$REP"; }
+grep -Eq "^Elapsed [0-9]+ min, from the first run's start to the last run's end" "$REP" && grep -q '^Concurrency: 1.00' "$REP" \
+  && ok "4.8 time: the span of the plan's runs; concurrency of one run" || { bad "4.8 time"; sec Time; }
 git -C "$H" commit -qam pr && P7=$(git -C "$H" rev-parse HEAD) && git -C "$H" checkout -qb other HEAD~1 && echo s > "$H/s.txt" && git -C "$H" add s.txt \
   && git -C "$H" commit -qm other && P20=$(git -C "$H" rev-parse HEAD) && git -C "$H" checkout -q - && git -C "$H" merge -q --no-edit other   # PR 20 comes in with main
 for x in "7 $P7 pr-thing" "20 $P20 other-thing"; do read -r n h p <<< "$x"; mkdir -p "$H/.git/concord/pr$n-a"; printf '{"kind": "pr-review", "pr": %s, "head": "%s"}' "$n" "$h" > "$H/.git/concord/pr$n-a/meta.json"
