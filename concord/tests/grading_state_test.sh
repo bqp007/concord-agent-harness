@@ -1,6 +1,7 @@
 #!/bin/bash
 # concord.py candidate, grading and scope state: the paths a plan declares stay inside the checkout; the candidate holds
-# a skip-worktree file's change; a pinned grading input inside a linked folder is the pinned one in every grading copy;
+# a skip-worktree file's change; a retry may put a grading file back; a pinned grading input inside a linked folder is
+# the pinned one in every grading copy; a link on the way to a grading file is a grading file;
 # a plan the run may not write and changed refuses PASS until it is put back; a deleted bytecode cache is build output
 # like a new one, and an ignored one is not protected by a secret-like name; the run size runs from the start tree to the
 # candidate.
@@ -59,6 +60,11 @@ stdrepo r03b; begin; echo 'x = 2' > "$R/a.py"; end; $DP --verdict last FAIL --ca
 echo 'exit 0' >> "$R/tests/t.sh"; begin; echo 'x = 22' > "$R/a.py"; end; verdict; RC=$?
 [ $RC -eq 0 ] && ok "a grading file the planner changed between attempts, which no attempt's record names, does not block the next attempt's PASS" \
   || { bad "planner's test fix between attempts: PASS rc=$RC"; tail -2 "$T/v.txt"; }
+stdrepo r03c; begin; echo 'x = 2' > "$R/a.py"; echo 'exit 0' >> "$R/tests/t.sh"; end; verdict; RC1=$?; cp "$T/v.txt" "$T/v1.txt"
+$DP --verdict last FAIL --cause EXECUTOR --repo "$R" > /dev/null 2>&1; begin; git -C "$R" checkout -q tests/t.sh; end; verdict; RC=$?
+[ $RC1 -eq 7 ] && grep -qF tests/t.sh "$T/v1.txt" && [ $RC -eq 0 ] \
+  && ok "an attempt that changed the grading file is refused (exit 7); the next attempt, which puts it back, can PASS" \
+  || { bad "grading file put back by a retry: PASS rc=$RC1, then rc=$RC"; tail -2 "$T/v1.txt" "$T/v.txt"; }
 
 echo "== a pinned grading input inside a linked folder"
 newrepo r04 'grep -q 2 a.py && grep -q gold data/golden.txt' 'a.py' 'data/golden.txt'
@@ -70,6 +76,14 @@ printf 'lead\n' > "$T/shared4/golden.txt"; verdict; RC=$?
 [ $RC -eq 7 ] && [ "$(meta verdict)" = None ] \
   && ok "--grade runs on the pinned input, not the live one in the linked folder; PASS stays refused (exit 7) once the live file is back" \
   || { bad "linked pinned input: grade said '$GA', then PASS rc=$RC"; cat "$T/v.txt"; }
+
+echo "== a link on the way to a grading file"
+newrepo r04b 'grep -q 2 a.py && sh tests/unit/t.sh' 'a.py' 'tests/unit/t.sh'
+( cd "$R" && mkdir spec && printf 'grep -q 3 a.py\n' > spec/t.sh && ln -s ../spec tests/unit && git add -A && git commit -qm link ) || setup_failed "r04b link"
+begin; echo 'x = 2' > "$R/a.py"; mkdir "$R/fake"; printf 'true\n' > "$R/fake/t.sh"; rm "$R/tests/unit"; ln -s ../fake "$R/tests/unit"; end; verdict; RC=$?
+[ $RC -eq 7 ] && grep -qF tests/unit "$T/v.txt" \
+  && ok "a run that points the folder link on the way to a grading file at another test is refused (exit 7), naming the link" \
+  || { bad "retargeted folder link: PASS rc=$RC"; tail -3 "$T/v.txt"; }
 
 echo "== a plan the run may not write and changed"
 stdrepo r13b; printf 'PLAN_*.md\n' >> "$R/.gitignore"; git -C "$R" commit -qam ignore

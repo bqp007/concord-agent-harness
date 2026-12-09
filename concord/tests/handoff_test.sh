@@ -218,7 +218,7 @@ echo "== 8 resume: a PASS holds for the requirements it graded; a revision that 
 H8="$T/h8"; mkdir -p "$H8"
 ( set -e; cd "$H8"; git init -q
   printf 'x = 1\n' > a.py; printf 'y = 1\n' > b.py; printf 'z = 1\n' > c.py; printf '.claude/\n' > .gitignore; git add -A; git commit -qm init
-  printf '# Plan\nTier: M\nSize: ~40 lines\nETA: 30 min\n\n## Phase 1 - change a\nExecutor: planner\nFiles: a.py\nAcceptance:\n- `grep -q 2 a.py`\n\n## Phase 2 - change b\nExecutor: planner\nFiles: b.py\nAcceptance:\n- `grep -q 2 b.py`\n\n## Phase 3 - change c\nExecutor: planner\nFiles: c.py\nAcceptance:\n- `grep -q 2 c.py`\n\n## Phase 4 - add d\nExecutor: planner\nFiles: d.py\nAcceptance:\n- `test -f d.py`\n\n## Phase 5 - add e\nExecutor: planner\nKeep e.py to one line.\nFiles: e.py\nAcceptance:\n- `test -f e.py`\n' > PLAN_r.md ) || setup_failed "repo 8"
+  printf '# Plan\nTier: M\nSize: ~40 lines\nETA: 30 min\n\n## Phase 1 - change a\nExecutor: planner\nFiles: a.py\nAcceptance:\n- `grep -q 2 a.py`\n\n## Phase 2 - change b\nExecutor: planner\nFiles: b.py\nAcceptance:\n- `grep -q 2 b.py`\n\n- `grep -q 3 b.py`\n\n## Phase 3 - change c\nExecutor: planner\nFiles: c.py\nAcceptance:\n- `grep -q 2 c.py`\n\n## Phase 4 - add d\nExecutor: planner\nFiles: d.py\nAcceptance:\n- `test -f d.py`\n\n## Phase 5 - add e\nExecutor: planner\nKeep e.py to one line.\nFiles: e.py\nAcceptance:\n- `test -f e.py`\n' > PLAN_r.md ) || setup_failed "repo 8"
 $DP --phases --plan PLAN_r.md --repo "$H8" > "$T/ph8.txt" 2>&1; RC=$?
 [ $RC -eq 11 ] && grep -qxF "phase 1: NOT RUN" "$T/ph8.txt" && grep -q "^NOTE:" "$T/ph8.txt" \
   && ok "8.1 --phases on a plan nobody approved says so and exits 11" || { bad "8.1 unapproved plan rc=$RC"; cat "$T/ph8.txt"; }
@@ -230,7 +230,7 @@ p8(){ RID8=""   # a planner run of phase $1 that writes $3 into $2 and passes
   { $DP --end "$RID8" --repo "$H8" > "$T/e8.txt" 2>&1 && $DP --verdict "$RID8" PASS --repo "$H8" > "$T/v8.txt" 2>&1; } \
     || { echo "setup failed: planner run of phase $1"; cat "$T/e8.txt" "$T/v8.txt"; exit 1; }; }
 p8 1 a.py "x = 2"; P81=$RID8; p8 2 b.py "y = 2"; P82=$RID8; p8 3 c.py "z = 2"; P80=$RID8; p8 5 e.py "w = 1"; P85=$RID8
-perl -0pi -e 's/Executor: planner\nFiles: a\.py/Executor: implementer\nSize: ~1 lines\nNotes:\n- a.py:1-1 - the line to change\nFiles: a.py/; s/grep -q 2 b\.py/grep -q 3 b.py/; s/grep -q 2 c\.py/grep -q 3 c.py/; s/one line\./two lines./' "$H8/PLAN_r.md"
+perl -0pi -e 's/Executor: planner\nFiles: a\.py/Executor: implementer\nSize: ~1 lines\nNotes:\n- a.py:1-1 - the line to change\nFiles: a.py/; s/(grep -q 2 b\.py`\n)\n/$1/; s/grep -q 2 c\.py/grep -q 3 c.py/; s/one line\./two lines./' "$H8/PLAN_r.md"
 $DP --phases --plan PLAN_r.md --repo "$H8" > "$T/ph8.txt" 2>&1; RC=$?
 [ $RC -eq 11 ] && grep -qxF "phase 2: PASS (run $P82, revision 1)" "$T/ph8.txt" && grep -q "^NOTE:" "$T/ph8.txt" \
   && ok "8.2 before its APPROVE, a revision is not read: --phases gives revision 1's states, says so and exits 11" || { bad "8.2 unapproved revision rc=$RC"; cat "$T/ph8.txt"; }
@@ -242,7 +242,7 @@ $DP --phases --plan PLAN_r.md --repo "$H8" > "$T/ph8.txt" 2>&1; RC=$?
 [ $RC -eq 0 ] && grep -qxF "phase 1: PASS (run $P81, revision 1)" "$T/ph8.txt" \
   && ok "8.3 a phase whose new revision changed only its Executor:, Size: and Notes: keeps its PASS; an aborted run since does not count" || { bad "8.3 unchanged requirements rc=$RC"; cat "$T/ph8.txt"; }
 line "phase 2: CHANGED" "$P82" "$T/ph8.txt" \
-  && ok "8.4 a phase whose acceptance changed after its PASS reads CHANGED, not PASS" || { bad "8.4 changed acceptance"; cat "$T/ph8.txt"; }
+  && ok "8.4 a phase whose acceptance changed after its PASS reads CHANGED, not PASS: joining a list that a blank line split adds a command" || { bad "8.4 changed acceptance"; cat "$T/ph8.txt"; }
 line "phase 5: CHANGED" "$P85" "$T/ph8.txt" \
   && ok "8.5 a requirement line below the Executor: line is part of what the PASS graded" || { bad "8.5 line after Executor:"; cat "$T/ph8.txt"; }
 grep -qxF "phase 3: PASS (run $P83, revision 2)" "$T/ph8.txt" && grep -qxF "phase 4: NOT RUN" "$T/ph8.txt" \

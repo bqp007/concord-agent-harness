@@ -32,7 +32,9 @@ $DP --restore "$RID" --repo "$R" > "$T/rs.txt" 2>&1
 newrepo; printf '# Plan\n## Phase 1 - change a\nExecutor: deepseek-flash\nFiles: a.py\nFollow-through: docs/**, **/CMakeLists.txt, *.md\nAcceptance:\n- `grep -q y a.py`\n' > "$R/PLAN_T.md"
 approve PLAN_T.md "$R"
 run 'echo y >> a.py; echo w >> b.py; rm c.py; echo "# edited" >> PLAN_T.md; mkdir -p docs lib; echo d > docs/new.md; echo b > lib/CMakeLists.txt; echo n > NOTES.md'
-line "OUT OF SCOPE (source):" "b.py" && ok "out-of-scope edit reported" || { bad "out of scope"; grep -i "scope" "$T/out.txt"; }
+$DP --review "$(rid)" --packet --repo "$R" > "$T/pk.txt" 2>&1
+line "OUT OF SCOPE (source):" "b.py" && grep -q '^run .*, files .*b\.py' "$T/pk.txt" \
+  && ok "out-of-scope edit reported, and the phase review reads it" || { bad "out of scope"; grep -i "scope" "$T/out.txt"; cat "$T/pk.txt"; }
 line "DELETED:" "c.py" && ok "deletion reported" || bad "deleted: $(grep '^DELETED' "$T/out.txt")"
 line "follow-through:" "docs/new.md" && line "follow-through:" "lib/CMakeLists.txt" && line "follow-through:" "NOTES.md" \
   && ! line "OUT OF SCOPE (source):" "docs/new.md" && $DP --verdict "$(rid)" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
@@ -55,7 +57,7 @@ from concordlib.executors import build_command
 problems = []
 for mode in ("readonly", "full"):
     cmd, env, _ = build_command("opencode", "/bin/true", "task", "contract", "opencode-go/x", mode, "30m",
-                                  Path(sys.argv[1]), {}, allow_edit=["a.py"])
+                                  Path(sys.argv[1]), {}, deny_edit=["PLAN.md"])
     perm = json.loads(env["OPENCODE_CONFIG_CONTENT"])["permission"]
     problems += [f"{mode}: {k}={perm.get(k)!r}" for k in ("execute", "task", "websearch") if perm.get(k) != "deny"]
     problems += [f"{mode}: env {k}={env.get(k)!r}" for k in ("OPENCODE_DISABLE_AUTOUPDATE", "OPENCODE_DISABLE_PROJECT_CONFIG")
@@ -63,9 +65,8 @@ for mode in ("readonly", "full"):
     if mode == "readonly":
         problems += [f"readonly: {k}={perm.get(k)!r}" for k in ("edit", "bash", "webfetch") if perm.get(k) != "deny"]
     else:
-        edit = perm.get("edit") if isinstance(perm.get("edit"), dict) else {}
-        if edit.get("*") != "deny" or edit.get("a.py") != "allow":
-            problems.append(f"{mode}: edit scope lost ({perm.get('edit')!r})")
+        if list((perm.get("edit") or {}).items()) != [("*", "allow"), ("PLAN.md", "deny")]:
+            problems.append(f"{mode}: edit rules lost ({perm.get('edit')!r})")
     if mode == "full" and (not isinstance(perm.get("bash"), dict) or perm["bash"].get("git push*") != "deny"
                            or perm["bash"].get("*") != "allow"):
         problems.append(f"full: bash deny rules lost ({perm.get('bash')!r})")
@@ -74,15 +75,6 @@ for mode in ("readonly", "full"):
     if perm.get("external_directory") != "deny":
         problems.append(f"{mode}: external_directory not denied")
 assert not problems, "; ".join(problems)
-EOF
-unit "OpenCode may edit what Files: and Follow-through: name, in a folder that does not exist yet too, and nothing else" "$T" <<'EOF'
-import sys
-from pathlib import Path
-from concordlib.plan import parse_files
-from concordlib.tree import edit_patterns
-repo = Path(sys.argv[1]) / "no-docs-yet"; repo.mkdir()
-pats = edit_patterns(repo, parse_files("Files: a.py\nFollow-through: docs/**, **/CMakeLists.txt\n"))
-assert sorted(pats) == sorted(f for w in ("a.py", "docs/**", "**/CMakeLists.txt") for f in (w, str(repo / w))), pats
 EOF
 
 echo "== pi adapter (kit-pi): offline, own agent folder, session in the run, :thinking suffix, cost"

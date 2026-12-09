@@ -472,13 +472,18 @@ def phase_requirements(phase_text):
     return "\n".join(line.rstrip() for i, line in enumerate(lines) if i not in drop and line.strip())
 
 
+def phase_binding(phase_text):
+    """What an approval binds of a phase and a PASS of it stands for: its requirements (phase_requirements) with the
+    fields a run parses from it as field_block reads them (a blank line ends a field, which phase_requirements does
+    not see), in order."""
+    return [phase_requirements(phase_text)] + [field_block(phase_text, name) for name in PARSED_FIELDS]
+
+
 def approval_key(text):
-    """What an approval binds: the ticket record, the Test plan and each phase's requirements (phase_requirements) with
-    the fields a run parses from it as field_block reads them (a blank line ends a field, which phase_requirements does
-    not see), in order, read from the plan's approval text, so a plan and its plan read give one key. A plan text with
-    the key of the ticket's newest approved revision keeps that APPROVE (gates.keep_approval): an edit of the design
-    prose or of a phase's Executor:, Size:, After: or Notes: needs no new verdict."""
+    """What an approval binds: the ticket record, the Test plan and each phase's binding (phase_binding), read from the plan's
+    approval text, so a plan and its plan read give one key. A plan text with the key of the ticket's newest approved
+    revision keeps that APPROVE (gates.keep_approval): an edit of the design prose or of a phase's Executor:, Size:,
+    After: or Notes: needs no new verdict."""
     text = approval_text(text)
-    phases = [text[start:end] for _, start, end in phase_spans(text)]
     return [ticket_record(text), plan_section(text, "Test plan", fences=True),
-            [[phase_requirements(phase)] + [field_block(phase, name) for name in PARSED_FIELDS] for phase in phases]]
+            [phase_binding(text[start:end]) for _, start, end in phase_spans(text)]]
