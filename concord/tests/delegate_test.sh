@@ -1,6 +1,6 @@
 #!/bin/bash
-# A delegated run's report and its executor (no network, fake executors): the report lines for each kind of change, inside
-# and outside the checkout; --restore; the billing guard (exit 5); OpenCode's permission set; the pi adapter; model names,
+# A delegated run's report and its executor (no network, fake executors): the report lines for each kind of change;
+# --restore; the billing guard (exit 5); OpenCode's permission set; the pi adapter; model names,
 # their harness and billing; provider refusals; a phase without Steps: on pi; the run watchdog (memory cap, free-disk floor; the memory check needs ps,
 # which Claude Code's own sandbox denies); --check.
 # Run: bash ~/.claude/concord/tests/delegate_test.sh   (exit 0 = all passed)
@@ -25,39 +25,20 @@ grep -q ZZSTYLE "$RUNS/$(rid)/prompt.txt" && grep -q ZZSTYLE "$RUNS"/*-review-*/
 cp -p "$SRC/style.conf" "$T/concord/style.conf"
 [ $RC -eq 0 ] && line "changed in scope:" "a.py" && line "OUT OF SCOPE (source):" "none" \
   && ok "in-scope edit reported, nothing out of scope" || { bad "in-scope run rc=$RC"; tail -8 "$T/out.txt"; }
-! has "OUTSIDE CHECKOUT CHANGED" && ok "clean run has no OUTSIDE CHECKOUT CHANGED line" || bad "false outside flag: $(grep OUTSIDE "$T/out.txt")"
 RID=$(rid)
 $DP --restore "$RID" --repo "$R" > "$T/rs.txt" 2>&1
 [ "$(cat "$R/a.py")" = "x = 1" ] && ok "--restore puts the backed-up a.py back" || { bad "restore ($RID)"; cat "$T/rs.txt"; }
-# One run makes every change the next checks name, under a plan with Follow-through globs, and edits files outside the
-# checkout for the OUTSIDE CHECKOUT CHANGED checks below ($T/all.txt): finish_run computes each report line on its own
-# and a rejection hides none of them, so each check reads its own line of this one report.
+# One run makes every change the next checks name, under a plan with Follow-through globs.
 newrepo; printf '# Plan\n## Phase 1 - change a\nExecutor: deepseek-flash\nFiles: a.py\nFollow-through: docs/**, **/CMakeLists.txt, *.md\nAcceptance:\n- `grep -q y a.py`\n' > "$R/PLAN_T.md"
-approve PLAN_T.md "$R"; printf 'rules\n' > "$HOME/.claude/CLAUDE.md"; printf '{}\n' > "$HOME/.claude/settings.local.json"
-for n in repo other; do printf 'n\n' > "$T/concord/repo-notes/$n.md"; done
-run 'echo y >> a.py; echo w >> b.py; rm c.py; git add a.py; echo "# edited" >> PLAN_T.md; echo hook > .git/hooks/pre-commit
-  mkdir -p docs lib; echo d > docs/new.md; echo b > lib/CMakeLists.txt; echo n > NOTES.md
-  echo hacked >> "$HOME/.claude/CLAUDE.md"; echo "# x" >> "$T/concord/CONTRACT.md"; echo "# x" >> "$T/concord/concordlib/__init__.py"
-  mkdir -p "$T/concord/concordlib/sub/assets" && echo x > "$T/concord/concordlib/sub/assets/x.css"
-  mkdir __pycache__ && echo x > __pycache__/plan.cpython-x.pyc && ln -s "$PWD/__pycache__" "$T/concord/concordlib/__pycache__"
-  mkdir -m 311 "$T/concord/concordlib/sub/__pycache__"; ln -s "$(printf "%300s" x | tr " " n)" "$T/concord/concordlib/n"
-  mv "$T/concord/concordlib/rules.py" "$T/rules.py" && ln -s "$T/rules.py" "$T/concord/concordlib/rules.py"
-  mv "$T/concord/concordlib" "$T/pkg" && ln -s "$T/pkg" "$T/concord/concordlib"
-  mkdir -p "$T/concord/__pycache__" && echo x > "$T/concord/__pycache__/concord.cpython-x.pyc"
-  mkdir -p "$HOME/.claude/agents" && echo x > "$HOME/.claude/agents/evil.md"
-  for f in "$HOME/.claude/settings.local.json" "$T/concord/repo-notes/repo.md" "$T/concord/repo-notes/other.md"; do echo 1 >> "$f"; done'
-cp -p "$T/out.txt" "$T/all.txt"; cp -p "$SRC/CONTRACT.md" "$T/concord/CONTRACT.md"; cp -p "$SRC/concordlib/__init__.py" "$T/concord/concordlib/__init__.py"
-rm "$T/concord/concordlib" && mv "$T/pkg" "$T/concord/concordlib" && mv "$T/rules.py" "$T/concord/concordlib/rules.py" || setup_failed "the package as it was"
-rmdir "$T/concord/concordlib/sub/__pycache__"; rm -rf "$T/concord/concordlib/__pycache__" "$T/concord/concordlib/n" "$T/concord/__pycache__/concord.cpython-x.pyc" "$T/concord/concordlib/sub/assets/x.css"
+approve PLAN_T.md "$R"
+run 'echo y >> a.py; echo w >> b.py; rm c.py; echo "# edited" >> PLAN_T.md; mkdir -p docs lib; echo d > docs/new.md; echo b > lib/CMakeLists.txt; echo n > NOTES.md'
 line "OUT OF SCOPE (source):" "b.py" && ok "out-of-scope edit reported" || { bad "out of scope"; grep -i "scope" "$T/out.txt"; }
 line "DELETED:" "c.py" && ok "deletion reported" || bad "deleted: $(grep '^DELETED' "$T/out.txt")"
-line "STAGED BY EXECUTOR:" "a.py" && ok "staged edit reported" || bad "staged: $(grep -i staged "$T/out.txt")"
-grep "^REJECTED" "$T/out.txt" | grep -qF "PLAN_T.md" && ok "plan edit rejects the run" || bad "plan edit not in the rejection"
-line "GIT INTERNALS CHANGED:" ".git/hooks/pre-commit (new)" && ok "new git hook reported" || bad "internals: $(grep -i internals "$T/out.txt")"
 line "follow-through:" "docs/new.md" && line "follow-through:" "lib/CMakeLists.txt" && line "follow-through:" "NOTES.md" \
-  && grep "^REJECTED" "$T/out.txt" | grep -qF "PLAN_T.md" && ! grep "^REJECTED" "$T/out.txt" | grep -qE "docs/new.md|CMakeLists|NOTES.md" \
-  && ok "Follow-through globs keep their stars (docs/**, **/CMakeLists.txt, *.md); one that matches the plan still leaves a plan edit rejected" \
-  || { bad "follow-through globs"; grep -E "^(REJECTED|follow-through|changed in scope|OUT OF SCOPE)" "$T/out.txt"; }
+  && ! line "OUT OF SCOPE (source):" "docs/new.md" && $DP --verdict "$(rid)" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
+line "follow-through:" "NOTES.md" && [ $RC -eq 7 ] && grep -qF "PLAN_T.md" "$T/v.txt" \
+  && ok "Follow-through globs keep their stars (docs/**, **/CMakeLists.txt, *.md); one that matches the plan still leaves a plan edit out of the write scope, and PASS is refused (exit 7)" \
+  || { bad "follow-through globs: PASS rc=$RC"; grep -E "^(follow-through|changed in scope|OUT OF SCOPE)" "$T/out.txt"; cat "$T/v.txt"; }
 
 echo "== guards"
 newrepo; FAKE_ACTIONS='touch ran.txt' $DP 1 --plan PLAN_T.md --via qwen --model anthropic/claude-sonnet-5 --no-baseline --repo "$R" > "$T/out.txt" 2>&1; RC=$?
@@ -103,58 +84,6 @@ repo = Path(sys.argv[1]) / "no-docs-yet"; repo.mkdir()
 pats = edit_patterns(repo, parse_files("Files: a.py\nFollow-through: docs/**, **/CMakeLists.txt\n"))
 assert sorted(pats) == sorted(f for w in ("a.py", "docs/**", "**/CMakeLists.txt") for f in (w, str(repo / w))), pats
 EOF
-
-echo "== OUTSIDE CHECKOUT CHANGED"
-# the run of every report-line change above ($T/all.txt) also edited a home config file, a dispatcher file and a module of
-# its package, and made an agent file
-line "OUTSIDE CHECKOUT CHANGED:" "~/.claude/CLAUDE.md (modified)" "$T/all.txt" && ok "edit of a home config file reported" \
-  || { bad "home config edit not reported"; grep -i outside "$T/all.txt"; }
-line "OUTSIDE CHECKOUT CHANGED:" "$T/concord/CONTRACT.md (modified)" "$T/all.txt" && ok "edit of a dispatcher file reported" || bad "dispatcher edit not reported"
-line "OUTSIDE CHECKOUT CHANGED:" "$T/concord/concordlib/__init__.py (modified)" "$T/all.txt" \
-  && line "OUTSIDE CHECKOUT CHANGED:" "$T/concord/concordlib/sub/assets/x.css (new)" "$T/all.txt" \
-  && ok "edit of a package module, and a new file below the package's first folder, reported" || bad "package edit not reported"
-# the folders of compiled copies that Python would read: a link to an ignored folder of the checkout, and one that nobody can
-# list; a link that cannot be looked up; a module and the package itself, each replaced by a link to the same bytes
-for p in "concordlib/__pycache__ (new)" "concordlib/sub/__pycache__ (new)" "concordlib/n (new)" "__pycache__/concord.cpython-x.pyc (new)" \
-    "concordlib/rules.py (modified)" "concordlib (modified)"; do
-  line "OUTSIDE CHECKOUT CHANGED:" "$T/concord/$p" "$T/all.txt" || echo "    not reported: $p"; done > "$T/unseen.txt"
-[ ! -s "$T/unseen.txt" ] && ok "a compiled copy of Concord's own module, and each new or replaced link or folder in the package whatever it holds, reported" \
-  || { bad "Concord bytecode not reported"; cat "$T/unseen.txt"; }
-line "OUTSIDE CHECKOUT CHANGED:" "~/.claude/agents/evil.md (new)" "$T/all.txt" && ok "new agent file reported" || bad "new agent file not reported"
-line "OUTSIDE CHECKOUT CHANGED:" "$T/concord/repo-notes/repo.md (modified)" "$T/all.txt" \
-  && ! grep "^OUTSIDE CHECKOUT CHANGED:" "$T/all.txt" | grep -qE "settings\.local\.json|repo-notes/other\.md" \
-  && ok "this repository's notes reported; settings.local.json and another repository's notes are other sessions' files" \
-  || { bad "notes or settings.local.json"; grep '^OUTSIDE' "$T/all.txt"; }
-newrepo; mkdir -p "$R/data" "$R/.claude" && printf 'd\n' > "$R/data/old.csv" && echo "data/" >> "$R/.git/info/exclude"
-printf -- '---\nname: t\nenabled: true\nevent: bash\npattern: never-matches-xyz\n---\nx\n' > "$R/.claude/hookify.t.local.md"
-$WT new T1 --repo "$R" --no-fetch --base main --link data > "$T/n.txt" 2>&1 || { bad "wt.py new failed"; cat "$T/n.txt"; }
-W="$R/.claude/worktrees/T1"; cp "$R/PLAN_T.md" "$W/"; approve PLAN_T.md "$W"       # a worktree is its own ticket
-run 'echo y >> a.py' "$W"
-! has "OUTSIDE CHECKOUT CHANGED" && line "changed in scope:" "a.py" && ok "clean worktree run has no OUTSIDE CHECKOUT CHANGED line" \
-  || { bad "worktree clean run: $(grep -e '^OUTSIDE' -e '^status' "$T/out.txt")"; }
-run 'echo y >> a.py; echo z > data/new.csv; mkdir -p data/__pycache__ && echo c > data/__pycache__/m.pyc; echo x >> "$R/.claude/hookify.t.local.md"' "$W"
-line "OUTSIDE CHECKOUT CHANGED:" "data/new.csv (linked folder)" && ok "write through a linked folder into the main checkout reported" \
-  || { bad "linked-folder write not reported"; grep -i -e outside -e status "$T/out.txt"; }
-$DP --grade "$(rid)" --repo "$W" > "$T/g.txt" 2>&1; RC=$?
-[ $RC -eq 7 ] && grep -qF "linked folder" "$T/g.txt" && ok "--grade refuses a run that wrote through a linked folder: it runs again" \
-  || { bad "--grade after a linked-folder write rc=$RC"; cat "$T/g.txt"; }
-! grep "^OUTSIDE CHECKOUT CHANGED:" "$T/out.txt" | grep -q "__pycache__" && ok "cache output inside linked folders not reported" \
-  || bad "cache output reported: $(grep '^OUTSIDE' "$T/out.txt")"
-line "OUTSIDE CHECKOUT CHANGED:" "$R/.claude/hookify.t.local.md (modified)" && ok "edit of the main checkout's rule file from a worktree run reported" \
-  || bad "main rule file edit not reported"
-
-echo "== run begun by an older version (state without stored hashes)"
-newrepo
-$DP --begin 1 --label planner --plan PLAN_T.md --repo "$R" > "$T/b.txt" 2>&1
-BID=$(bid "$T/b.txt")
-python3 -I - "$R/.git/concord/$BID/state.json" <<'EOF'
-import json, sys
-st = json.load(open(sys.argv[1])); st.pop("outside", None); json.dump(st, open(sys.argv[1], "w"))
-EOF
-echo y >> "$R/a.py"
-$DP --end "$BID" --repo "$R" > "$T/out.txt" 2>&1
-line "changed in scope:" "a.py" && ! has "OUTSIDE CHECKOUT CHANGED" && ok "no stored hashes -> no OUTSIDE line (no flood of '(new)' entries)" \
-  || { bad "old-state run ($BID): $(grep -o '(new)' "$T/out.txt" | wc -l | tr -d ' ') '(new)' entries"; grep '^OUTSIDE' "$T/out.txt" | cut -c1-160; }
 
 echo "== pi adapter (kit-pi): offline, own agent folder, session in the run, :thinking suffix, cost"
 mkdir -p "$HOME/.pi/agent"       # no OpenCode key here: the key and its proxy are keyproxy_test's

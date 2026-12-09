@@ -3,7 +3,7 @@
 
 Usage:
   concord.py [MODEL] PHASE [--plan PLAN.md] [--via EXECUTOR] [--model ID]
-              [--wall 30m] [--repo DIR] [--extra TEXT] [--no-ignored] [--no-baseline] [--force] [--dry-run]
+              [--wall 30m] [--repo DIR] [--extra TEXT] [--no-ignored] [--no-baseline] [--dry-run]
               [--user-approved QUOTE]
   concord.py --lint PHASE [--plan PLAN.md] [--repo DIR]                   # zero-token pre-flight: ACCEPTANCE CONFLICT and PLAN LINT lines;
                                               # writes the plan read for the plan-verifier and prints PLAN-READ: <path>
@@ -38,8 +38,6 @@ Usage:
   concord.py --list | --check
   concord.py --show RUN_ID|last [--repo DIR]
   concord.py --restore RUN_ID|last [--repo DIR]
-  concord.py --mutate RUN_ID|last [--max 10] [--repo DIR]      # opt-in: mutants of the run's own lines, in a
-                                              # copy of its candidate; a check off its expected result stops it
 
 MODEL is a name from models.conf ("deepseek pro", "kimi-k3", "glm 5.3"), a raw provider/model ID,
 or an executor name (qwen, opencode, pi, dsh, kimi). Without MODEL, the phase's `Executor:` line
@@ -53,26 +51,25 @@ holds a Claude family word (claude, anthropic, sonnet, opus, haiku) on another h
 started without an explicit model. It cannot see which provider or account a harness routes an id to.
 
 The script grades the work and leaves the judgment to the planner. It snapshots the working tree (including
-gitignored paths), hashes the plan, runs the CLI in the repo root, and reports the in-scope changes and what rejects
-the run: changes outside the phase's write scope, its `Files:` and `Follow-through:` lists (source counted; build and
-cache output listed separately), deletions, index changes, git hooks/config edits, branch or HEAD movement, and an
-edit to the plan file. On OpenCode the write scope is enforced through its edit permission rules; elsewhere it is
-advisory. A run it does not reject gets a candidate, the checkout's tree, and its acceptance commands run on a grading
-copy of that tree against each command's expected result (exit 0, or a failing test for one marked `(fails until`).
-The planner reads the diff and those results, records the verdict with --verdict (a PASS is refused while a result is
-not the expected one or the checkout no longer holds the graded candidate and state) and names a FAIL's cause.
-Before the executor starts, the acceptance commands run once on a grading copy of the untouched tree (red run): a
-phase whose acceptance already passes is not run (exit 6), because its tests do not test it.
+gitignored paths), hashes the plan, runs the CLI in the repo root, and reports the in-scope changes and the changes
+outside the phase's write scope, its `Files:` and `Follow-through:` lists (source counted; build and cache output
+listed separately), and deletions. On OpenCode the write scope is enforced through its edit permission rules; elsewhere
+it is advisory. The run gets a candidate, the checkout's tree, and its acceptance commands run on a grading copy of
+that tree against each command's expected result (exit 0, or a failing test for one marked `(fails until`). The
+planner reads the diff and those results, records the verdict with --verdict (a PASS is refused while a result is not
+the expected one, a grading file or the plan changed outside the phase's write scope, or the checkout no longer holds
+the graded candidate) and names a FAIL's cause. Before the executor starts, the acceptance commands run once on a
+grading copy of the untouched tree (red run): one that already passes is warned about (BASELINE WARNING), because its
+tests do not test the phase.
 Exit codes: 1 --pr-status short of REVIEWED, --plan-verdict REVISE, a partial --restore, --fork-graded with no run or no
 PASS for the fork, a --suite that lists a broken or lost old test; 2 usage, plan, lock or run state (a declared
 path that leaves the checkout, a lock that cannot be read, --grade or --restore beside a live run, a run id that does
-not fit the command, a verifier or review answer that does not hold one answer, a closed or empty PR, --mutate of a run
-with no candidate, a --suite that cannot run); 3 a Claude model on the run path,
+not fit the command, a verifier or review answer that does not hold one answer, a closed or empty PR, a --suite that
+cannot run); 3 a Claude model on the run path,
 a tool (git, gh) missing or failing, a model review that ended with no usable answer, --check with a required tool
-missing; 4 unknown model (--fork-graded: a run in the fork or --dest is open); 5 billing guard; 6 baseline; 7 PASS
-refused (an acceptance result missing or not the expected one, a rejected run, a checkout that no longer holds the
-graded candidate, its grading files or the state it was graded in), or --grade refused (the checkout differs from the
-run's start outside its write scope); 8 PR review-round cap; 9 provider refusal; 10 attempt cap (three attempts
+missing; 4 unknown model (--fork-graded: a run in the fork or --dest is open); 5 billing guard; 7 PASS
+refused (an acceptance result missing or not the expected one, a grading file or the plan changed outside the phase's
+write scope, a checkout that no longer holds the graded candidate), or --grade refused (the run's trees are gone); 8 PR review-round cap; 9 provider refusal; 10 attempt cap (three attempts
 of the phase since its last PASS); 11 plan text that no plan-verifier APPROVE covers (an edit outside the ticket
 record, the Test plan and the phases' requirements keeps one), or the approved revision's plan read gone,
 unreadable or changed after it;
@@ -96,7 +93,7 @@ HERE = Path(__file__).resolve().parent
 if sys.path[:1] != [str(HERE)]:
     sys.path.insert(0, str(HERE))
 # Concord caches no bytecode of its own: a file in __pycache__/ or concordlib/__pycache__/, which Python would run in
-# place of the module, is never its own, and the tamper watch (outside_files) hashes it.
+# place of the module, is never its own.
 sys.dont_write_bytecode = True
 from concordlib.plan import phase_key
 from concordlib.base import _rel_files, die, keep_git_layout, load_conf, load_models, phase_arg, repo_root
@@ -277,16 +274,15 @@ def run_options(parser):
     parser.add_argument("--extra", help="extra instructions, e.g. feedback for a retry (use --extra=TEXT)")
     parser.add_argument("--no-ignored", action="store_true", help="do not monitor gitignored paths")
     parser.add_argument("--no-sandbox", action="store_true",
-                        help="launch the opencode executor without sandbox-exec (also CONCORD_NO_SANDBOX=1, "
-                             "opencode.sandbox = no)")
+                        help="launch the opencode or pi executor without sandbox-exec (also CONCORD_NO_SANDBOX=1, "
+                             "<executor>.sandbox = no in executors.conf)")
     parser.add_argument("--no-baseline", action="store_true",
                         help="skip the pre-run acceptance check (red run); the Characterize: commands still run "
                              "before the change, and the report lists the skip under Overrides")
     parser.add_argument("--force", action="store_true",
-                        help="run the executor even when acceptance already passes before the change; with "
-                             "--verdict PASS, record the PASS anyway as PASS (forced) over any refusal: an acceptance "
-                             "result missing or not the expected one, a rejected run, a post-run command that changed "
-                             "the tree, or a checkout that no longer holds the graded candidate")
+                        help="with --verdict PASS, record the PASS anyway as PASS (forced) over any refusal: an "
+                             "acceptance result missing or not the expected one, a grading file or the plan changed "
+                             "outside the phase's write scope, or a checkout that no longer holds the graded candidate")
     parser.add_argument("--user-approved", metavar="QUOTE",
                         help="the user's words: they lift the attempt cap (exit 10) or the PR review-round cap (exit 8) "
                              "and, with --review-pr --exclude, waive an excluded file they name; they never open "
@@ -309,7 +305,7 @@ def plan_options(modes):
 
 
 def record_options(parser, modes):
-    """The life of a run: open, close, judge and grade it, join its fork, show, restore or mutate it."""
+    """The life of a run: open, close, judge and grade it, join its fork, show or restore it."""
     modes.add_argument("--begin", metavar="PHASE", type=phase_arg, help="open a session run (Claude implementer or planner)")
     parser.add_argument("--label", help="with --begin: executor label for the report (default: plan's Executor); "
                         "with --route: the ticket of a route that has no plan; beside --plan, a label whose routes the "
@@ -328,7 +324,7 @@ def record_options(parser, modes):
                         help="with --verdict: Claude-session tokens for this phase; 'auto' sums the repository's newest "
                              "session transcript since the previous verdict")
     modes.add_argument("--grade", metavar="RUN_ID", help="grade the current checkout for a reported run: record it as "
-                        "the candidate and re-run the run's acceptance commands on it (after a rejection or an edit)")
+                        "the candidate and re-run the run's acceptance commands on it (after an edit)")
     modes.add_argument("--fork-graded", action="store_true", help="wt.py join: whether the fork (--repo) has no open "
                         "run and is the candidate of its newest PASS run")
     parser.add_argument("--dest", metavar="DIR", help="with --fork-graded: the checkout the fork joins; the fork's "
@@ -337,16 +333,6 @@ def record_options(parser, modes):
                         "open runs and report the fork's grade, joining nothing (wt.py join --ungraded)")
     modes.add_argument("--show", metavar="RUN_ID")
     modes.add_argument("--restore", metavar="RUN_ID")
-    modes.add_argument("--mutate", metavar="RUN_ID",
-                        help="opt-in mutation testing of a reported run's own changed lines (Python, C/C++) in a "
-                             "grading copy of its candidate; each mutant stops at the first acceptance command whose "
-                             "exit code is not its expected result (126 or 127, or a red check that neither fails as "
-                             "a test does nor passes: invalid; a crash by a signal: killed)")
-    parser.add_argument("--max", type=int, default=10, help="with --mutate: sample at most N mutants (default 10)")
-    parser.add_argument("--mutants", metavar="FILE", help="with --mutate: a JSON list of planner-written mutants "
-                        "{id, file, old, new, occ?, check?, what?} to grade in a grading copy of the run's candidate")
-    parser.add_argument("--build", metavar="CMD", help="with --mutate (isolated): build command; it must configure and "
-                        "build from a clean copy (it runs before the acceptance); a mutant whose build fails is stillborn")
 
 
 def review_options(parser, modes):
@@ -408,8 +394,7 @@ MODES = {
     "grade": cmd_grade,
     "fork_graded": cmd_fork_graded,
     "show": cmd_show,
-    "restore": lambda args: import_module("concordlib.restore").cmd_restore(args),       # these two load on demand
-    "mutate": lambda args: import_module("concordlib.mutation").cmd_mutate(args),
+    "restore": lambda args: import_module("concordlib.restore").cmd_restore(args),       # loads on demand
     "review": lambda args: (cmd_review_packet if args.packet else cmd_review)(args),
     "review_record": cmd_review_record,
     "review_pr": cmd_review_pr,

@@ -90,8 +90,7 @@ touch "$T/release2"; wait $PF; F1=$?
   && ok "a run whose Follow-through overlaps the live run's Follow-through is refused, naming the shared pattern (exit 2)" \
   || { bad "follow-through lock rc=$F5"; tail -3 "$T/f5.txt"; }
 [ $F1 -eq 0 ] && ! grep -E "^(OUT OF SCOPE|DELETED)" "$T/f1.txt" | grep -qE "b.py|z.py" && grep -q "^diff size: 1 lines (+1 -0)" "$T/f1.txt" \
-  && ! grep -q "^REJECTED" "$T/f1.txt" \
-  && ok "the long run leaves the concurrent run's b.py, c.py and deleted z.py out of OUT OF SCOPE, DELETED, its diff size and its rejection" \
+  && ok "the long run leaves the concurrent run's b.py, c.py and deleted z.py out of OUT OF SCOPE, DELETED and its diff size" \
   || { bad "concurrent scope rc=$F1"; grep -iE "scope|deleted|acceptance|diff size" "$T/f1.txt"; }
 RF1=$(rid "$T/f1.txt"); printf 'z\n' > "$W1/z.py"
 $DP --verdict "$RF1" PASS --repo "$W1" > "$T/fv.txt" 2>&1; RV=$?
@@ -311,18 +310,12 @@ $WT join TJ 5 --repo "$WJ" > "$T/jd2.txt" 2>&1; RD2=$?
   && ok "the destination changed elsewhere: the joined result passes the run's acceptance and join applies it" \
   || { bad "join onto a changed destination rc=$RD2"; cat "$T/jd2.txt"; }
 rm -f "$WJ/other.txt" "$WJ/PLAN_K.md"; git -C "$WJ" checkout -q -- a.py
-# a grading file the tree does not hold (a link to a file outside it) changes after the PASS: the trees still match, and
-# join refuses to reuse the grade
+# a fork whose phase is graded by a grading file that is a link to a file outside the tree, joined with the destination's
+# state changing right after the apply (a git that writes into it once the change is applied): join keeps the fork and says
+# the change is applied but not graded
 mkdir -p "$T/shared" "$WJ/tests"; printf 'grep -q y a.py\n' > "$T/shared/check.sh"; ln -s "$T/shared/check.sh" "$WJ/tests/check.sh"
 printf '# Plan\n## Test plan\n| Behavior | Existing tests | Action | Home |\n|---|---|---|---|\n| a | check | KEEP | tests/check.sh |\n## Phase 1 - change a\nExecutor: deepseek-flash\nFiles: a.py\nAcceptance:\n- `sh tests/check.sh`\n' > "$WJ/PLAN_P.md"
-gradefork 8 'echo y >> a.py' PLAN_P.md; printf 'exit 1\n' > "$T/shared/check.sh"
-$WT join TJ 8 --repo "$WJ" > "$T/jp.txt" 2>&1; RP=$?
-[ $RP -ne 0 ] && [ -d "$FJ" ] && [ "$(cat "$WJ/a.py")" = "$A0" ] && grep -qF "tests/check.sh" "$T/jp.txt" \
-  && ok "a pinned grading file changes after the PASS while the trees still match: join refuses to reuse the grade, nothing applied, the fork kept" \
-  || { bad "join reused a grade whose pinned grading file changed rc=$RP"; cat "$T/jp.txt"; }
-# the grading file put back, the same fork's join reaches the apply, and the destination changes right after it (a git
-# that writes into it once the change is applied): join keeps the fork and says the change is applied but not graded
-printf 'grep -q y a.py\n' > "$T/shared/check.sh"
+gradefork 8 'echo y >> a.py' PLAN_P.md
 mkdir -p "$T/gitwrap"; printf '#!/bin/sh\n"%s" "$@"; rc=$?\n[ "$3 $4" = "apply --binary" ] && touch "$2/late.txt"\nexit $rc\n' "$(command -v git)" > "$T/gitwrap/git"; chmod +x "$T/gitwrap/git"
 PATH="$T/gitwrap:$PATH" $WT join TJ 8 --repo "$WJ" > "$T/jz.txt" 2>&1; RZ=$?
 [ $RZ -ne 0 ] && [ -d "$FJ" ] && [ "$(cat "$WJ/a.py")" != "$A0" ] && grep -qF "late.txt" "$T/jz.txt" && grep -qxF "applied: a.py" "$T/jz.txt" \

@@ -48,10 +48,12 @@ a = json.load(sys.stdin)
 print('Y' if any(x.endswith('sandbox-exec') for x in a) else 'N'); print(a[a.index('-f') + 1] if '-f' in a else '')" 2> /dev/null)"; }
 
 # The wrapper (and every check that needs it active) only applies where sandbox-exec can apply: not under a nested
-# Seatbelt, as inside the Claude Code sandbox. When inactive, sandbox_cmd falls back to the bare command by design,
-# so the wrapper-dependent checks SKIP (run the suite outside the sandbox to exercise them).
+# Seatbelt, as inside the Claude Code sandbox. lib.sh sets CONCORD_NO_SANDBOX=1 so the launches of the other suites run
+# unsandboxed; this suite unsets it, and where the wrapper cannot apply its dependent checks SKIP (run the suite outside
+# the sandbox to exercise them).
 SBX_ACTIVE=0
 if command -v sandbox-exec >/dev/null 2>&1 && sandbox-exec -p '(version 1)(allow default)' /usr/bin/true >/dev/null 2>&1; then SBX_ACTIVE=1; fi
+unset CONCORD_NO_SANDBOX
 
 if sel W; then echo "== W. dry-run command carries sandbox-exec; off-switches remove it"
 if [ "$SBX_ACTIVE" = 1 ]; then
@@ -79,6 +81,18 @@ dry
 [ "$(has_sbx)" = N ] && ok "W.5 executors.conf opencode.sandbox=no: not wrapped" || { bad "W.5 conf off-switch ignored"; cmdjson; }
 # restore conf
 sed -i.bak '/^opencode.sandbox = no/d' "$T/concord/executors.conf" 2>/dev/null
+# A sandbox that cannot start (here: no profile) refuses the launch, unless executors.conf turns it off by name.
+mv "$T/concord/opencode.sandbox.sb" "$T/sb.away"
+dry; RC=$?
+[ $RC -ne 0 ] && grep -qF "opencode.sandbox = no" "$T/out.txt" && ! grep -q '^cmd: ' "$T/out.txt" \
+  && ok "W.6 a sandbox that cannot start refuses the launch and names opencode.sandbox = no" || { bad "W.6 no profile: rc=$RC"; tail -2 "$T/out.txt"; }
+printf '\npi.sandbox = no\n' >> "$T/concord/executors.conf"
+dry --via pi --model opencode-go/x; RC=$?
+STATE=$(cat "$(dirname "$(sed -n 's/^prompt: //p' "$T/out.txt" | tail -1)")/sandbox.state" 2> /dev/null)
+[ $RC -eq 0 ] && [ "$(has_sbx)" = N ] && [ "$STATE" = "off (pi.sandbox = no)" ] \
+  && ok "W.7 pi.sandbox = no launches a pi run unsandboxed where the sandbox cannot start, and the run records why" \
+  || { bad "W.7 pi.sandbox = no: rc=$RC, sandbox.state '$STATE'"; tail -2 "$T/out.txt"; }
+sed -i.bak '/^pi.sandbox = no/d' "$T/concord/executors.conf"; mv "$T/sb.away" "$T/concord/opencode.sandbox.sb"
 fi
 
 if sel P; then echo "== P. generated profile text"
@@ -117,8 +131,12 @@ fi
 fi
 
 if sel S; then echo "== S. the run reports whether the sandbox is on"
-drykeep def
-grep -q '^sandbox: ' "$T/dry.def" && ok "S.1 dry-run reports the sandbox state" || { bad "S.1 no 'sandbox:' line"; grep -i sandbox "$T/dry.def" | head; }
+if [ "$SBX_ACTIVE" = 1 ]; then
+  drykeep def
+  grep -q '^sandbox: ' "$T/dry.def" && ok "S.1 dry-run reports the sandbox state" || { bad "S.1 no 'sandbox:' line"; grep -i sandbox "$T/dry.def" | head; }
+else
+  skp "S.1 wrapper inactive here (nested Seatbelt or no sandbox-exec); run outside the Claude Code sandbox"
+fi
 drykeep nos --no-sandbox
 grep -qE '^sandbox: off \(.*no-sandbox' "$T/dry.nos" && ok "S.2 --no-sandbox is reported as off, with the reason" || { bad "S.2 off-state not reported"; grep -i sandbox "$T/dry.nos" | head; }
 fi

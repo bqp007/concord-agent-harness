@@ -9,7 +9,7 @@
 
   <text x="20" y="60" class="step">4. Attempt 1: the executor fixes cart.py and edits README.md, outside Files:.</text>
   <text x="20" y="80">delegate: started 20261127-212821-freedeepseekflash-p2: free-deepseek-flash -&gt; qwen fake/m …</text>
-  <text x="20" y="100" class="fail">REJECTED (not graded): README.md (out of scope)</text>
+  <text x="20" y="100" class="fail">OUT OF SCOPE (source): README.md</text>
   <text x="20" y="120" class="fail">20261127-212821-freedeepseekflash-p2: verdict FAIL [EXECUTOR] (edited README.md outside Files)</text>
   <text x="20" y="148" class="step">7. Attempt 2: the executor edits only cart.py, so the failing test should now pass.</text>
   <text x="20" y="168">changed in scope: cart.py (+1 -1)</text>

@@ -53,7 +53,7 @@
   <rect x="642" y="262" width="160" height="74" rx="8" fill="#0B3D38" stroke="#2DD4BF" stroke-width="1.5"/>
   <text x="722" y="288" text-anchor="middle" class="t">Implement</text><text x="722" y="307" text-anchor="middle" class="s">bulky: cheap model</text><text x="722" y="324" text-anchor="middle" class="s">Files + Follow-through</text>
   <rect x="474" y="262" width="150" height="74" rx="8" fill="#2E1F5E" stroke="#A78BFA" stroke-width="1.5"/>
-  <text x="549" y="288" text-anchor="middle" class="t">Check</text><text x="549" y="307" text-anchor="middle" class="s">out of scope: rejected</text><text x="549" y="324" text-anchor="middle" class="s">follow-through listed</text>
+  <text x="549" y="288" text-anchor="middle" class="t">Check</text><text x="549" y="307" text-anchor="middle" class="s">out of scope: listed</text><text x="549" y="324" text-anchor="middle" class="s">follow-through listed</text>
   <rect x="276" y="262" width="180" height="74" rx="8" fill="#172554" stroke="#60A5FA" stroke-width="1.5"/>
   <text x="366" y="288" text-anchor="middle" class="t">Review</text><text x="366" y="307" text-anchor="middle" class="s">flash · Opus 5.5 by risk</text><text x="366" y="324" text-anchor="middle" class="s">high: both families</text>
   <rect x="148" y="262" width="110" height="74" rx="8" fill="#2E1F5E" stroke="#A78BFA" stroke-width="1.5"/>

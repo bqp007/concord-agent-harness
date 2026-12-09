@@ -418,8 +418,8 @@ def ledger_lock(root, key):
 @contextlib.contextmanager
 def meta_lock(meta_path, meta=None):
     """A run's meta.json lock. Inside it meta.json is read again (into `meta` in place when given, so the caller's copy
-    is current) and every change is written there with write_meta: a review entry, the verdict and the mutation
-    result of one run never overwrite each other. Take no ledger lock inside it."""
+    is current) and every change is written there with write_meta: a review entry and the verdict
+    of one run never overwrite each other. Take no ledger lock inside it."""
     meta_path = Path(meta_path)
     with file_lock(meta_path.with_name("meta.lock")):
         fresh = json.loads(meta_path.read_text())
@@ -512,7 +512,7 @@ def run_unfit(p, want):
         if not (p / "meta.json").exists() and not (p / "aborted").exists():
             return f"{p.name} has its report but no closing record (its close was cut): --abort {p.name} clears it"
         if not (p / "meta.json").exists() and want == "reported":
-            return f"{p.name} was refused before launch and has no closing record; --show {p.name} prints its report"
+            return f"{p.name} was aborted and has no closing record; --show {p.name} prints its report"
         return ""
     if not (p / "state.json").exists():
         return f"{p.name} has no state.json; was it started with --begin?"
