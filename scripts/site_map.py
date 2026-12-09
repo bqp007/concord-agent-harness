@@ -187,10 +187,12 @@ NODES = [
          source="concord/executors.conf",
          detail="In delegate mode a phase whose Executor: names a model from models.conf runs on an external "
                 "coding-agent CLI (OpenCode, pi, Qwen Code and others) under the shared executor contract. "
-                "Claude models never run there: they run as the implementer subagents. The write scope is "
-                "enforced during the run only on OpenCode, which also runs under a macOS sandbox profile.",
+                "Claude models never run there: they run as the implementer subagents. Files: is the planner's "
+                "estimate and binds no executor; OpenCode's edit tools may not write the plan or a grading file, "
+                "and OpenCode and pi run under a macOS sandbox profile.",
          reads="The run's snapshot of the approved plan and phase, with the repository notes prepended.",
-         writes="Files inside the phase's write scope; a change outside it is listed, and one to a grading file refuses PASS.",
+         writes="The files the change needs, its Files: first; a change outside them is listed for the review, and "
+                "one to a grading file or the plan refuses PASS.",
          never="Grades its own work: the dispatcher re-runs the acceptance on the candidate."),
     dict(id="flash", kind="judge", title="flash reviewer", sub="Another model family",
          source=f"{ADAPTER}/skills/review-change/gate.md",
