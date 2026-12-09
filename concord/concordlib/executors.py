@@ -16,7 +16,6 @@ import time
 import urllib.parse
 from pathlib import Path
 
-from .keyproxy import UPSTREAM
 from .plan import clean_executor_name
 from .rules import RESOURCE_RC
 from .base import HERE, PR_TIMEOUT, conf_flag, die, forget_git_layout, git, load_conf
@@ -284,6 +283,15 @@ def opencode_dirs():
 
 
 KEYPROXY = Path(__file__).with_name("keyproxy.py")      # run as a script in front of a pi command (build_command)
+
+
+def keyproxy_upstream():
+    """The key proxy's default upstream, imported only when a pi command needs it: keyproxy loads http.client and
+    http.server, about 40 ms of every dispatcher start."""
+    from .keyproxy import UPSTREAM
+    return UPSTREAM
+
+
 CHECK_TIMEOUT_S = 300          # per acceptance, baseline or characterization command (executors.conf: check_timeout)
 # A pi extension (build_command writes it into the run's agent folder): pi's bash tool has no default timeout, so a
 # call that names none gets check_timeout seconds, the limit of an acceptance command.
@@ -396,11 +404,10 @@ def render_profile(repo, run_dir, conf, deny=(), egress_port=None):
     return rendered
 
 
-def build_command(executor, binary, task, contract, model, mode, wall_text, run_dir, conf, allow_edit=None,
-                  repo=None, args=None, deny_edit=()):
-    """mode: full (edits + shell), readonly (lint: no edits, no shell).
-    allow_edit: OpenCode edit allow-patterns (from edit_patterns), [] for none; everything else is denied to the edit
-    tools. deny_edit: paths denied after them (the plan and the grading files)."""
+def build_command(executor, binary, task, contract, model, mode, wall_text, run_dir, conf, repo=None, args=None,
+                  deny_edit=()):
+    """mode: full (edits + shell), readonly (lint: no edits, no shell). deny_edit: the paths OpenCode's edit tools may
+    not write in full mode (the plan and the grading files); they may write every other file."""
     env = executor_env(executor, conf)
     combined = f"{contract}\n\n---\n\n{task}"
     if executor == "qwen":
@@ -414,11 +421,10 @@ def build_command(executor, binary, task, contract, model, mode, wall_text, run_
         else:
             bash_rules = {"*": "allow", **{p: "deny" for p in OPENCODE_BASH_DENY}}
             perm = {"bash": bash_rules, "webfetch": "deny", "external_directory": "deny"}
-            if allow_edit is not None:
-                # Last matching rule wins: catch-all deny first, then the phase's write scope, then the plan and the
-                # grading files, which an executor never writes even where its scope covers them (in_write_scope).
-                perm["edit"] = {"*": "deny", **{p: "allow" for p in allow_edit if p not in deny_edit},
-                                **{p: "deny" for p in deny_edit}}
+            if deny_edit:
+                # Last matching rule wins: everything first, then the plan and the grading files, which an executor
+                # never writes (in_write_scope). Files: is the planner's estimate, not a limit (CONTRACT.md).
+                perm["edit"] = {"*": "allow", **{p: "deny" for p in deny_edit}}
         perm.update(OPENCODE_ALWAYS_DENY)
         env["OPENCODE_CONFIG_CONTENT"] = json.dumps({"permission": perm})
         # Tool set stays the verified version; a repo's own opencode.json/.opencode plugins never load.
@@ -473,7 +479,7 @@ def build_command(executor, binary, task, contract, model, mode, wall_text, run_
             if env_key and not keyfile.is_file():
                 env["OPENCODE_API_KEY"] = env_key       # for the proxy, which reads it and removes it from pi's env
             cmd = [sys.executable, "-I", "-B", str(KEYPROXY), "--models", str(agent / "models.json"),
-                   "--upstream", conf.get("pi.upstream") or UPSTREAM, "--key-file", str(keyfile),
+                   "--upstream", conf.get("pi.upstream") or keyproxy_upstream(), "--key-file", str(keyfile),
                    "--port", str(port or 0), "--", *cmd]
     elif executor == "dsh":
         # Sandbox stays workspace-write; approval prompts are disabled so headless runs never stall.

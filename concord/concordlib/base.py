@@ -76,18 +76,18 @@ def load_models():
 
 # The git queries that only ask where a checkout and its git folders are. Their answers change only when a worktree or
 # repository is made, moved or removed (or its config or the GIT_* environment changes), so while one concord.py command
-# runs, run_git keeps a successful answer in GIT_LAYOUT, keyed by the folder's real path, the query and the GIT_*
-# environment, and answers a repeated query from it. GIT_LAYOUT is emptied whenever the command runs a git command
-# through run_git that does not only read (git_reads_only), when an executor, reviewer or plan command ends (run_process,
-# run_check) and when a test pause ends. The git commands concord.py starts outside run_git never make, move or remove a
-# worktree or repository. main() turns the cache on: a process that loads concord.py as a module keeps GIT_LAYOUT None
-# and asks git every time.
-GIT_LAYOUT_QUERIES = frozenset({
+# runs, run_git answers them from GIT_LAYOUT, keyed by the folder's real path and the GIT_* environment: the first
+# layout query of a folder asks git all of them in one call (GIT_LAYOUT_ALL prints one line per query, in their order).
+# GIT_LAYOUT is emptied whenever the command runs a git command through run_git that can change a layout
+# (changes_layout), when an executor, reviewer or plan command ends (run_process, run_check) and when a test pause ends.
+# The git commands concord.py starts outside run_git never make, move or remove a worktree or repository. main() turns
+# the cache on: a process that loads concord.py as a module keeps GIT_LAYOUT None and asks git every time.
+GIT_LAYOUT_QUERIES = (
     ("rev-parse", "--show-toplevel"), ("rev-parse", "--git-dir"), ("rev-parse", "--git-common-dir"),
     ("rev-parse", "--path-format=absolute", "--git-dir"), ("rev-parse", "--path-format=absolute", "--git-common-dir"),
-    ("rev-parse", "--path-format=absolute", "--git-path", "index")})
-GIT_READS = frozenset({"rev-parse", "cat-file", "ls-files", "ls-tree", "diff", "diff-tree", "diff-index", "show", "log",
-                       "status", "merge-base", "rev-list", "for-each-ref", "show-ref", "symbolic-ref"})
+    ("rev-parse", "--path-format=absolute", "--git-path", "index"))
+GIT_LAYOUT_ALL = ("rev-parse", "--show-toplevel", "--git-dir", "--git-common-dir", "--path-format=absolute", "--git-dir",
+                  "--git-common-dir", "--git-path", "index")
 GIT_LAYOUT = None
 
 
@@ -103,45 +103,51 @@ def forget_git_layout():
         GIT_LAYOUT.clear()
 
 
-def git_reads_only(args):
-    """True when the git command line `args` (what follows `git -C <folder>`) only reads: a subcommand of GIT_READS,
-    `config` asked for values, `remote` listed or asked for a URL, or `worktree list`."""
+def changes_layout(args):
+    """True when the git command line `args` (what follows `git -C <folder>`) can make, move or remove a checkout or
+    repository or change where git finds one: `init`, `clone`, `worktree` other than `worktree list`, and `config`
+    other than a read."""
     i = 0
     while i < len(args) and args[i].startswith("-"):
         i += 2 if args[i] in ("-c", "-C") else 1
     sub, rest = (args[i], args[i + 1:]) if i < len(args) else ("", [])
-    if sub in GIT_READS:
-        return True
     if sub == "config":
-        return any(a in ("--get", "--get-all", "--get-regexp", "--list", "-l") for a in rest)
-    if sub == "remote":
-        return not rest or rest[0] in ("-v", "get-url")
-    return sub == "worktree" and rest[:1] == ["list"]
+        return not any(a in ("--get", "--get-all", "--get-regexp", "--list", "-l") for a in rest)
+    return sub in ("init", "clone") or (sub == "worktree" and rest[:1] != ["list"])
 
 
 def run_git(args, repo, timeout=None, text=True, stdin=None, env=None):
     """Run git, turning a missing git binary or a timeout into exit 3 naming git instead of a traceback. text=False
-    returns bytes (no newline translation) and takes `stdin` as bytes. A layout query (GIT_LAYOUT_QUERIES) asked again
-    is answered from GIT_LAYOUT while a concord.py command runs."""
-    key = None
-    if GIT_LAYOUT is not None and tuple(args) in GIT_LAYOUT_QUERIES:
-        key = (os.path.realpath(str(repo)), tuple(args), text,
-               tuple(sorted((k, v) for k, v in os.environ.items() if k.startswith("GIT_"))))
-        hit = GIT_LAYOUT.get(key)
-        if hit is not None:
-            return hit
-    elif not git_reads_only(args):
+    returns bytes (no newline translation) and takes `stdin` as bytes. A layout query (GIT_LAYOUT_QUERIES) is answered
+    from GIT_LAYOUT while a concord.py command runs."""
+    if GIT_LAYOUT is not None and text and tuple(args) in GIT_LAYOUT_QUERIES:
+        where = (os.path.realpath(str(repo)), tuple(sorted((k, v) for k, v in os.environ.items() if k.startswith("GIT_"))))
+        if where not in GIT_LAYOUT:
+            res, GIT_LAYOUT[where] = spawn_git(GIT_LAYOUT_ALL, repo, timeout), {}
+            lines = res.stdout.splitlines()
+            if res.returncode == 0 and len(lines) == len(GIT_LAYOUT_QUERIES):    # else, such as in a .git folder, one by one
+                GIT_LAYOUT[where] = {q: subprocess.CompletedProcess(res.args, 0, line + "\n", "")
+                                     for q, line in zip(GIT_LAYOUT_QUERIES, lines)}
+        known = GIT_LAYOUT[where]
+        if tuple(args) not in known:
+            res = spawn_git(args, repo, timeout)
+            if res.returncode != 0:
+                return res
+            known[tuple(args)] = res
+        return known[tuple(args)]
+    if changes_layout(args):
         forget_git_layout()
+    return spawn_git(args, repo, timeout, text, stdin, env)
+
+
+def spawn_git(args, repo, timeout=None, text=True, stdin=None, env=None):
     try:
-        res = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=text, timeout=timeout,
-                             input=stdin, env=env)
+        return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=text, timeout=timeout,
+                              input=stdin, env=env)
     except OSError:
         die("git not found on PATH (install git)", code=3)
     except subprocess.TimeoutExpired:
         die(f"git {' '.join(args)} timed out after {timeout}s", code=3)
-    if key is not None and res.returncode == 0:
-        GIT_LAYOUT[key] = res
-    return res
 
 
 def git(repo, *args, timeout=None):

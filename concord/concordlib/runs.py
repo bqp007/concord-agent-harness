@@ -23,7 +23,7 @@ from .base import (CONF, HERE, NOTES_DIR, conf_flag, die, extract_phase, file_ha
 from .executors import (ANSI, SESSION_EXECUTORS, billing, build_command, executor_blocked, executor_tokens,
                         guard, norm, opencode_tool_calls, opencode_usage, parse_wall, pi_usage, provider_refusals,
                         redact_cmd, resolve_bin, resolve_target, run_process, tail, try_resolve, usage_line)
-from .tree import (GENERATED_GLOBS, PHASE_RECORDS, capture_tree, compare, earlier_change, edit_patterns, expand_scope,
+from .tree import (GENERATED_GLOBS, PHASE_RECORDS, capture_tree, compare, earlier_change, expand_scope,
                    generated_globs, graded_tree, grading_copy, in_scope, in_write_scope, leaves_checkout, line_count,
                    observed_change, pin_grading_inputs, revert_to, snapshot, split_out_of_scope, tree_numstat,
                    tree_paths, trees_stored, unknown_authors, TreeError)
@@ -37,8 +37,8 @@ from .review import prose_line
 
 
 CONTRACT = HERE / "CONTRACT.md"
-GUARDS_NOTE = ("guards: the contract and bash deny rules are advisory; the write scope is enforced only on OpenCode "
-               "(edit/write/patch tools, not shell redirection); the backup is the real safety net")
+GUARDS_NOTE = ("guards: the contract and bash deny rules are advisory; only OpenCode's edit/write/patch tools are held "
+               "back, from the plan and the grading files (shell redirection is not); the backup is the real safety net")
 FAILS_UNTIL = re.compile(r"\(fails until")
 ATTEMPT_CAP = 3          # attempts of a phase since its last PASS (counts_toward_cap) before the owner's words
 
@@ -680,17 +680,6 @@ def counts_toward_cap(state, meta):
     return bool(meta) or not (state.get("mode") == "session" and baseline_all_green(state))
 
 
-def edit_scope_note(allow_edit, files, executor):
-    """The note on how the harness holds the phase's write scope."""
-    if allow_edit:
-        return [f"edit scope enforced: OpenCode may edit only the {len(files)} Files: and Follow-through: entries, "
-                "never the plan or a grading file (edit/write/patch tools; shell redirection is not covered)"]
-    if allow_edit is not None:
-        return ["edit scope enforced: no Files: entries, so OpenCode's edit tools may edit nothing (shell "
-                "redirection is not covered)"]
-    return [f"edit scope is advisory on {executor} (contract only)"] if files else []
-
-
 def print_dry_run(run_dir, repo, who, phase_text, shown, env, notes):
     """What the run would do: the command, the sandbox, the environment's names, the phase's fields and the notes."""
     files = parse_files(phase_text)
@@ -743,15 +732,13 @@ def cmd_run(args, target, phase):
     run_dir = new_run_dir(root, name or executor, phase, prefix="dry-" if args.dry_run else "")
     task = build_task(repo, plan_rel, phase, phase_text, args.extra, revision,
                       snapshot=None if args.dry_run else run_dir / "plan.snapshot.md")
-    allow_edit = edit_patterns(repo, files) if executor == "opencode" else None      # [] with no Files: deny all
     grading = acceptance_list(repo, plan_text(plan), parse_scope(phase_text)[0])      # as start_state pins them
     deny_edit = [form for p in [plan_rel, *grading] for form in (p, str(repo / p))]
     cmd, env, combined = build_command(executor, binary, task, contract, model, "full", wall_text, run_dir, conf,
-                                       allow_edit=allow_edit, repo=repo, args=args, deny_edit=deny_edit)
+                                       repo=repo, args=args, deny_edit=deny_edit)
     (run_dir / "prompt.txt").write_text(combined)
     shown = redact_cmd(cmd, contract, combined, task)
     (run_dir / "cmd.json").write_text(json.dumps(shown, indent=1))
-    notes += edit_scope_note(allow_edit, files, executor)
     if args.dry_run:
         print_dry_run(run_dir, repo, who, phase_text, shown, env, notes)
         return 0

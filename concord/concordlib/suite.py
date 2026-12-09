@@ -5,7 +5,8 @@ line. It reports and blocks nothing: whether the ticket requires a change to an 
 
 The candidate side runs first. The base side's results are kept per base commit and Suite line in the folder of the run
 records, which the worktrees share: a later check of the same base runs the base again only when the kept results list
-a broken test, so every test it lists failed or went missing against a fresh base run.
+a broken test or lack a test that fails on the candidate, so every test it lists failed or went missing against a fresh
+base run.
 
 It trusts the runner's report: a Suite command that imports the code under test from an installed or editable copy,
 not from its working folder, tests the same code on both sides. Both sides run with the checkout's Git metadata, and a
@@ -18,7 +19,6 @@ import os
 import re
 import shlex
 import tempfile
-import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from .base import NOTES_DIR, die, git, owner_rules, repo_name, repo_root, run_git, runs_root
@@ -49,6 +49,7 @@ def results_of(folder, copy):
     fail or skip. A test id is `<classname>::<name>`, with memory addresses and the path of the copy the run worked in
     (`copy`) blanked, so that it is the same in every run and every check; a test reported more than once in one file
     counts each report. A file that is no XML exits 2."""
+    import xml.etree.ElementTree as ET       # here, not at the top: only --suite reads XML, and the import costs every start
     out = {}
     for path in sorted(Path(folder).rglob("*.xml")):
         where = path.relative_to(folder).as_posix()
@@ -156,7 +157,9 @@ def keep_results(path, results):
 
 def cmd_suite(args):
     """--suite: report each old test that the checkout broke or lost against --base, the commit the ticket started
-    from. Exit 0 when there is none, 1 when there is one, 2 when the check cannot run."""
+    from. The base's results are kept and reused by a later check of the same base unless they hold a test that the
+    candidate broke or lost, or lack one that fails on the candidate. Exit 0 when there is none, 1 when there is one,
+    2 when the check cannot run."""
     repo = repo_root(args.repo or os.getcwd())
     suite = repo_suite(repo)
     if suite is None:
@@ -181,7 +184,8 @@ def cmd_suite(args):
         on_cand = run_suite(repo, checked, command, "candidate", Path(scratch))
         on_base = read_results(kept)
         decisions = decide(on_base, on_cand)
-        reused = bool(on_base) and not any(d in ("regression", "lost") for d in decisions.values())
+        unseen = any(counts.get("fail") and key not in on_base for key, counts in on_cand.items())
+        reused = bool(on_base) and not unseen and not any(d in ("regression", "lost") for d in decisions.values())
         if not reused:
             on_base = run_suite(repo, base_tree, command, "base", Path(scratch))
             keep_results(kept, on_base)

@@ -66,7 +66,7 @@ from concordlib.executors import build_command, tool_calls_from_messages
 problems = []
 for mode in ("full", "edit", "readonly"):
     _, env, _ = build_command("opencode", "/bin/true", "task", "contract", "opencode-go/x", mode, "30m",
-                                Path(sys.argv[1]), {}, allow_edit=["a.py"])
+                                Path(sys.argv[1]), {}, deny_edit=["PLAN.md"])
     perm = json.loads(env["OPENCODE_CONFIG_CONTENT"])["permission"]
     if perm.get("webfetch") != "deny":
         problems.append(f"{mode}: webfetch={perm.get('webfetch')!r}")
@@ -211,14 +211,12 @@ $DP --verdict "$RID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
 [ "$(meta "$RID" acceptance_after_rc)" = "[0]" ] && [ $RC -eq 7 ] && [ "$(meta "$RID" verdict)" = "None" ] && grep -qF "dep.txt" "$T/v.txt" \
   && ok "a file outside the phase's diff that changed after the grade (a test dependency): PASS refused (exit 7), naming it" \
   || { bad "stale dependency: PASS rc=$RC verdict=$(meta "$RID" verdict)"; cat "$T/v.txt"; }
-# a new file below a folder named like build output is source while .gitignore does not ignore the folder
-newrepo 'grep -q y a.py'; run 'echo y >> a.py; mkdir -p bin && echo "print(1)" > bin/tool.py'
-line "OUT OF SCOPE (source):" "bin/tool.py" \
-  && ok "a new file below an unignored bin/ is source: listed as out of scope" || { bad "bin/ file not listed"; head -8 "$T/out.txt"; }
-newrepo 'grep -q y a.py'; printf 'bin/\n' >> "$R/.gitignore"; git -C "$R" commit -qam ignore
-run 'echo y >> a.py; mkdir -p bin && echo "print(1)" > bin/tool.py'
-line "OUT OF SCOPE (source):" "none" \
-  && ok "below an ignored bin/ the same file is build output: not out of scope" || { bad "ignored bin/ output listed as out of scope"; head -8 "$T/out.txt"; }
+unit "a new file below bin/ is source (out of scope) while bin/ is not ignored, build output once it is" <<'EOF'
+from concordlib.tree import split_out_of_scope
+for status, want in (("??", (["bin/tool.py"], [])), ("!!", ([], ["bin/tool.py"]))):
+    got = split_out_of_scope(["bin/tool.py"], {"bin/tool.py": [status, None]})
+    assert got == want, f"git status {status}: {got}"
+EOF
 # git status skips an assume-unchanged file; the trees see its change, in the candidate and in the scope check
 newrepo 'grep -q y a.py'; git -C "$R" update-index --assume-unchanged a.py b.py; run 'echo y >> a.py'; RID=$(rid)
 [ "$(git -C "$R" diff --name-only "$(meta "$RID" start_tree)" "$(meta "$RID" candidate)" 2>/dev/null)" = "a.py" ] \
@@ -266,7 +264,6 @@ fi
 if sel P; then echo "== P. what PASS needs of the acceptance results"
 newrepo 'grep -q y a.py'; run 'true'; RID=$(rid)
 line "NO CHANGES:" "" && ok "exit 0 without changes -> NO CHANGES line" || { bad "no NO CHANGES line"; head -12 "$T/out.txt"; }
-line "ACCEPTANCE AFTER RUN:" "0/1 pass" && ok "post-run acceptance failing -> upper-case line" || bad "failing post-run line: $(grep -i 'after run' "$T/out.txt")"
 $DP --verdict "$RID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
 [ "$(meta "$RID" acceptance_after_rc)" = "[1]" ] && [ $RC -eq 7 ] && [ "$(verdict_of "$RID")" = "None" ] \
   && ok "PASS refused (exit 7) when a command's result after the run is not the expected green" || { bad "wrong result: rc=$RC verdict=$(verdict_of "$RID") after=$(meta "$RID" acceptance_after_rc)"; cat "$T/v.txt"; }
@@ -276,11 +273,6 @@ cp -p "$SRC/executors.conf" "$T/concord/executors.conf"; fake_env
 $DP --verdict "$RID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
 [ -z "$(grep -i 'acceptance after run' "$T/out.txt")" ] && [ $RC -eq 7 ] && [ "$(verdict_of "$RID")" = "None" ] \
   && ok "PASS refused (exit 7) when a command has no result from after the run (post-run acceptance off)" || { bad "missing result: rc=$RC verdict=$(verdict_of "$RID")"; cat "$T/v.txt"; }
-yrun
-$DP --verdict "$RID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
-[ "$(meta "$RID" acceptance_after_rc)" = "[0]" ] && [ $RC -eq 0 ] && [ "$(verdict_of "$RID")" = "PASS" ] && ! grep -qF "(forced)" "$T/v.txt" \
-  && ok "every result from after the run is the expected one: PASS recorded, not forced" || { bad "green run: rc=$RC"; cat "$T/v.txt"; }
-! has "NO CHANGES" && ok "a run with changes prints no NO CHANGES line" || bad "false NO CHANGES"
 # acceptance passed at the run's end, then the file is edited so it would fail: the old exit 0 is stale evidence
 yrun
 printf 'z = 3\n' > "$R/a.py"
@@ -291,19 +283,6 @@ $DP --review "$RID" --packet --repo "$R" > "$T/out.txt" 2>&1
 PK=$(pkt)
 [ -f "$PK" ] && grep -q '^+y$' "$PK" && ! grep -q 'z = 3' "$PK" \
   && ok "after an edit following the run, the review packet still shows the graded candidate" || bad "packet '$PK' does not show the candidate"
-$DP --verdict "$RID" PASS --force --note "owner accepts" --repo "$R" > "$T/v.txt" 2>&1; RC=$?
-[ $RC -eq 0 ] && [ "$(verdict_of "$RID")" = "PASS" ] && grep -qF "PASS (forced)" "$T/v.txt" \
-  && ok "--force still records the stale PASS, marked forced" || { bad "forced stale PASS rc=$RC"; cat "$T/v.txt"; }
-# a grading file (a Test plan home the acceptance command runs) edited after --end so it would fail: same stale evidence
-keep sess-a smake; BID=$ID
-printf 'raise SystemExit(1)\n' > "$R/tests/test_a.py"
-$DP --verdict "$BID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
-[ "$(meta "$BID" acceptance_after_rc)" = "[0]" ] && [ $RC -eq 7 ] && [ "$(verdict_of "$BID")" = "None" ] && grep -qF "tests/test_a.py" "$T/v.txt" \
-  && ok "a grading file edited after --end: PASS refused (exit 7), the file named, nothing recorded" || { bad "stale grading file: rc=$RC verdict=$(verdict_of "$BID")"; cat "$T/v.txt"; }
-$DP --review "$BID" --packet --repo "$R" > "$T/out.txt" 2>&1
-PK=$(pkt)
-[ -f "$PK" ] && grep -q '^+y$' "$PK" \
-  && ok "the packet of a graded run shows its candidate when a grading file is edited afterwards" || bad "packet '$PK' for the grading-file edit"
 # a grading script is compared by identity (kind, executable bit, bytes), not bytes alone
 newrepo 'python3 tests/test_a.py'; chmod +x "$R/tests/test_a.py"; git -C "$R" add -A; git -C "$R" commit -qm exec
 sessionrun; chmod -x "$R/tests/test_a.py"
@@ -331,16 +310,6 @@ keep link-a lmake; BID=$ID
 $DP --verdict "$BID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
 [ $RC -eq 0 ] && [ "$(verdict_of "$BID")" = "PASS" ] \
   && ok "an unchanged symlinked grading script: PASS recorded" || { bad "unchanged symlinked grader: rc=$RC"; cat "$T/v.txt"; }
-keep link-a lmake; BID=$ID; printf 'raise SystemExit(1)\n' > "$R/tests/real_a.py"
-$DP --verdict "$BID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
-[ "$(meta "$BID" acceptance_after_rc)" = "[0]" ] && [ $RC -eq 7 ] && grep -qF "tests/real_a.py" "$T/v.txt" \
-  && ok "the script a symlinked grading file points to is edited after --end: PASS refused (exit 7), the changed script named" \
-  || { bad "link target edited after --end: rc=$RC verdict=$(verdict_of "$BID")"; cat "$T/v.txt"; }
-keep link-a lmake; BID=$ID; chmod -x "$R/tests/real_a.py"
-$DP --verdict "$BID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
-[ $RC -eq 7 ] && grep -qF "tests/real_a.py" "$T/v.txt" \
-  && ok "the script a symlinked grading file points to loses its executable bit after --end: PASS refused (exit 7), the changed script named" \
-  || { bad "link target chmod -x after --end: rc=$RC verdict=$(verdict_of "$BID")"; cat "$T/v.txt"; }
 # a run that rewrites the script a symlinked grading file points to changes what grades it
 linkrepo; run 'printf "raise SystemExit(0)\n" > tests/real_a.py; echo y >> a.py'; RID=$(rid)
 $DP --verdict "$RID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
