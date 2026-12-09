@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from .plan import (acceptance_tails, approval_text, clean_executor_name, current_revision, default_entries,
-                   field_names, governed, parse_acceptance, parse_acceptance_marked, parse_backticked, parse_executor,
+                   field_names, parse_acceptance, parse_acceptance_marked, parse_backticked, parse_executor,
                    parse_files, parse_notes_pointers, parse_scope, parse_word, phase_spans, plan_number, plan_rows,
                    plan_section, row_action, row_source, test_plan_files, text_hash, ticket_outside_fence,
                    ticket_record)
@@ -22,7 +22,7 @@ from .rules import (RESOURCE_RC, acceptance_problems, baseline_failing, green_re
                     red_result)
 from .base import (CONF, HERE, NOTES_DIR, branch_of, conf_flag, die, extract_phase, file_hash, file_identity,
                    file_mode, fork_origin, git, load_conf, load_models, load_plan_phase, plan_text, repo_name,
-                   repo_root, runs_root, test_pause, ticket_id, write_atomic)
+                   repo_root, runs_root, ticket_id, write_atomic)
 from .executors import (ANSI, SESSION_EXECUTORS, billing, build_command, executor_blocked, executor_tokens,
                         guard, norm, opencode_tool_calls, opencode_usage, parse_wall, pi_usage, provider_refusals,
                         redact_cmd, resolve_bin, resolve_target, run_process, tail, try_resolve, usage_line)
@@ -36,12 +36,10 @@ from .checks import (CHECK_TIMEOUT_S, characterize, index_append, post_run_check
                      static_runner)
 from .interfaces import python_signatures
 from .store import (acquire_lock, decision_lock, find_run, latest_run, load_drift, lock_file, lock_guard, lock_shared,
-                    new_run_dir, phase_attempts, phase_changes, release_lock, run_registering, stop_executor,
-                    write_holders, write_meta, write_state)
+                    new_run_dir, phase_attempts, phase_changes, record_child, release_lock, run_registering,
+                    stop_executor, write_holders, write_meta, write_state)
 from .gates import (acceptance_conflicts, acceptance_lint, closed_refusal, conflict_lines, notes_pointer_text,
                     plan_gates, record_found_notes, repo_cases, repo_notes, ticket_notes, write_plan_read)
-from .decisions import (GOVERN_OPT_IN, GOVERN_REFUSED, govern_fields, govern_moved, govern_start, governance_block,
-                        identity_fields, launched, record_relayed, run_extra, ticket_governed)
 from .review import prose_line
 
 
@@ -122,7 +120,7 @@ def judge_red_run(want, baseline):
 
 
 def start_state(run_dir, repo, plan, plan_rel, phase, phase_text, who, mode, track_ignored, notes,
-                executor="", model="", name="", conf=None, do_baseline=True, *, revision, extra=None):
+                executor="", model="", name="", conf=None, do_baseline=True, *, revision):
     """Refuse a declared path that leaves the checkout, back up in-scope files, record plan hash, take the start tree,
     pin the grading files and take the start state (the snapshot, permission bits, index, HEAD, branch, git internals
     and outside files), then run the baseline (red run), characterization and static checks on a grading copy of the
@@ -239,7 +237,6 @@ def start_state(run_dir, repo, plan, plan_rel, phase, phase_text, who, mode, tra
         "pid": os.getpid(), "track_ignored": track_ignored, **start,
         "origin_branch": origin_branch, "origin_head": origin_head,
         "generated_globs": list(generated_globs(conf)), "static_on": static_on, "static_pre": static_pre,
-        **(extra or {}),
         "started": time.time(), "start_tree": start_tree, "tree_keep": keep, "phase_base": base,
         "phase_attempts": [state["run_id"] for state, _meta in attempts] if base != start_tree else [],
         "phase_changes": seen.changes if named else {}, "phase_recovered": seen.recovered if named else {},
@@ -656,33 +653,31 @@ def pick_executor(args, target, phase, conf, entries):
     return res["name"], executor, model
 
 
-def register_run(root, run_dir, repo, plan_rel, phase, gov=None):
+def register_run(root, run_dir, repo, plan_rel, phase):
     """Record the run in the runs root under the decision lock (drift.lock), the lock --report holds for its final
     check of the plan's runs and its close: a run either registers before that check (the report refuses and names
-    it) or finds the plan closed here. Returns (exit code, text), or (None, None) once the run is registered: 10 when
-    the plan is closed; 12 on a governed ticket (`gov`, from govern_start) when a decision committed after the run's
-    input was built moved its assignment's instruction revision or holds the assignment: the run gets a NOT RUN report
-    naming the decision and an aborted marker, so it shows as not launched, and no worker starts. The placeholder
-    state.json, which carries the dispatcher's process identity and the run's governance fields, is replaced by
-    start_state's; both writes are atomic (write_state), so the placeholder is never torn."""
-    test_pause("run")
+    it) or finds the plan closed here. Returns (10, text) when the plan is closed, or (None, None) once the run is
+    registered. The placeholder state.json is replaced by start_state's; both writes are atomic (write_state), so the
+    placeholder is never torn."""
     with decision_lock(root):
         closed = closed_refusal(repo, plan_rel)
         if closed:
             return 10, closed
-        state = {"run_id": run_dir.name, "repo": str(repo), "plan": plan_rel, "phase": phase,
-                 "started": time.time(), "registering": True, **identity_fields()}
-        if gov:
-            state.update(ticket=gov["ticket"], **govern_fields(gov))
-        write_state(run_dir, state)
-        why = govern_moved(root, gov) if gov else None
-        if why:
-            msg = (f"NOT RUN {run_dir.name}: a decision committed after this run's input was built: {why}. Nothing "
-                   "was launched; dispatch again, and the new prompt carries the current instruction.")
-            (run_dir / "report.md").write_text(msg + "\n")
-            (run_dir / "aborted").write_text(f"{time.time()}\n")      # terminal, no executor verdict: the report skips it
-            return GOVERN_REFUSED, f"{msg}\nREFUSED (governance): {why}"
+        write_state(run_dir, {"run_id": run_dir.name, "repo": str(repo), "plan": plan_rel, "phase": phase,
+                              "started": time.time(), "registering": True})
     return None, None
+
+
+def launched(repo, run_dir, pid):
+    """The post-launch callback: the executor's harness group on the run's lock holder (record_child), then
+    launch.json: the pid and the harness group (the process group run_process starts it in)."""
+    record_child(repo, run_dir.name, pid)
+    try:
+        group = os.getpgid(pid)
+    except OSError:
+        group = pid
+    write_atomic(run_dir / "launch.json", json.dumps(
+        {"run_id": run_dir.name, "executor_pid": pid, "harness_group": group, "at": time.time()}))
 
 
 def unregister_run(run_dir):
@@ -759,24 +754,16 @@ def phase_runs(root, repo, plan_rel, phase):
     return runs
 
 
-def phase_gates(args, repo, plan, plan_rel, phase, phase_text, label, dry_run=False):
+def phase_gates(args, repo, plan, plan_rel, phase, phase_text, dry_run=False):
     """The gates a phase passes before it starts, for a run and a session run alike: the plan is not one an executor
-    left, the ticket's governance, the DRIFT and approval gates and the phase's assignment. Prints the refusal and
-    returns (exit code, None), or (None, start): the runs root, the phase text as approved, its revision, the governance
-    fields and the run's first notes. A dry run takes no DRIFT or approval gate: its prompt names the ticket's newest
-    revision, if it has one."""
+    left, and the DRIFT and approval gates. Prints the refusal and returns (exit code, None), or (None, start): the
+    runs root, the phase text as approved, its revision and the run's first notes. A dry run takes no DRIFT or approval
+    gate: its prompt names the ticket's newest revision, if it has one."""
     root = runs_root(repo)
     if refusal := plan_change_check(repo, plan, plan_rel):
         die(refusal)
     approval = " ".join((args.user_approved or "").split())     # the owner's words: they lift a DRIFT BLOCK only
-    # the gate below holds the approved text to the plan's; once on, a ticket stays governed (ticket_governed)
     tid = ticket_id(repo, plan_rel)[0]
-    gov_on = governed(approval_text(plan_text(plan))) or ticket_governed(root, tid, plan_text(plan))
-    if args.parent and not gov_on:
-        die(GOVERN_OPT_IN)
-    relayed, approval = (approval, "") if gov_on else ("", approval)      # governed: relayed words lift nothing
-    if relayed and not dry_run:
-        record_relayed(root, tid, phase, relayed)
     if dry_run:
         revision = current_revision(root, (load_drift(root).get("tickets") or {}).get(tid), plan_text(plan))
     else:
@@ -785,16 +772,8 @@ def phase_gates(args, repo, plan, plan_rel, phase, phase_text, label, dry_run=Fa
             print(refusal)
             return code, None
         phase_text = extract_phase(revision["text"], phase)      # the phase as approved (equal to the plan's own)
-    gov = None
-    if gov_on:
-        gov = govern_start(repo, root, plan_rel, phase, parse_files(phase_text), label, args.parent, dry_run)
-    if gov and gov.get("refusal"):
-        print(gov["refusal"])
-        return GOVERN_REFUSED, None
     notes = [f"user approved: {approval}"] if approval else []
-    if relayed:
-        notes.append(f"governed ticket: the relayed words ({relayed}) are recorded as a refusal and lift nothing")
-    return None, SimpleNamespace(root=root, phase_text=phase_text, revision=revision, gov=gov, notes=notes)
+    return None, SimpleNamespace(root=root, phase_text=phase_text, revision=revision, notes=notes)
 
 
 def edit_scope_note(allow_edit, files, executor):
@@ -867,16 +846,14 @@ def cmd_run(args, target, phase):
     contract = CONTRACT.read_text().strip()
     who = f"{name} -> {executor} {model} [{billing(executor, model)}] (from {source})"
 
-    code, start = phase_gates(args, repo, plan, plan_rel, phase, phase_text, name or executor, args.dry_run)
+    code, start = phase_gates(args, repo, plan, plan_rel, phase, phase_text, args.dry_run)
     if start is None:
         return code
-    root, phase_text, revision, gov, notes = start.root, start.phase_text, start.revision, start.gov, start.notes
+    root, phase_text, revision, notes = start.root, start.phase_text, start.revision, start.notes
     files = parse_files(phase_text)
     run_dir = new_run_dir(root, name or executor, phase, prefix="dry-" if args.dry_run else "")
     task = build_task(repo, plan_rel, phase, phase_text, args.extra, revision,
                       snapshot=None if args.dry_run else run_dir / "plan.snapshot.md")
-    if gov:
-        task += governance_block(gov)
     allow_edit = edit_patterns(repo, files) if executor == "opencode" else None      # [] with no Files: deny all
     grading = acceptance_list(repo, plan_text(plan), parse_scope(phase_text)[0])      # as start_state pins them
     deny_edit = [form for p in [plan_rel, *grading] for form in (p, str(repo / p))]
@@ -892,14 +869,14 @@ def cmd_run(args, target, phase):
 
     acquire_lock(repo, run_dir.name, files=files)
     try:
-        code, refusal = register_run(root, run_dir, repo, plan_rel, phase, gov)
+        code, refusal = register_run(root, run_dir, repo, plan_rel, phase)
         if code:                         # the finally below releases the lock
             print(refusal)
             return code
         st = start_state(run_dir, repo, plan, plan_rel, phase, phase_text, who, "full",
                          not args.no_ignored and conf_flag(conf, "track_ignored", True), notes,
                          executor=executor, model=model, name=name, conf=conf, do_baseline=not args.no_baseline,
-                         revision=revision, extra=run_extra(gov))
+                         revision=revision)
         green = st.get("baseline_green_unmarked") or []
         if green and not args.force:
             return refuse_green(run_dir, green, st.get("red_run_kept") or [])
@@ -912,7 +889,7 @@ def cmd_run(args, target, phase):
         print(f"delegate: started {run_dir.name}: {who}, wall {wall_text}{bl_note}; "
               f"log: {run_dir / 'output.log'}", flush=True)
         rc, secs = run_process(cmd, env, repo, run_dir / "output.log", wall_s + 60,
-                               on_start=lambda pid: launched(repo, run_dir, gov, pid))
+                               on_start=lambda pid: launched(repo, run_dir, pid))
         report = finish_run(run_dir, rc, secs, json.loads(json.dumps(st)))
     except KeyboardInterrupt:                # an interrupt, or --abort's SIGTERM (run_process): the executor is stopped
         unregister_run(run_dir)
@@ -1011,22 +988,22 @@ def cmd_begin(args):
     executor = session_executor_for(label, phase)
     track_ignored = not args.no_ignored and conf_flag(conf, "track_ignored", True)
     who = f"{label} -> {executor} [{billing(executor, '')}] (session run)"
-    code, start = phase_gates(args, repo, plan, plan_rel, phase, phase_text, label)
+    code, start = phase_gates(args, repo, plan, plan_rel, phase, phase_text)
     if start is None:
         return code
-    root, gov = start.root, start.gov
+    root = start.root
     files = parse_files(start.phase_text)
     run_dir = new_run_dir(root, label, phase)
     acquire_lock(repo, run_dir.name, manual=True, files=files)
     try:
-        code, refusal = register_run(root, run_dir, repo, plan_rel, phase, gov)
+        code, refusal = register_run(root, run_dir, repo, plan_rel, phase)
         if code:
             release_lock(repo, run_dir.name)
             print(refusal)
             return code
         st = start_state(run_dir, repo, plan, plan_rel, phase, start.phase_text, who, "session", track_ignored,
                          start.notes, executor=executor, model=label, name=label, conf=conf,
-                         do_baseline=not args.no_baseline, revision=start.revision, extra=run_extra(gov))
+                         do_baseline=not args.no_baseline, revision=start.revision)
     except BaseException:
         unregister_run(run_dir)
         release_lock(repo, run_dir.name)

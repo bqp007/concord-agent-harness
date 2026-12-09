@@ -29,7 +29,7 @@
 # No network: fake gh, fake qwen reviewer and executor, a local bare repository as the remote.
 # Run: bash ~/.claude/concord/tests/prgate_test.sh [SECTION...]   (exit 0 = every check passed; SECTION numbers run
 # those sections only, --sections prints them all; run_all.sh starts the suite in parts this way)
-. "$(dirname "$0")/lib.sh"; sections "1 2 3 4 5 7 8 9 11 12 13 14 15 16 17 18 19 20 21 22 23" "$@"; fixture govern.py
+. "$(dirname "$0")/lib.sh"; sections "1 2 3 4 5 7 8 9 11 12 13 14 15 16 17 18 19 20 21 22 23" "$@"; fixture
 ! sel 16 || sel 13 || { echo "section 16 needs section 13 (PR 113 and PLAN_R13)"; exit 2; }
 . "$SRC/tests/lib_pr.sh"; origin 'printf "readme\n" > README; printf "c = 1\n" > core.py; printf "o = 1\n" > old.py; printf "d = 1\n" > docs.txt; printf "x = 1\n" > m.py'
 NOTES="$T/concord/repo-notes/clone.md"
@@ -708,51 +708,13 @@ $DP --review-pr 210 --packet --repo "$C" > "$T/out.txt" 2>&1; PK=$(pkt)
 fi
 
 if sel 21; then
-echo "== 21 --pr-status records each evaluation of a head; the view shows the newest, current until a newer head is reviewed"
+echo "== 21 --pr-status records each evaluation of a head"
 newpr 221 s.py 's = 221'
 opus 221 medium concord:reviewer-opus55 "$T/clean.txt"; st 221; H1=$(hd 221)
 LOG="$RUNS/ledger/pr221.status.jsonl"
 [ "$RC $(wc -l < "$LOG" | tr -d ' ') $(mj "$LOG" '(m["head"], m["base"], m["merge_base"], m["tier"], m["exit"], m["word"], m["files"])')" \
   = "0 1 ('$H1', 'main', '$(git -C "$O" merge-base main "$H1")', 'medium', 0, 'REVIEWED', {'s.py': 'medium by reviewer-opus55'})" ] \
   && ok "21 a REVIEWED --pr-status (exit 0) appends one line: its head, base, merge base, tier, exit, word and file coverage" || bad "21 status log: rc=$RC $(cat "$LOG" 2>&1)"
-# prview: the text and data-state of each li.pr-review entry of PR 221 on the inbox page, one line each
-prview(){ rm -rf "$T/v21"; python3 -B "$T/concord/govern.py" view --repo "$C" --out "$T/v21" > /dev/null 2>&1
-  python3 -I - "$T/v21/index.html" <<'PY'
-import html.parser, sys
-class Entries(html.parser.HTMLParser):
-    def __init__(self):
-        super().__init__(convert_charrefs=True)
-        self.out, self.cur, self.depth = [], None, 0
-    def handle_starttag(self, tag, attrs):
-        a = dict(attrs)
-        if self.cur is None and tag == "li" and "pr-review" in (a.get("class") or "").split() and "pr221" in (a.get("data-run") or ""):
-            self.cur, self.depth = [a.get("data-state") or "", ""], 0
-            self.out.append(self.cur)
-        if self.cur is not None and tag == "li":
-            self.depth += 1
-    def handle_endtag(self, tag):
-        if self.cur is not None and tag == "li":
-            self.depth -= 1
-            if self.depth == 0:
-                self.cur = None
-    def handle_data(self, data):
-        if self.cur is not None:
-            self.cur[1] += data
-p = Entries()
-try:
-    p.feed(open(sys.argv[1], encoding="utf-8").read())
-except OSError:
-    pass
-for state, text in p.out:
-    print("%s | %s" % (state, " ".join(text.split())))
-PY
-}
-V1=$(prview)
-printf '%s\n' "$V1" | grep -F "REVIEWED at medium for head ${H1:0:8}" | grep -q current \
-  && ok "21 the view shows that evaluation for the PR: REVIEWED at medium for its head, current" || bad "21 view after the status: '$V1'"
-pushpr 221 s.py 's = 2210'; opus 221 medium concord:reviewer-opus55 "$T/clean.txt"; V2=$(prview)
-printf '%s\n' "$V2" | grep -F "REVIEWED at medium for head ${H1:0:8}" | grep -q stale \
-  && ok "21 after a review of a newer head, the view marks that evaluation stale" || bad "21 view after a newer head's review: '$V2'"
 fi
 
 if sel 22; then

@@ -102,7 +102,6 @@ from concordlib.base import _rel_files, die, keep_git_layout, load_conf, load_mo
 from concordlib.executors import EXECUTORS, MODE_ENFORCED, billing, clean_env, resolve_bin, resolve_target
 from concordlib.store import find_run
 from concordlib.gates import cmd_drift, cmd_drift_hook, cmd_plan_verdict
-from concordlib.decisions import cmd_govern_check
 from concordlib.review import cmd_review, cmd_review_packet, cmd_review_record
 from concordlib.prreview import cmd_pr_status, cmd_review_pr
 from concordlib.runs import cmd_abort, cmd_begin, cmd_end, cmd_lint, cmd_run
@@ -303,10 +302,9 @@ def plan_options(modes):
                         "path and ETA of the plan; stores the ETA for the drift gate")
     modes.add_argument("--phases", action="store_true", help="print each phase of the plan's current approved "
                         "revision and the state its runs leave it in: PASS, CHANGED (a later revision changed what its "
-                        "PASS graded), SUPERSEDED (a governed ticket: an owner's amend came after its run), FAIL, "
-                        "OPEN, NO VERDICT or NOT RUN; a CHANGED, SUPERSEDED, FAIL or NOT RUN phase needs a run, an OPEN "
-                        "run --end and a verdict, a NO VERDICT run a verdict; exit 11 when the plan on disk has no "
-                        "recorded APPROVE")
+                        "PASS graded), FAIL, OPEN, NO VERDICT or NOT RUN; a CHANGED, FAIL or NOT RUN phase needs a run, "
+                        "an OPEN run --end and a verdict, a NO VERDICT run a verdict; exit 11 when the plan on disk has "
+                        "no recorded APPROVE")
     modes.add_argument("--drift", action="store_true", help="print the plan's drift: time against ETA:, size "
                         "against Size:, changed files against Files: and Follow-through: (warn at 1.2x, block at 1.5x: "
                         "exit 10)")
@@ -322,8 +320,6 @@ def record_options(parser, modes):
     parser.add_argument("--label", help="with --begin: executor label for the report (default: plan's Executor); "
                         "with --route: the ticket of a route that has no plan; beside --plan, a label whose routes the "
                         "plan's report also lists (PLAN_<name>.md lists those of <name> itself)")
-    parser.add_argument("--parent", metavar="ASSIGNMENT", help="governed ticket (`Governance: on`), with --begin or a "
-                        "dispatch: the parent of the phase's assignment, recorded at its first run (default: none)")
     modes.add_argument("--end", metavar="RUN_ID", help="close a session run and write its report")
     modes.add_argument("--abort", metavar="RUN_ID", help="close an open run without a report: release a session run's "
                         "lock; a live executor run is stopped first")
@@ -345,8 +341,6 @@ def record_options(parser, modes):
                         "graded change is applied to it when the result is the candidate or passes the acceptance")
     parser.add_argument("--ungraded", action="store_true", help="with --fork-graded --dest: check both checkouts for "
                         "open runs and report the fork's grade, joining nothing (wt.py join --ungraded)")
-    modes.add_argument("--govern-check", action="store_true", help="wt.py join: exit 12 when the fork (--repo) "
-                        "holds stale governed work (a superseded run or a held assignment), else 0; takes no lock")
     modes.add_argument("--show", metavar="RUN_ID")
     modes.add_argument("--restore", metavar="RUN_ID")
     modes.add_argument("--mutate", metavar="RUN_ID",
@@ -421,7 +415,6 @@ MODES = {
     "verdict": cmd_verdict,
     "grade": cmd_grade,
     "fork_graded": cmd_fork_graded,
-    "govern_check": cmd_govern_check,
     "show": cmd_show,
     "restore": lambda args: import_module("concordlib.restore").cmd_restore(args),       # these two load on demand
     "mutate": lambda args: import_module("concordlib.mutation").cmd_mutate(args),

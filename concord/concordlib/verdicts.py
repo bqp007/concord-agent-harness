@@ -1,5 +1,4 @@
 """What happens to a reported run: the verdict, grading the checkout again and joining a fork."""
-import contextlib
 import json
 import os
 import re
@@ -18,9 +17,7 @@ from .tree import (beside, graded_copy, graded_state, graded_tree, in_write_scop
 from .checks import (CHECK_TIMEOUT_S, acceptance_text, characterization_line, checker_hint, index_append,
                      run_acceptance, static_check, static_runner)
 from .interfaces import interface_problems
-from .store import checkout_reserved, decision_lock, find_run, lock_alive, lock_holders, meta_lock, write_meta
-from .decisions import (GOVERN_REFUSED, credit_refusal, fork_governed_runs, fork_stale_reason, run_assignment,
-                        run_stale_reason)
+from .store import checkout_reserved, find_run, lock_alive, lock_holders, meta_lock, write_meta
 from .review import review_files, review_gaps_record
 from .runs import phase_runs
 
@@ -203,18 +200,8 @@ def record_verdict(repo, run_dir, meta_path, meta, verdict, cause=None, note=Non
     # reason. The check and the write happen under the run's meta lock on meta.json as it is then (a review entry
     # recorded since the read is kept): a --grade that lands meanwhile is the grade that is judged, never one older than
     # the candidate the verdict names.
-    # On a governed ticket a PASS is checked against the decisions first, then again under the decision lock held until
-    # meta.json is written (with --force too): a superseded run or a held assignment earns no credit (exit 12).
-    governed_pass = verdict == "PASS" and bool(run_assignment(run_dir))
-    if governed_pass:
-        if why := run_stale_reason(run_dir.parent, run_dir):
-            print(credit_refusal(why))
-            return GOVERN_REFUSED
     test_pause("verdict")
-    with decision_lock(run_dir.parent) if governed_pass else contextlib.nullcontext(), meta_lock(meta_path, meta):
-        if governed_pass and (why := run_stale_reason(run_dir.parent, run_dir)):
-            print(credit_refusal(why))
-            return GOVERN_REFUSED
+    with meta_lock(meta_path, meta):
         problems, needs_note = pass_problems(repo, run_dir, meta, note) if verdict == "PASS" else ([], False)
         forced = bool(problems or needs_note)
         if forced and not force:
@@ -393,12 +380,6 @@ def cmd_fork_graded(args):
         print(f"{dest} has an open run ({', '.join(busy)}): a join would change its files under it; end it with "
               "`concord.py --end RUN` or abort it with `concord.py --abort RUN` there first")
         return 4
-    # The apply fence (a governed ticket): stale work joins nothing, with or without --ungraded (exit 12); checked
-    # here, and again under the decision lock held until the graded change is applied.
-    governed_fork = bool(fork_governed_runs(repo, since))
-    if governed_fork and (why := fork_stale_reason(repo, since)):
-        print(why)
-        return GOVERN_REFUSED
     runs = [m for _run, m in run_records(runs_root(repo))
             if m.get("repo") == str(repo) and (m.get("started") or 0) >= since]
     if not runs:
@@ -418,17 +399,7 @@ def cmd_fork_graded(args):
         matched = (f"graded: the fork matches the candidate of run {newest['run_id']} (PASS"
                    + (", forced)" if newest.get("verdict_forced") else ")"))
         if dest and not args.ungraded:
-            if not governed_fork:
-                return joined_result(repo, dest, newest, matched)
-            if why := fork_stale_reason(repo, since, joined=newest["run_id"]):
-                print(why)
-                return GOVERN_REFUSED
-            test_pause("join")
-            with decision_lock(runs_root(repo)):
-                if why := fork_stale_reason(repo, since, joined=newest["run_id"]):
-                    print(why)
-                    return GOVERN_REFUSED
-                return joined_result(repo, dest, newest, matched)
+            return joined_result(repo, dest, newest, matched)
         print(matched)
         return 0
     res = run_git(["diff-tree", "-r", "--name-only", "-z", newest["verdict_candidate"], tree], repo)
@@ -480,9 +451,6 @@ def grade_checkout(args):
         die(f"{run_dir.name} was recorded in {meta.get('repo') or 'an unknown checkout'}, not in {repo}; run --grade there")
     if not meta.get("start_tree"):
         die(f"{run_dir.name} predates 3.1.0 candidate grading: run the phase again")
-    if why := run_stale_reason(run_dir.parent, run_dir):
-        print(credit_refusal(why))
-        return GOVERN_REFUSED
     if linked := [r for r in meta.get("rejected") or [] if "linked folder" in r]:
         die(f"{run_dir.name} wrote through a linked folder ({'; '.join(linked)}), which --grade cannot check again: "
             "restore it, then run the phase again", code=7)
@@ -536,13 +504,8 @@ def grade_checkout(args):
         die(f"cannot grade a copy of the checkout's tree: {exc}", code=7)
     static_line = checker_hint(static_line, checked)
     interfaces_changed = [p for p in interfaces if not p.endswith(": not found")]
-    # the results file and meta.json change together, as one grade; a governed run's decisions are checked again under
-    # the decision lock held until both are written
-    with decision_lock(run_dir.parent) if run_assignment(run_dir) else contextlib.nullcontext(), \
-            meta_lock(meta_path, meta):
-        if why := run_stale_reason(run_dir.parent, run_dir):
-            print(credit_refusal(why))
-            return GOVERN_REFUSED
+    # the results file and meta.json change together, as one grade
+    with meta_lock(meta_path, meta):
         meta.update(candidate=current, acceptance_after_rc=[r for _, r, _ in results], grading_changed=changed,
                     acceptance_after_nothing_ran=nothing_flags(results), interfaces_changed=interfaces_changed,
                     rejected=[], static_new=static_new, plan_hash_after=plan_now,

@@ -31,7 +31,7 @@ Over 46 days of production use by one developer, Concord recorded 1,315 verdicts
 
 ## Contents
 
-[Principles](#principles), [How it differs](#how-it-differs), [How it works](#how-it-works), [Install](#install), [Try it](#try-it-without-credentials), [Run a ticket](#run-a-ticket), [Watch and steer](#watch-and-steer), [Components](#components), [Safety](#safety-and-limits), [Results](#results)
+[Principles](#principles), [How it differs](#how-it-differs), [How it works](#how-it-works), [Install](#install), [Try it](#try-it-without-credentials), [Run a ticket](#run-a-ticket), [Components](#components), [Safety](#safety-and-limits), [Results](#results)
 
 ## Principles
 
@@ -100,24 +100,6 @@ The demo runs both modes in about a minute with a scripted executor in a tempora
 
 Commands, exit codes, causes: [docs/REFERENCE.md](docs/REFERENCE.md). The five skills also work alone ([names](docs/SETUP.md#names)).
 
-## Watch and steer
-
-The governance view shows Concord's records in your browser: every ticket drawn as a map of its loop, every run and every open item. It needs only Python 3.9, makes no model call and listens only on `127.0.0.1`. Run it from any checkout of the repository:
-
-```bash
-python3 ~/.claude/concord/govern.py serve                          # live: prints a pairing link that works once
-python3 ~/.claude/concord/govern.py view --out ~/concord-view      # static pages: open ~/concord-view/index.html
-```
-
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="site/assets/govern-dark.png"><img src="site/assets/govern-light.png" alt="The Flow tab of one ticket, drawn from demo records on four lanes: you, Concord, the executors and the reviewers. The plan verifier approved the plan; phase 1 passed and its review is clean; phases 2, 3 and 4 run in parallel after a fork. Phase 2's question was answered and its second try passed, phase 3's question waits on you and is quoted in the banner above the map, and phase 4 failed once and its second try has not closed. Phase 5, the PR gate and the merge come after the join."></picture></p>
-
-- **Inbox.** Each ticket as a card: its state, a rail of its steps (plan, verified, each stage, PR, report), how many phases passed and its open items: a FAIL that no later PASS resolved, a drift block, and, live, the silent failures that its process checks find, such as a dispatcher that exited without recording a close. A ticket with an executor's open question comes first, with how many questions need you.
-- **Flow tab.** Each ticket opens on a map of its loop: lanes for you, Concord, the executors and the reviewers; parallel phases between a fork and a join; each attempt with its loop dots (ran, graded, verdict), an executor's BLOCKED question, the review, the PR gate and the report. Above the map, chips count the phases passed and the questions for you, and a banner quotes the first open question. Every card opens a drawer with why it is in its state, the plan's scope for the phase and the records behind it. Live, a LIVE badge shows, running cards move and fill a progress bar against the plan's estimate, a lens bar asks why a phase is running again or what it waits for, and on a governed ticket you answer an executor's question in its drawer: your words, previewed and recorded as an amend of the phase's assignment.
-- **Records tab.** The plan's phases and each run with its state, verdict, tokens and cost; every fact links to the record it comes from, and `view --at TIME` shows the records as they stood at that time. Live, each run also shows what its processes are doing (executor running, dispatcher active), a running phase shows its elapsed time, and each phase and the task show their total tokens and cost.
-- **Decisions.** On a governed ticket (its plan says `Governance: on`), once a phase has run, the live view's Decide tab amends an assignment's instruction, holds it, or releases a hold. Before anything commits, its preview shows who is affected, which passed work must be checked again and what cannot be undone. The dispatcher then refuses credit to a superseded run or a held assignment (exit 12).
-
-The live pages update themselves. Start `serve` in your own terminal: inside Claude Code's sandbox on macOS it cannot check other commands' processes, so running work shows as unverified. The view changes Concord's records only when you commit a decision (one the advisory channel refuses is recorded as a refusal), and its only other file is an observation log. That approval is advisory, since nothing proves that you and not an agent clicked. Details: [docs/REFERENCE.md](docs/REFERENCE.md#task-governance).
-
 ## Components
 
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/figures/fig0-concord-layers-dark.svg"><img src="docs/figures/fig0-concord-layers.svg" alt="Concord's governance layers and what this repository builds" width="760"></picture></p>
@@ -126,8 +108,7 @@ The live pages update themselves. Start `serve` in your own terminal: inside Cla
 |---|---|
 | `concord/concord.py` | The dispatcher's command line |
 | `concord/wt.py` | One git worktree per ticket |
-| `concord/govern.py` | The command line of the governance view: the records as static or live pages, and the owner's decision control |
-| `concord/concordlib/` | The modules of all three: plans, records and rules, runs and their grading, reviews and the PR gate, the test report and the view |
+| `concord/concordlib/` | The modules of both: plans, records and rules, runs and their grading, reviews and the PR gate, and the test report |
 | `concord/*.md`, `*.conf` | Executor contract, review task, plan format, model registry, settings |
 | `adapters/claude-code/` | The plugin: command, skills, agents, hook rules |
 | `concord/tests/`, `tests/` | Suites and repository checks |

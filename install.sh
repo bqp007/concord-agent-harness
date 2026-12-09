@@ -189,11 +189,13 @@ while IFS= read -r f; do put "$f" "$DEST/${f#"$SRC"/}"; done \
   < <(find "$SRC/concord/concordlib" -type f ! -path '*/__pycache__/*' | LC_ALL=C sort)   # modules, style sheets, scripts
 put "$SRC/LICENSE" "$DEST/concord/LICENSE"   # the MIT notice travels with the installed copy
 for f in "$SRC"/concord/tests/*.sh "$SRC"/concord/tests/*.py; do put "$f" "$DEST/concord/tests/$(basename "$f")"; done
-RETIRED_SUITES="acclint card fixreview harmony lean lessons map reuse slim worktree_locks codex_A codex_B codex_C codex_D codex_E"   # suites Concord shipped and retired; any other suite in tests/ is the user's
-if [ -n "${BK:-}" ] && [ -d "$DEST/concord/tests" ]; then   # the backup above keeps them
-  for n in $RETIRED_SUITES; do f="$DEST/concord/tests/${n}_test.sh"; [ -e "$f" ] || continue
-    if [ "$DRY" = 1 ]; then echo "would remove $f"; else rm "$f"; say "remove $f"; fi
-  done
+RETIRED_SUITES="acclint card fixreview harmony lean lessons map reuse slim worktree_locks codex_A codex_B codex_C codex_D codex_E govern_flow govern_live govern_steer govern_view"   # suites Concord shipped and retired; any other suite in tests/ is the user's
+RETIRED_MODULES="govern.py concordlib/decisions.py concordlib/view"   # files Concord shipped and removed: a leftover makes --check report a differing dispatcher
+remove_retired() { [ -e "$1" ] || return 0
+  if [ "$DRY" = 1 ]; then echo "would remove $1"; else rm -r "$1"; say "remove $1"; fi; }
+if [ -n "${BK:-}" ]; then   # the backup above keeps them
+  for n in $RETIRED_SUITES; do remove_retired "$DEST/concord/tests/${n}_test.sh"; done
+  for n in $RETIRED_MODULES; do remove_retired "$DEST/concord/$n"; done
 fi
 for f in "$SRC"/concord/models.conf "$SRC"/concord/executors.conf "$SRC"/concord/worktrees.conf \
     "$SRC"/concord/style.conf "$SRC"/concord/repo-notes/README.md; do

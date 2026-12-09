@@ -55,7 +55,7 @@ layout_ok() { local p bad="" old="agent-workflow"; old="$old-kit"   # assembled,
       docs/WORKFLOW.md docs/SETUP.md docs/COMPARISON.md docs/figures/fig2-loop.svg assets/concord-wordmark.svg site/index.html site/map/index.html \
       $A/.claude-plugin/plugin.json $A/settings.snippet.json \
       $(printf "$A/agents/%s.md " $AGENTS) $(printf "$A/commands/%s.md " $COMMANDS) $(printf "$A/hookify/%s.md " $HOOKS) \
-      $(printf "$K/%s " concord.py concordlib/__init__.py wt.py govern.py drift_hook.sh CONTRACT.md PLAN_TEMPLATE.md REVIEW.md models.conf \
+      $(printf "$K/%s " concord.py concordlib/__init__.py wt.py drift_hook.sh CONTRACT.md PLAN_TEMPLATE.md REVIEW.md models.conf \
         executors.conf worktrees.conf style.conf repo-notes/README.md tests/run_all.sh tests/lib.sh); do
     [ -e "$p" ] || bad="$bad; no $p"; done
   for p in kit claude-code; do [ ! -e "$p" ] || bad="$bad; an old folder $p"; done
@@ -82,8 +82,8 @@ inst() { env -u CLAUDE_HOME HOME=$H bash install.sh "$@"; }   # every case: fres
 inst_a() { local D; D=$(tmpd); inst --dry-run --repo "$D" > "$H/out" && grep -q '^would copy' "$H/out" &&
   ! grep -qE '^(copy|keep|backup) ' "$H/out" && [ ! -e "$H/.claude" ] && [ ! -e "$D/.claude" ]; }
 inst_b() { inst --no-tests > "$H/out" || return 1; local f; for f in concord/concord.py concord/CONTRACT.md concord/models.conf \
-    concord/tests/run_all.sh concord/tests/layer1_test.py concord/repo-notes/README.md concord/concordlib/__init__.py \
-    concord/concordlib/view/model.py concord/concordlib/view/assets/govern.css; do [ -f "$H/.claude/$f" ] || { echo "missing $f"; return 1; }; done
+    concord/tests/run_all.sh concord/tests/layer1_test.py concord/repo-notes/README.md concord/concordlib/__init__.py; do
+    [ -f "$H/.claude/$f" ] || { echo "missing $f"; return 1; }; done
   python3 -B -I "$H/.claude/concord/concord.py" --help > /dev/null; }   # the installed dispatcher imports its package
 inst_c() { inst --no-tests >/dev/null && echo mine > "$H/.claude/concord/models.conf" &&
   rm -f "$H/.claude/agents/implementer.md" && echo old > "$H/.claude/agents/implementer.md" && inst --no-tests > "$H/out" &&
@@ -98,10 +98,10 @@ inst_e() { inst --bogus 2>/dev/null; [ $? = 2 ] && { inst --repo 2>/dev/null; [ 
 inst_f() { mkdir "$H/bin" && printf '#!/bin/sh\nexit 1\n' > "$H/bin/python3" && chmod +x "$H/bin/python3"
   PATH="$H/bin:$PATH" inst --no-tests >/dev/null 2>"$H/err"; [ $? = 2 ] && grep -q python3 "$H/err"; }
 inst_g() { env HOME=$H CLAUDE_HOME=$H/x bash install.sh --no-tests >/dev/null && [ -f "$H/x/concord/concord.py" ] && [ ! -e "$H/.claude" ]; }
-inst_h() { local g="$H/.claude/concord/tests/slim_test.sh" m="$H/.claude/concord/tests/team_test.sh"   # a suite Concord retired: removed, kept in the backup; a team's own suite: kept
-  inst --no-tests >/dev/null && echo old > "$g" && echo team > "$m" && inst --dry-run > "$H/out" && grep -qF "would remove $g" "$H/out" && [ -f "$g" ] &&
+inst_h() { local g="$H/.claude/concord/tests/slim_test.sh" m="$H/.claude/concord/tests/team_test.sh" v="$H/.claude/concord/concordlib/view"   # a suite and a module folder Concord retired: removed, the suite kept in the backup; a team's own suite: kept
+  inst --no-tests >/dev/null && echo old > "$g" && echo team > "$m" && mkdir "$v" && echo old > "$v/model.py" && inst --dry-run > "$H/out" && grep -qF "would remove $g" "$H/out" && [ -f "$g" ] &&
   ! grep -qF "remove $m" "$H/out" && inst --no-tests > "$H/out" && [ ! -e "$g" ] && grep -qF "remove $g" "$H/out" &&
-  [ "$(cat "$m")" = team ] && ! grep -qF "remove $m" "$H/out" &&
+  [ "$(cat "$m")" = team ] && ! grep -qF "remove $m" "$H/out" && [ ! -e "$v" ] &&
   [ "$(cat "$H"/.claude/concord/backup/*-pre-install*/tests/slim_test.sh)" = old ] && [ -f "$H/.claude/concord/tests/run_all.sh" ]; }
 # link mode: $DEST/commands/concord -> the repo commands dir, $DEST/agents/<name>.md -> each repo agent file (symlinks)
 links_made() { local n

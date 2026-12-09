@@ -150,71 +150,15 @@ def run_open(run_dir):
             and not ((run_dir / "meta.json").exists() and (run_dir / "report.md").exists()))
 
 
-def committed(decisions):
-    """The committed decisions (those with a seq), in sequence order; refusals have no seq."""
-    return sorted((r for r in decisions if type(r.get("seq")) is int), key=lambda r: r["seq"])
-
-
-def derive(assignments, decisions):
-    """{assignment id: {"rev", "instruction", "decisions", "holds", "parent", "phases", "label"}}, derived from the
-    records: rev counts the committed amends whose `affected` holds the assignment, the instruction is its scope line
-    followed by those amends' texts in sequence order, decisions are their ids, and holds are the committed holds that
-    affect it and that no committed release names."""
-    done = committed(decisions)
-    released = {r.get("hold") for r in done if r.get("kind") == "release"}
-    out = {}
-    for aid, rec in assignments.items():
-        amends = [r for r in done if r.get("kind") == "amend" and aid in (r.get("affected") or [])]
-        out[aid] = {"rev": len(amends), "decisions": [r["id"] for r in amends],
-                    "instruction": "\n".join([scope_line(rec)] + [str(r.get("text") or "") for r in amends]),
-                    "holds": [r["id"] for r in done if r.get("kind") == "hold" and aid in (r.get("affected") or [])
-                              and r["id"] not in released],
-                    "parent": rec.get("parent"), "phases": (rec.get("scope") or {}).get("phases") or [],
-                    "label": rec.get("label")}
-    return out
-
-
-def scope_line(rec):
-    scope = rec.get("scope") or {}
-    return (f"Delegated scope: phase {', '.join(str(p) for p in scope.get('phases') or []) or '-'}; files "
-            f"{', '.join(scope.get('files') or []) or 'none listed'}.")
-
-
-def superseded(state, der):
-    """Whether a run's start state names an assignment whose instruction revision is now above the run's."""
-    info = der.get(state.get("assignment")) if state.get("assignment") else None
-    return bool(info) and (state.get("instruction_rev") or 0) < info["rev"]
-
-
-def stale_reason(state, der):
-    """Why a governed run earns no credit and joins nothing, naming the decisions: a later amend superseded it, or its
-    assignment is held. None for a current run and for an ungoverned one."""
-    aid = state.get("assignment")
-    info = der.get(aid) if aid else None
-    if not info:
-        return None
-    rev, out = state.get("instruction_rev") or 0, []
-    if rev < info["rev"]:
-        out.append(f"run {state.get('run_id') or '?'} is superseded: {', '.join(info['decisions'][rev:])} amended "
-                   f"assignment {aid} after the run started at instruction revision {rev} (now {info['rev']})")
-    if info["holds"]:
-        out.append(f"assignment {aid} is held by {', '.join(info['holds'])}")
-    return "; ".join(out) or None
-
-
-def phase_states(root, approved, rev_n, runs, gov=None):
+def phase_states(root, approved, rev_n, runs):
     """{phase: (state, detail)} for each phase of the approved text `approved` (revision `rev_n`), from the last of its
     counted runs among `runs` [(state, meta)], oldest first. PASS: that run passed the requirements this text holds
     for the phase (phase_requirements of the phase.md it ran). CHANGED: it passed requirements that a later revision
-    changed. Else FAIL, OPEN, NO VERDICT or NOT RUN. A CHANGED, SUPERSEDED, FAIL or NOT RUN phase needs a run; an
-    OPEN run needs --end and a verdict, a NO VERDICT run a verdict. On a governed ticket (`gov`, derive's
-    assignments) a superseded run that ended without a verdict is history and skipped, and a phase whose last run is
-    superseded and has its verdict is SUPERSEDED: it needs a run under the current instruction."""
+    changed. Else FAIL, OPEN, NO VERDICT or NOT RUN. A CHANGED, FAIL or NOT RUN phase needs a run; an OPEN run needs
+    --end and a verdict, a NO VERDICT run a verdict."""
     last, out = {}, {}
     for state, meta in runs:
         if counted_run(root, state, meta):
-            if gov is not None and meta and not meta.get("verdict") and superseded(state, gov):
-                continue
             last[state.get("phase")] = (state, meta)
     for number in dict.fromkeys(key for key, _, _ in plan.phase_spans(approved)):
         if number not in last:
@@ -222,9 +166,7 @@ def phase_states(root, approved, rev_n, runs, gov=None):
             continue
         state, meta = last[number]
         rid = meta.get("run_id") or state.get("run_id")
-        if gov is not None and meta and meta.get("verdict") and superseded(state, gov):
-            out[number] = ("SUPERSEDED", stale_reason({**state, "run_id": rid}, gov))
-        elif not meta or not meta.get("verdict"):
+        if not meta or not meta.get("verdict"):
             if run_open(Path(root) / rid if rid else Path(root)):
                 out[number] = ("OPEN", f"run {rid}")
             else:
