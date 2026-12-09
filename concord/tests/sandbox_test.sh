@@ -8,8 +8,8 @@
 # Run: bash ~/.claude/concord/tests/sandbox_test.sh [W P S F E]   (exit 0 = every selected check passed).
 . "$(dirname "$0")/lib.sh"; sections "W P S F E" "$@"; fixture '*.sb'
 mkdir "$T/octmp"
-# A fake opencode binary so build_command resolves a path in --dry-run (never executed here).
-printf '#!/bin/sh\necho fake-opencode\n' > "$T/bin/opencode"; chmod +x "$T/bin/opencode"
+# Fake opencode and pi binaries so build_command resolves a path in --dry-run (never executed here).
+printf '#!/bin/sh\necho fake-opencode\n' > "$T/bin/opencode"; printf '#!/bin/sh\n' > "$T/bin/pi"; chmod +x "$T/bin/opencode" "$T/bin/pi"
 # Keep OpenCode's temp allowance narrow and OUTSIDE the suite's own tmp, so the "write outside" target ($HOME)
 # is not transitively allowed by a broad $TMPDIR write rule.
 export TMPDIR="$T/octmp"
@@ -118,7 +118,6 @@ else
   # nothing there, so a pi run's profile denies the whole folder. (The profile holds resolved paths: match the tail.)
   grep -qF "$HOME/.claude\"))" "$SB" && bad "P.9 ~/.claude is blanket read-denied (breaks OpenCode)" \
     || ok "P.9 ~/.claude is not blanket-denied to OpenCode (only its sensitive data is)"
-  printf '#!/bin/sh\n' > "$T/bin/pi"; chmod +x "$T/bin/pi"
   drykeep pi --via pi --model opencode-go/x
   grep -qF "$HOME/.claude\"))" "$SB_pi" && ok "P.10 a pi run's profile denies all of ~/.claude" \
     || bad "P.10 ~/.claude is not read-denied to pi (profile: ${SB_pi:-none})"
