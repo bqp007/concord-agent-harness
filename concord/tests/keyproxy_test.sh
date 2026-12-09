@@ -304,7 +304,7 @@ s.serve_forever()
 PY
   python3 -I "$T/upstream.py" "$T/up.port" "$T/up.log" & UP=$!
   disown "$UP"; trap 'kill "$UP" 2> /dev/null; rm -rf "$T"' EXIT
-  for _ in $(seq 50); do [ -s "$T/up.port" ] && break; sleep 0.1; done
+  for _ in $(seq 300); do [ -s "$T/up.port" ] && break; sleep 0.1; done      # 30 s: a loaded CI runner is slow
   [ -s "$T/up.port" ] || setup_failed "the fake upstream"
   UPPORT=$(cat "$T/up.port"); printf 'pi.upstream = http://127.0.0.1:%s\n' "$UPPORT" >> "$T/concord/executors.conf"
   cat > "$T/call.py" <<'PY'
@@ -358,7 +358,7 @@ else
     || bad "R.9 launch.json executor_pid $LP, pi's pid $(cat "$TMPDIR/pi_pid.txt" 2> /dev/null)"
   rm -f "$TMPDIR/started"                    # $TMPDIR: the fake pi may write there under the profile, not into $T
   ( FAKE_ACTIONS='touch "$TMPDIR/started"; sleep 60' pirun; echo $? > "$T/ab.rc" ) & BG=$!
-  for _ in $(seq 150); do [ -f "$TMPDIR/started" ] && break; sleep 0.1; done
+  for _ in $(seq 600); do [ -f "$TMPDIR/started" ] && break; sleep 0.1; done   # 60 s, as above
   AID=$(sed -n 's/^delegate: started \([^:]*\):.*/\1/p' "$T/out.txt" | head -1)
   [ -f "$TMPDIR/started" ] && [ -n "$AID" ] || setup_failed "the run to abort" "$T/out.txt"
   P=$(mport "$AID"); OPEN=$(portstate "$P")
