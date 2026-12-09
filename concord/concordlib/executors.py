@@ -258,14 +258,17 @@ PROFILE = HERE / "opencode.sandbox.sb"      # template; sandbox_cmd renders it p
 #    limit the ticket already accepts; the stronger fix is the OpenShell pilot.
 #  - ~/Library/Keychains IS denied and safe: that is where Claude Code's own OAuth token lives, and OpenCode runs
 #    fine without the keychain.
-#  - ~/.claude is NOT denied wholesale: OpenCode reads some benign part of it (e.g. the live concord install) and a
-#    blanket deny makes every run fail. Only the sensitive data under it is denied: the config file (~/.claude.json,
-#    which can hold MCP tokens), conversation transcripts (projects/), session state and command history.
+#  - Claude Code's data is denied: its config file (~/.claude.json, which can hold MCP tokens), transcripts
+#    (projects/), session state, command history and the Concord install, its temporary folder (other sessions'
+#    scratchpads) and the desktop app's folder. An agent that cannot read them neither leaks them nor spends minutes
+#    searching them for Concord's source. ~/.claude as a whole is denied to pi only (build_command): OpenCode stops
+#    with an error before its first model call when it cannot read that folder (seen again with 2.0.26, 2026-12-09).
 SANDBOX_DENY_READ = ("~/.ssh", "~/.aws", "~/.config/gcloud", "~/.config/gh", "~/.gnupg", "~/.docker",
                      "~/Library/Keychains", "~/.netrc", "~/.npmrc", "~/.pypirc", "~/.git-credentials",
                      "~/.cache/huggingface/token", "~/.cache/huggingface/stored_tokens", "~/.kube",
                      "~/.claude.json", "~/.claude/projects", "~/.claude/sessions", "~/.claude/session-data",
-                     "~/.claude/history.jsonl")
+                     "~/.claude/history.jsonl", "~/.claude/concord", f"/tmp/claude-{os.getuid()}",
+                     "~/Library/Application Support/Claude")
 
 
 def opencode_dirs():
@@ -281,6 +284,15 @@ def opencode_dirs():
 
 
 KEYPROXY = Path(__file__).with_name("keyproxy.py")      # run as a script in front of a pi command (build_command)
+CHECK_TIMEOUT_S = 300          # per acceptance, baseline or characterization command (executors.conf: check_timeout)
+# A pi extension (build_command writes it into the run's agent folder): pi's bash tool has no default timeout, so a
+# call that names none gets check_timeout seconds, the limit of an acceptance command.
+PI_BASH_TIMEOUT = """export default function (pi) {
+  pi.on("tool_call", (event) => {
+    if (event.toolName === "bash" && event.input.timeout == null) event.input.timeout = %d;
+  });
+}
+"""
 
 
 def key_stores():
@@ -357,19 +369,23 @@ def sandbox_cmd(cmd, repo, run_dir, conf, args, deny=(), egress_port=None):
 
 def render_profile(repo, run_dir, conf, deny=(), egress_port=None):
     """Render the template to a concrete per-run profile, <run>/sandbox.sb (like dsh.patch.yml), and return its path:
-    the {{...}} write-subpaths, the {{READ_DENY}} block (SANDBOX_DENY_READ, `deny` and opencode.sandbox_deny) and the
-    {{EGRESS}} block (empty, or the outbound limit to egress_port) are substituted, and sandbox-exec loads the rendered
-    copy with -f (no -D params)."""
+    the {{...}} write-subpaths, the {{READ_DENY}} block (SANDBOX_DENY_READ and `deny`, less an entry that holds the run's
+    worktree, git directory or $TMPDIR, then opencode.sandbox_deny) and the {{EGRESS}} block (empty, or the outbound
+    limit to egress_port) are substituted, and sandbox-exec loads the rendered copy with -f (no -D params)."""
     data, cache, _config = opencode_dirs()      # config dir stays readable (not writable), so it is not templated
-    denied = [Path(os.path.expanduser(p)) for p in SANDBOX_DENY_READ] + [Path(p) for p in deny]
-    for raw in conf.get("opencode.sandbox_deny", "").split(":"):
-        if raw.strip():
-            p = Path(raw.strip()).expanduser()
-            denied.append(p if p.is_absolute() else Path(repo) / p)
     gitdir = git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
     values = {"WORKTREE": Path(repo), "OC_DATA": data, "OC_CACHE": cache,
               "TMP": Path(os.environ.get("TMPDIR") or "/tmp"), "GITDIR": Path(gitdir)}
     values = {k: str(v.resolve()) for k, v in values.items()}
+    # Concord's own entry that holds the run's folders would lock the run out (a checkout in Claude Code's temporary
+    # folder), so it is left out; the owner's opencode.sandbox_deny entries apply as written.
+    own = [Path(values[k]) for k in ("WORKTREE", "GITDIR", "TMP")]
+    denied = [p for p in [Path(os.path.expanduser(e)) for e in SANDBOX_DENY_READ] + [Path(e) for e in deny]
+              if not any(o.is_relative_to(p.resolve()) for o in own)]
+    for raw in conf.get("opencode.sandbox_deny", "").split(":"):
+        if raw.strip():
+            p = Path(raw.strip()).expanduser()
+            denied.append(p if p.is_absolute() else Path(repo) / p)
     text = PROFILE.read_text()
     for name, value in values.items():
         text = text.replace("{{" + name + "}}", json.dumps(value))
@@ -442,14 +458,19 @@ def build_command(executor, binary, task, contract, model, mode, wall_text, run_
         proxied = on and model.startswith(("opencode/", "opencode-go/")) and (keyfile.is_file() or bool(env_key))
         if not on and (keyfile.is_file() or env_key):
             env["OPENCODE_API_KEY"] = "".join(keyfile.read_text().split()) if keyfile.is_file() else env_key
-        # --no-approve: never execute repo-local .pi/ extension code; --no-context-files: skip AGENTS.md/CLAUDE.md
+        (agent / "bash-timeout.js").write_text(
+            PI_BASH_TIMEOUT % parse_wall(conf.get("check_timeout") or f"{CHECK_TIMEOUT_S}s"))
+        # --no-approve: never execute repo-local .pi/ extension code; --no-context-files: skip AGENTS.md/CLAUDE.md;
+        # -e: the bash timeout
         cmd = [binary, "-p", "--session-dir", str(scratch / "sessions"), "--no-approve", "--no-context-files",
-               "--append-system-prompt", contract, "--model", model.replace("#", ":")]
+               "-e", str(agent / "bash-timeout.js"), "--append-system-prompt", contract,
+               "--model", model.replace("#", ":")]
         if mode == "readonly":
             cmd += ["--tools", "read"]
         cmd += ["--", task]
         port = pi_egress_port(conf, proxied)
-        cmd = sandbox_cmd(cmd, repo, run_dir, conf, args, deny=key_stores() if proxied else (), egress_port=port)
+        deny = (Path.home() / ".claude", *(key_stores() if proxied else ()))       # pi reads nothing in ~/.claude
+        cmd = sandbox_cmd(cmd, repo, run_dir, conf, args, deny=deny, egress_port=port)
         if proxied:
             if env_key and not keyfile.is_file():
                 env["OPENCODE_API_KEY"] = env_key       # for the proxy, which reads it and removes it from pi's env

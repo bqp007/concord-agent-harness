@@ -368,7 +368,8 @@ def cmd_plan_verdict(args):
     # leaves the answer ambiguous, so nothing is recorded.
     verdicts = re.findall(r"^\W*VERDICT:\W*(APPROVE|REVISE)\b", answer, re.M)
     if not verdicts:
-        die(f"no `VERDICT: APPROVE` or `VERDICT: REVISE` line in {args.plan_verdict}")
+        die(f"no `VERDICT: APPROVE` or `VERDICT: REVISE` line in {args.plan_verdict}: give the plan verifier's answer "
+            "as it gave it")
     if len(verdicts) > 1:
         die(f"{args.plan_verdict} holds {len(verdicts)} VERDICT lines; the answer must hold exactly one: nothing "
             "recorded")

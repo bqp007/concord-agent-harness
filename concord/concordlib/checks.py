@@ -12,12 +12,11 @@ from pathlib import Path
 
 from .rules import RESOURCE_RC, acceptance_tally, nothing_flags
 from .base import INDEX, conf_flag, forget_git_layout, load_conf
-from .executors import ANSI, TAIL_BYTES, _kill_group, clean_env
+from .executors import ANSI, CHECK_TIMEOUT_S, TAIL_BYTES, _kill_group, clean_env
 from .interfaces import interface_problems
 from .tree import graded_copy, TreeError
 
 
-CHECK_TIMEOUT_S = 300          # per baseline / characterization command (executors.conf: check_timeout)
 CHECK_DRAIN_S = 5              # after a check times out and its group is killed: the wait for its exit
 
 # Static checks (zero model tokens): findings on the phase's files before and after the run; only NEW ones reported.
