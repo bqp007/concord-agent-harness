@@ -5,7 +5,7 @@ Usage:
   concord.py [MODEL] PHASE [--plan PLAN.md] [--via EXECUTOR] [--model ID]
               [--wall 30m] [--repo DIR] [--extra TEXT] [--no-ignored] [--no-baseline] [--force] [--dry-run]
               [--user-approved QUOTE]
-  concord.py --lint PHASE [--plan PLAN.md] [--repo DIR]                   # zero-token pre-flight: ACCEPTANCE LINT and PLAN LINT lines;
+  concord.py --lint PHASE [--plan PLAN.md] [--repo DIR]                   # zero-token pre-flight: ACCEPTANCE CONFLICT and PLAN LINT lines;
                                               # writes the plan read for the plan-verifier and prints PLAN-READ: <path>
   concord.py --plan-verdict FILE [--plan PLAN.md] [--repo DIR]            # record the plan-verifier's answer (VERDICT, PLAN-HASH)
   concord.py --review RUN_ID|last [MODEL] [--repo DIR] [--files GLOBS] [--exclude GLOBS]
@@ -25,9 +25,8 @@ Usage:
                                               # before a Claude implementer / planner run
   concord.py --end RUN_ID|last [--repo DIR]                                # after it: same report as a CLI run
   concord.py --abort RUN_ID|last [--repo DIR]
-  concord.py --estimate [--plan PLAN.md] [--repo DIR]                     # phase minutes, lanes, critical path, ETA from the run ledger
   concord.py --phases [--plan PLAN.md] [--repo DIR]                       # each approved phase and the state its runs leave it in
-  concord.py --report [--plan PLAN.md] [--repo DIR]                       # test report for the owner's acceptance test; stops the drift clock
+  concord.py --report [--plan PLAN.md] [--repo DIR]                       # test report for the owner's acceptance test
   concord.py --verdict RUN_ID|last PASS|FAIL [--cause EXECUTOR|PLAN_GAP|TEST_DEFECT|FLAKY|PROVIDER|BLOCKED] [--note TEXT]
               [--tokens N]
   concord.py --suite --base REV [--repo DIR]                              # old-test check: lists the base's tests that the
@@ -73,8 +72,9 @@ a tool (git, gh) missing or failing, a model review that ended with no usable an
 missing; 4 unknown model (--fork-graded: a run in the fork or --dest is open); 5 billing guard; 6 baseline; 7 PASS
 refused (an acceptance result missing or not the expected one, a rejected run, a checkout that no longer holds the
 graded candidate, its grading files or the state it was graded in), or --grade refused (the checkout differs from the
-run's start outside its write scope); 8 PR review-round cap; 9 provider refusal; 10 DRIFT BLOCK or a reported plan;
-11 plan text with no plan-verifier APPROVE, or the approved revision's plan read gone, unreadable or changed after it;
+run's start outside its write scope); 8 PR review-round cap; 9 provider refusal; 10 attempt cap (three attempts
+of the phase since its last PASS); 11 plan text with no plan-verifier APPROVE, or the approved revision's plan
+read gone, unreadable or changed after it;
 75 PR head unsettled or unverified (gh's head and the fetched pull ref differ, or one is unreadable; run again); 124
 timeout; 125 resource limit (run watchdog, or free disk below the floor); 130 a delegate run interrupted (its executor
 stopped and its lock released).
@@ -101,12 +101,12 @@ from concordlib.plan import phase_key
 from concordlib.base import _rel_files, die, keep_git_layout, load_conf, load_models, phase_arg, repo_root
 from concordlib.executors import EXECUTORS, MODE_ENFORCED, billing, clean_env, resolve_bin, resolve_target
 from concordlib.store import find_run
-from concordlib.gates import cmd_drift, cmd_drift_hook, cmd_plan_verdict
+from concordlib.gates import cmd_plan_verdict
 from concordlib.review import cmd_review, cmd_review_packet, cmd_review_record
 from concordlib.prreview import cmd_pr_status, cmd_review_pr
 from concordlib.runs import cmd_abort, cmd_begin, cmd_end, cmd_lint, cmd_run
 from concordlib.verdicts import CAUSES, cmd_fork_graded, cmd_grade, cmd_verdict
-from concordlib.report import cmd_estimate, cmd_phases, cmd_report
+from concordlib.report import cmd_phases, cmd_report
 from concordlib.routes import OUTCOMES, ROUTES, cmd_route
 from concordlib.suite import cmd_suite
 
@@ -287,31 +287,24 @@ def run_options(parser):
                              "result missing or not the expected one, a rejected run, a post-run command that changed "
                              "the tree, or a checkout that no longer holds the graded candidate")
     parser.add_argument("--user-approved", metavar="QUOTE",
-                        help="the user's words: they lift a DRIFT BLOCK (exit 10) or the PR review-round cap (exit 8) "
+                        help="the user's words: they lift the attempt cap (exit 10) or the PR review-round cap (exit 8) "
                              "and, with --review-pr --exclude, waive an excluded file they name; they never open "
                              "the plan-verifier gate (exit 11) and never raise a reviewer's rank; recorded in the run")
     parser.add_argument("--dry-run", action="store_true")
 
 
 def plan_options(modes):
-    """The plan: its check, its approval, its estimate, its phases, its drift and its report."""
+    """The plan: its check, its approval, its phases and its report."""
     modes.add_argument("--lint", metavar="PHASE", type=phase_arg, help="read-only pre-flight review of a phase")
     modes.add_argument("--plan-verdict", metavar="FILE", help="record the plan-verifier's answer (its VERDICT: "
                         "line) for this plan text; --begin and executor runs need an APPROVE (exit 11)")
-    modes.add_argument("--estimate", action="store_true", help="phase minutes from the run ledger, lanes, critical "
-                        "path and ETA of the plan; stores the ETA for the drift gate")
     modes.add_argument("--phases", action="store_true", help="print each phase of the plan's current approved "
                         "revision and the state its runs leave it in: PASS, CHANGED (a later revision changed what its "
                         "PASS graded), FAIL, OPEN, NO VERDICT or NOT RUN; a CHANGED, FAIL or NOT RUN phase needs a run, "
                         "an OPEN run --end and a verdict, a NO VERDICT run a verdict; exit 11 when the plan on disk has "
                         "no recorded APPROVE")
-    modes.add_argument("--drift", action="store_true", help="print the plan's drift: time against ETA:, size "
-                        "against Size:, changed files against Files: and Follow-through: (warn at 1.2x, block at 1.5x: "
-                        "exit 10)")
-    modes.add_argument("--drift-hook", action="store_true", help="PostToolUse hook: tick the drift clock; print "
-                        "only when the drift level changes")
     modes.add_argument("--report", action="store_true", help="write the test report for the owner's acceptance test "
-                        "(REPORT_<ticket>-<id>.md in the runs root) and stop the drift clock")
+                        "(REPORT_<ticket>-<id>.md in the runs root)")
 
 
 def record_options(parser, modes):
@@ -329,7 +322,7 @@ def record_options(parser, modes):
                         "abort, which a failed C or C++ assertion gives). Acceptance "
                         "commands run under /bin/sh -c without pipefail: a pipeline's exit is its last command's")
     parser.add_argument("--note", help="with --verdict: short reason; with --route: why the session took that route")
-    parser.add_argument("--cause", choices=CAUSES, help="with --verdict: why a FAIL failed (only EXECUTOR counts as an attempt)")
+    parser.add_argument("--cause", choices=CAUSES, help="with --verdict: why a FAIL failed (a PROVIDER failure is no attempt)")
     parser.add_argument("--tokens", metavar="N|auto",
                         help="with --verdict: Claude-session tokens for this phase; 'auto' sums the repository's newest "
                              "session transcript since the previous verdict")
@@ -406,9 +399,7 @@ def registry_options(parser, modes):
 # The commands, by the option that names each one. --lint and --begin stand in main: their phase may be 0.
 MODES = {
     "plan_verdict": cmd_plan_verdict,
-    "estimate": cmd_estimate,
     "phases": cmd_phases,
-    "drift": cmd_drift,
     "report": cmd_report,
     "end": cmd_end,
     "abort": cmd_abort,
@@ -446,8 +437,6 @@ def main():
         if isinstance(value, str) and value.lower().startswith("concord:"):
             setattr(args, name, value[len("concord:"):])
     args.plan_given = args.plan is not None
-    if args.drift_hook:
-        return cmd_drift_hook()
     if args.plan is None:
         args.plan = "PLAN.md"
     if args.repo and not os.path.isdir(args.repo):

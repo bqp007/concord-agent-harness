@@ -1,12 +1,11 @@
 #!/bin/bash
-# concord.py on C++ phases, and a few plan and argument checks: the lint of the word characterization without its marker
-# and of git inside $( ) (4); --repo takes a directory (8); --mutate runs C/C++ and listed mutants in an isolated copy (3;
+# concord.py on C++ phases, and a few plan and argument checks: the template's git diff --quiet example carries the
+# (characterization) marker (4); --repo takes a directory (8); --mutate runs C/C++ and listed mutants in an isolated copy (3;
 # 3b: C/C++ files in build trees, nothing to mutate); --restore leaves restored sources newer than the build (2).
 # Sections 2 and 3 build a small CMake project (SKIP without cmake, ctest, c++). No network: fake qwen executor and reviewer.
 # Run: bash ~/.claude/concord/tests/cpptools_test.sh [SECTION ...]   (default all; exit 0 = every selected check passed)
 . "$(dirname "$0")/lib.sh"; sections "4 8 3 3b 2" "$@"; fixture
 mkdir "$T/tmp"
-lint(){ sed -n 's/^ACCEPTANCE LINT: //p' "$T/out.txt"; }
 mtime(){ python3 -I -c 'import os,sys; print(os.stat(sys.argv[1]).st_mtime_ns)' "$1"; }
 # newrepo PLAN_BODY: a.py, tests/test_a.py (passes) and PLAN_T.md whose phase 1 text is PLAN_BODY (printf format)
 newrepo(){ rm -rf "$R"; gitrepo "$R" 'mkdir tests; printf "x = 1\n" > a.py; printf "assert True\n" > tests/test_a.py'
@@ -17,41 +16,9 @@ mut(){ TMPDIR="$T/tmp" $DP --mutate "$MR" --mutants "$1" "${@:2}" --repo "$R" > 
 leftover(){ ls -A "$T/tmp" | grep -v "^xcrun_db"; }
 # refused FILE...: --mutate refuses each --mutants file with a message of its own (exit 2) and makes no copy; M is the last one
 refused(){ for M in "$@"; do mut "$M"; RC=$?; [ $RC -eq 2 ] && grep -qE -- '--mutants(\[0\])?:' "$T/out.txt" && [ -z "$(leftover)" ] || return 1; done; }
-# PLAN_L.md: phases for --lint with a Claude executor (dry runs: no model call)
-lintplan(){ cat > "$R/PLAN_L.md" <<'P'
-# Plan
-## Phase 1 - git inside a command substitution
-Executor: concord:implementer-opus48
-Risk: medium
-Files: a.py
-Acceptance:
-- `test -z "$(git diff --name-only HEAD -- include)"`
-- `git diff --quiet HEAD -- include`
-## Phase 2 - characterization markers
-Executor: concord:implementer-opus48
-Risk: medium
-Files: a.py
-Acceptance:
-- `python3 tests/test_a.py` characterization of the old output
-- `true` (characterization: the P4 list)
-- `ls`
-  (characterization)
-P
-}
 
 if sel 4; then
-echo "== 4 --lint: the word characterization without its marker; git inside \$( )"
-newrepo ''; lintplan
-$DP --lint 2 --plan PLAN_L.md --dry-run --via qwen --model fake/m --repo "$R" > "$T/out.txt" 2>&1; RC=$?
-N=$(lint | grep -ci characterization); L=$(lint | grep -i characterization)
-[ $RC -eq 0 ] && [ "$N" = 1 ] && case "$L" in *"python3 tests/test_a.py"*"(characterization)"*|*"(characterization)"*"python3 tests/test_a.py"*) true;; *) false;; esac \
-  && ok "--lint: one ACCEPTANCE LINT line for the word characterization without a marker, none for the marked variants" \
-  || { bad "near-miss lint rc=$RC n=$N"; lint; }
-$DP --lint 1 --plan PLAN_L.md --dry-run --via qwen --model fake/m --repo "$R" > "$T/out.txt" 2>&1; RC=$?
-N=$(lint | grep -cF 'git diff --quiet HEAD --'); L=$(lint | grep -F 'git diff --quiet HEAD --')
-[ $RC -eq 0 ] && [ "$N" = 1 ] && case "$L" in *'test -z "$(git diff'*) true;; *) false;; esac \
-  && ok "one ACCEPTANCE LINT line for test -z \"\$(git diff ...)\", suggesting git diff --quiet HEAD --; none for that form itself" \
-  || { bad "git lint rc=$RC n=$N"; lint; }
+echo "== 4 the template's git diff --quiet example carries the (characterization) marker"
 # the form passes before any change, so without the marker a phase copied from the template is refused (exit 6)
 unit "PLAN_TEMPLATE.md's git diff --quiet example carries the (characterization) marker" "$SRC/PLAN_TEMPLATE.md" <<'PY'
 import sys

@@ -22,9 +22,9 @@ PACKAGE = "bash tests/package_test.sh"
 DEMO = "bash tests/demo_test.sh"
 FULL = (RUN_ALL, PACKAGE, DEMO)
 
-# Module -> suites that hold its promises (the former CONTRIBUTING.md module table). report runs
-# delegate for `--estimate` and verdicts runs worktree for `wt.py join`. The tier lint lives in
-# executors (plan_dispatch), the signature gate in checks and verdicts (guards section T).
+# Module -> suites that hold its promises (the former CONTRIBUTING.md module table). verdicts runs
+# worktree for `wt.py join`. The tier lint lives in executors (plan_dispatch), the signature gate
+# in checks and verdicts (guards section T).
 MODULE_SUITES = {
     "executors": ("delegate", "sandbox", "plan_dispatch", "keyproxy"),
     "keyproxy": ("keyproxy", "delegate", "sandbox"),
@@ -39,7 +39,7 @@ MODULE_SUITES = {
     "prgate": ("prgate", "pr_review", "delta"),
     "prreview": ("prgate", "pr_review", "delta"),
     "diffs": ("prgate", "pr_review", "delta"),
-    "report": ("handoff", "review_coverage", "delegate"),
+    "report": ("handoff", "review_coverage"),
 }
 
 # A change to one of these feeds most suites: base, records, store, tree, the run state and the verdict rules.

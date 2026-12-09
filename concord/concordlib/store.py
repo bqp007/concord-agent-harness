@@ -1,5 +1,5 @@
 """The records a command writes: the checkout's lock and its holders, the run folders and how a run id resolves, the
-drift state, the review ledgers and meta.json."""
+tickets' approvals (drift.json), the review ledgers and meta.json."""
 import contextlib
 import fcntl
 import json
@@ -251,7 +251,7 @@ def new_run_dir(root, label, phase, prefix=""):
             run_id = f"{base_id}-{n}"
 
 
-DRIFT_KEYS = ("tickets", "verdicts", "estimates", "reports")   # not a 3.0.x checkout entry; 3.1 reads the last three only
+DRIFT_KEYS = ("tickets", "verdicts", "estimates", "reports")   # not a 3.0.x checkout entry; the last three are 3.0.x records
 
 
 def load_drift(root):
@@ -268,7 +268,7 @@ def drift_update(root, locked=False):
     an error and changed it. Pruned on write: a ticket whose checkout folder is gone and that holds no approved
     revision, and a 3.0.x checkout entry of a folder that is gone. A ticket with a revision outlives its checkout
     (`wt.py done` removes it after the push): the PR gate and the PR review read its approvals. The 3.0.x keys
-    "verdicts", "estimates" and "reports" are read for the migration and closures and never written."""
+    "verdicts", "estimates" and "reports" stay as they are; nothing reads them."""
     with contextlib.nullcontext() if locked else decision_lock(root):     # re-entrant: a holder of the lock may call it
         data = load_drift(root)
         before = json.dumps(data)
@@ -287,8 +287,8 @@ def write_state(run_dir, state):
 
 
 def decision_lock(root):
-    """The decision lock: <runs root>/drift.lock through the re-entrant file_lock. Runs register and the report closes
-    under it. Lock order: a checkout's run lock, then this lock, then a run's meta lock. The test pause "drift" comes
+    """The decision lock: <runs root>/drift.lock through the re-entrant file_lock. drift.json changes and the route
+    records are written under it. Lock order: a checkout's run lock, then this lock, then a run's meta lock. The test pause "drift" comes
     right before the lock is taken."""
     test_pause("drift")
     return file_lock(Path(root) / "drift.lock")
@@ -539,16 +539,19 @@ def latest_run(repo, want="any"):
     return runs[-1] if runs else None
 
 
-def phase_attempts(root, repo, plan_rel, phase):
+def phase_attempts(root, repo, plan_rel, phase, ticket=None):
     """[(state, meta)] of this checkout's runs of the plan's phase that started after the phase's newest PASS verdict,
     oldest first: the attempts whose surviving changes the phase's next run starts on. A run that started before that
     verdict is the PASS's to account for, since the candidate it judged holds what the run left. A run without a
     meta.json (aborted, or still open) counts, since what it changed may still be in the checkout; a run refused or
-    stopped before its executor started (run_executed), dry runs, lints and reviews are no attempts."""
+    stopped before its executor started (run_executed), dry runs, lints and reviews are no attempts. With `ticket` (its
+    id), the runs of the phase in every checkout of that ticket instead, its checkout and the wt.py forks that share
+    its id, since the newest PASS among them: the attempt cap counts those."""
     runs = []
     for run, state in records.run_records(root, "state.json"):
-        if (phase_run_folder(run.name) and state.get("start_tree") and state.get("repo") == str(repo)
-                and state.get("plan") == plan_rel and str(state.get("phase")) == str(phase)
+        ours = (state.get("ticket") == ticket if ticket
+                else state.get("repo") == str(repo) and state.get("plan") == plan_rel)
+        if (phase_run_folder(run.name) and state.get("start_tree") and ours and str(state.get("phase")) == str(phase)
                 and records.run_executed(run, state)):
             runs.append((state, records.read_json(run / "meta.json") or {}))
     runs.sort(key=lambda sm: sm[0].get("started") or 0)

@@ -131,15 +131,10 @@ newrepo r26 'git config --local concord.probe 1; grep -q 2 a.py'; begin; echo 'x
 rejected "(git internals)" && ok "a change the red run makes to git internals is a change of the run (rejected), not part of its start" \
   || { bad "red-run git config change hidden in the start state"; head -4 "$T/e.txt"; }
 
-echo "== run size and drift"
+echo "== run size"
 newrepo r38 'grep -q z a.py' 'a.py, c.py'; echo 'w = 0' >> "$R/a.py"
 begin; echo 'z = 2' >> "$R/a.py"; rm "$R/c.py"; end
 grep -q "^diff size: 4 lines (+1 -3)" "$T/e.txt" && ok "the run size runs from the start tree to the candidate: an earlier edit is left out, a deletion counts" \
   || { bad "run size"; grep "^diff size" "$T/e.txt"; }
-newrepo r38b 'grep -q 2 a.py' 'a.py' 'tests/t.sh' 'Tier: M\nSize: ~4 lines\nETA: 10 min\n'; echo 'y = 5' > "$R/b.py"
-begin; echo 'x = 2' > "$R/a.py"; echo 'y = 7' > "$R/b.py"; $DP --drift --plan PLAN_A.md --repo "$R" > "$T/d.txt" 2>&1
-grep -qF "changed outside Files: b.py" "$T/d.txt" && ok "drift compares content: replacing an earlier uncommitted edit with other text of the same size counts" \
-  || { bad "drift missed the content change of b.py"; cat "$T/d.txt"; }
-$DP --abort last --repo "$R" > /dev/null 2>&1
 
 finish

@@ -329,7 +329,8 @@ env > "$TMPDIR/pi_env.txt"; echo $$ > "$TMPDIR/pi_pid.txt"
 sh -c "${FAKE_ACTIONS:-true}"
 SH
   chmod +x "$T/bin/pi"; }
-pirun(){ $DP 1 --plan PLAN_K.md --via pi --model "${MODEL:-opencode-go/x#high}" --no-baseline --repo "$R" > "$T/out.txt" 2>&1; }
+# pirun: one pi run of phase 1; R and F run it more often than the attempt cap allows, so it carries the owner's words
+pirun(){ $DP 1 --plan PLAN_K.md --via pi --model "${MODEL:-opencode-go/x#high}" --no-baseline --user-approved "R and F probe the proxy" --repo "$R" > "$T/out.txt" 2>&1; }
 uplast(){ tail -1 "$T/up.log" | python3 -I -c 'import json, sys; d = json.loads(sys.stdin.read()); print(d["path"], d["headers"].get("Authorization"))'; }
 
 if sel R || sel F; then
