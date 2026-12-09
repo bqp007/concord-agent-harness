@@ -240,9 +240,10 @@ def graded_tree(repo, rec):
 
 
 def trees_stored(repo, *trees):
-    """Whether git still holds these tree objects (nothing references them, so git gc prunes them after
-    gc.pruneExpire)."""
-    return all(run_git(["cat-file", "-e", t], repo).returncode == 0 for t in trees)
+    """Whether git still holds these objects, trees or commits (nothing references a run's trees, so git gc prunes
+    them after gc.pruneExpire). One git call: each missing object prints `<id> missing`."""
+    res = run_git(["cat-file", "--batch-check=%(objecttype)"], repo, stdin="".join(f"{t}\n" for t in trees))
+    return res.returncode == 0 and "missing" not in res.stdout.split()
 
 
 def tree_paths(repo, old, new, diff_filter=None):
