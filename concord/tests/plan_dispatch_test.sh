@@ -181,15 +181,10 @@ $DP --verdict "$B" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
 
 echo "== OpenCode's edit rules follow the write policy"
 perm(){ sed -n 's/^opencode permission: //p' "$T/out.txt" | python3 -I -c "import json,sys; e=json.load(sys.stdin)['permission'].get('edit'); print(eval(sys.argv[1], {'e': e}))" "$1" 2>&1; }
-newrepo '# Plan\n## Phase 1 - a\nAcceptance:\n- `true`\n'
+newrepo '# Plan\n## Test plan\n| Behavior | Existing tests | Action | Home |\n|---|---|---|---|\n| t | none | ADD | tests/test_a.py |\n\n## Phase 1 - a\nFiles: a.py\nFollow-through: tests/**\nAcceptance:\n- `true`\n'
 dry opencode
-[ "$(perm 'isinstance(e, dict) and e.get("*") == "deny" and set(e.values()) == {"deny"}')" = "True" ] \
-  && ok "a phase with no Files: denies every edit explicitly" || bad "empty scope edit rule: $(perm 'e')"
-newrepo '# Plan\n## Test plan\n| Behavior | Existing tests | Action | Home |\n|---|---|---|---|\n| t | none | ADD | tests/test_a.py |\n\n## Phase 1 - a\nFiles: a.py, newdir/\nFollow-through: *.md, tests/**\nAcceptance:\n- `true`\n'
-dry opencode
-[ "$(perm '(e.get("PLAN_T.md"), e.get("tests/test_a.py"), list(e)[-1] in ("PLAN_T.md", "tests/test_a.py") or str(list(e)[-1]).endswith(("PLAN_T.md", "tests/test_a.py")))')" = "('deny', 'deny', True)" ] \
-  && ok "the plan and the grading files are denied after the allowed patterns that cover them" || bad "plan/grader edit rules: $(perm 'e')"
-[ "$(perm '"newdir/*" in e and e["newdir/*"] == "allow"')" = "True" ] && ok "a declared directory that does not exist yet gets its child pattern" \
-  || bad "declared directory children: $(perm 'e')"
+[ "$(perm '(list(e)[0], e["*"], e.get("PLAN_T.md"), e.get("tests/test_a.py"))')" = "('*', 'allow', 'deny', 'deny')" ] \
+  && ok "OpenCode may edit every file but the plan and the grading files, which come after the catch-all, so they win" \
+  || bad "plan/grader edit rules: $(perm 'e')"
 
 finish

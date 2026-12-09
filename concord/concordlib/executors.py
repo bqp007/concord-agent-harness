@@ -396,11 +396,10 @@ def render_profile(repo, run_dir, conf, deny=(), egress_port=None):
     return rendered
 
 
-def build_command(executor, binary, task, contract, model, mode, wall_text, run_dir, conf, allow_edit=None,
-                  repo=None, args=None, deny_edit=()):
-    """mode: full (edits + shell), readonly (lint: no edits, no shell).
-    allow_edit: OpenCode edit allow-patterns (from edit_patterns), [] for none; everything else is denied to the edit
-    tools. deny_edit: paths denied after them (the plan and the grading files)."""
+def build_command(executor, binary, task, contract, model, mode, wall_text, run_dir, conf, repo=None, args=None,
+                  deny_edit=()):
+    """mode: full (edits + shell), readonly (lint: no edits, no shell). deny_edit: the paths OpenCode's edit tools may
+    not write in full mode (the plan and the grading files); they may write every other file."""
     env = executor_env(executor, conf)
     combined = f"{contract}\n\n---\n\n{task}"
     if executor == "qwen":
@@ -414,11 +413,10 @@ def build_command(executor, binary, task, contract, model, mode, wall_text, run_
         else:
             bash_rules = {"*": "allow", **{p: "deny" for p in OPENCODE_BASH_DENY}}
             perm = {"bash": bash_rules, "webfetch": "deny", "external_directory": "deny"}
-            if allow_edit is not None:
-                # Last matching rule wins: catch-all deny first, then the phase's write scope, then the plan and the
-                # grading files, which an executor never writes even where its scope covers them (in_write_scope).
-                perm["edit"] = {"*": "deny", **{p: "allow" for p in allow_edit if p not in deny_edit},
-                                **{p: "deny" for p in deny_edit}}
+            if deny_edit:
+                # Last matching rule wins: everything first, then the plan and the grading files, which an executor
+                # never writes (in_write_scope). Files: is the planner's estimate, not a limit (CONTRACT.md).
+                perm["edit"] = {"*": "allow", **{p: "deny" for p in deny_edit}}
         perm.update(OPENCODE_ALWAYS_DENY)
         env["OPENCODE_CONFIG_CONTENT"] = json.dumps({"permission": perm})
         # Tool set stays the verified version; a repo's own opencode.json/.opencode plugins never load.

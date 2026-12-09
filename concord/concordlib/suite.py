@@ -156,7 +156,9 @@ def keep_results(path, results):
 
 def cmd_suite(args):
     """--suite: report each old test that the checkout broke or lost against --base, the commit the ticket started
-    from. Exit 0 when there is none, 1 when there is one, 2 when the check cannot run."""
+    from. The base's results are kept and reused by a later check of the same base unless they hold a test that the
+    candidate broke or lost, or lack one that fails on the candidate. Exit 0 when there is none, 1 when there is one,
+    2 when the check cannot run."""
     repo = repo_root(args.repo or os.getcwd())
     suite = repo_suite(repo)
     if suite is None:
@@ -181,7 +183,8 @@ def cmd_suite(args):
         on_cand = run_suite(repo, checked, command, "candidate", Path(scratch))
         on_base = read_results(kept)
         decisions = decide(on_base, on_cand)
-        reused = bool(on_base) and not any(d in ("regression", "lost") for d in decisions.values())
+        unseen = any(counts.get("fail") and key not in on_base for key, counts in on_cand.items())
+        reused = bool(on_base) and not unseen and not any(d in ("regression", "lost") for d in decisions.values())
         if not reused:
             on_base = run_suite(repo, base_tree, command, "base", Path(scratch))
             keep_results(kept, on_base)

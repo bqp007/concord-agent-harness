@@ -202,11 +202,11 @@ def _process_review(raw_text, meta, root, reviewer, run_id, diff_text, approve_o
 
 def review_files(repo, meta, cand=None):
     """The files of the run's graded change (phase base to candidate, or to `cand`, a stored tree, when given) that are
-    its phase's own (phase_owned: its Files: and write scope and the files that a record of an earlier attempt of the
-    phase names, not the work of a run beside it, of another run or of the owner that no record names) and not what
-    the report classed as
-    generated (cache and build output such as __pycache__,
-    .pytest_cache), so reviewers see the phase's work, not tool debris. The phase base (phase_base) is the start of the
+    its phase's: every file of the run's own change (its start tree to the candidate), inside its Files: or not, and
+    the files phase_owned gives (its Files: and write scope and the files that a record of an earlier attempt of the
+    phase names), less the work of a run beside it (`concurrent_files`) and what the report classed as generated (cache
+    and build output such as __pycache__, .pytest_cache). So reviewers see all of the phase's work, but not tool debris
+    or a change that another phase or the owner made between attempts. The phase base (phase_base) is the start of the
     first of the phase's attempts since its last PASS, so a failed attempt's surviving change is part of it. A file the
     run deleted is part of the change: every review shows its diff. A run without a candidate: the run's changed and
     created files that still exist."""
@@ -215,8 +215,11 @@ def review_files(repo, meta, cand=None):
         return [f for f in sorted(set(meta.get("changed", []) + meta.get("created", [])))
                 if f not in gen and (repo / f).is_file()]
     start, cand = (phase_base(meta), cand) if cand else stored_trees(repo, meta)
+    changed = tree_paths(repo, start, cand)
+    own = set(changed if start == meta["start_tree"] else tree_paths(repo, meta["start_tree"], cand))
     concurrent = meta.get("concurrent_files") or []
-    return [f for f in tree_paths(repo, start, cand) if f not in gen and phase_owned(meta, f, concurrent)]
+    return [f for f in changed if f not in gen
+            and ((f in own and not in_scope(f, concurrent)) or phase_owned(meta, f, concurrent))]
 
 
 def phase_coverage(repo, meta):
