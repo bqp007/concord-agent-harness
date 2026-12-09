@@ -187,7 +187,8 @@ def record_verdict(repo, run_dir, meta_path, meta, verdict, cause=None, note=Non
         problems, needs_note = pass_problems(repo, run_dir, meta, note) if verdict == "PASS" else ([], False)
         forced = bool(problems or needs_note)
         if forced and not force:
-            why = problems + (["an expected-red command needs --note naming the tests that failed and why"] if needs_note else [])
+            why = problems + (["a `(fails until …)` command needs --note naming the tests that failed and why"]
+                              if needs_note else [])
             print("REFUSED: PASS needs every acceptance result to be the expected one: " + "; ".join(why)
                   + (f". concord.py --grade {run_dir.name} grades the current files"
                      if meta.get("start_tree") and trees_stored(repo, meta["start_tree"]) else "")

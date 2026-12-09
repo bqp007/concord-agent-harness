@@ -90,17 +90,24 @@ else
   grep -q "$HOME/.local/share/opencode" "$SB" && ok "P.3 OpenCode data dir (db) is writable" || { bad "P.3 data dir not write-allowed"; grep -i opencode "$SB" | head; }
   # P.4 (~/.ssh is a read-deny) is F.3's: "F.3 ~/.ssh read: blocked"
   grep -q "$HOME/.aws" "$SB" && ok "P.5 ~/.aws is a read-deny" || bad "P.5 aws not denied"
-  # Finding 1: foreign stores + the sensitive data under ~/.claude must be read-denied.
-  miss=""; for p in "$HOME/.cache/huggingface/token" "$HOME/.kube" "$HOME/Library/Keychains" \
-      "$HOME/.claude.json" "$HOME/.claude/projects"; do grep -qF "$p" "$SB" || miss="$miss $p"; done
-  [ -z "$miss" ] && ok "P.6 HF token, ~/.kube, Keychains, ~/.claude.json, ~/.claude/projects read-denied" || bad "P.6 missing read-deny:$miss"
+  # Finding 1: foreign stores and Claude Code's data (config, transcripts, the Concord install, its temporary folder and
+  # the desktop app's folder) must be read-denied.
+  miss=""; for p in "$HOME/.cache/huggingface/token" "$HOME/.kube" "$HOME/Library/Keychains" "$HOME/.claude.json" \
+      "$HOME/.claude/projects" "$HOME/.claude/concord" "/tmp/claude-$(id -u)" "$HOME/Library/Application Support/Claude"
+  do grep -qF "$p" "$SB" || miss="$miss $p"; done
+  [ -z "$miss" ] && ok "P.6 HF token, ~/.kube, Keychains and Claude Code's config, transcripts, Concord install, temporary folder and app folder read-denied" || bad "P.6 missing read-deny:$miss"
   # OpenCode's OWN creds must stay readable (it needs them to auth to Go/Zen; denying breaks every run).
   ! grep -qF "$HOME/.config/opencode/service.json" "$SB" && ! grep -qF "concord-keys" "$SB" \
     && ok "P.8 OpenCode's own creds (service.json, concord-keys) are NOT denied (readable; accepted limit)" \
     || bad "P.8 an OpenCode-own credential is read-denied, which breaks inference"
-  # ~/.claude must NOT be blanket-denied: OpenCode reads a benign part of it, so a whole-dir deny breaks every run.
-  grep -qE "\"$HOME/\.claude\"\)" "$SB" && bad "P.9 ~/.claude is blanket read-denied (breaks OpenCode)" \
-    || ok "P.9 ~/.claude is not blanket-denied (only its sensitive data is)"
+  # ~/.claude must NOT be blanket-denied to OpenCode, which stops before its first model call without it; pi reads
+  # nothing there, so a pi run's profile denies the whole folder. (The profile holds resolved paths: match the tail.)
+  grep -qF "$HOME/.claude\"))" "$SB" && bad "P.9 ~/.claude is blanket read-denied (breaks OpenCode)" \
+    || ok "P.9 ~/.claude is not blanket-denied to OpenCode (only its sensitive data is)"
+  printf '#!/bin/sh\n' > "$T/bin/pi"; chmod +x "$T/bin/pi"
+  drykeep pi --via pi --model opencode-go/x
+  grep -qF "$HOME/.claude\"))" "$SB_pi" && ok "P.10 a pi run's profile denies all of ~/.claude" \
+    || bad "P.10 ~/.claude is not read-denied to pi (profile: ${SB_pi:-none})"
   # Finding 2: the OpenCode config dir must NOT be in the write allow-list (planted plugins = persistent escape). F.5
   # writes only into plugins/; this reads the whole folder (package.json and node_modules are the same escape).
   awk '/\(allow file-write\*/{w=1} w&&/opencode/&&!/local\/share|\.cache/{print} /^\)|\)\)$/{if(w)w=0}' "$SB" \
