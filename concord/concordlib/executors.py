@@ -16,7 +16,6 @@ import time
 import urllib.parse
 from pathlib import Path
 
-from .keyproxy import UPSTREAM
 from .plan import clean_executor_name
 from .rules import RESOURCE_RC
 from .base import HERE, PR_TIMEOUT, conf_flag, die, forget_git_layout, git, load_conf
@@ -284,6 +283,15 @@ def opencode_dirs():
 
 
 KEYPROXY = Path(__file__).with_name("keyproxy.py")      # run as a script in front of a pi command (build_command)
+
+
+def keyproxy_upstream():
+    """The key proxy's default upstream, imported only when a pi command needs it: keyproxy loads http.client and
+    http.server, about 40 ms of every dispatcher start."""
+    from .keyproxy import UPSTREAM
+    return UPSTREAM
+
+
 CHECK_TIMEOUT_S = 300          # per acceptance, baseline or characterization command (executors.conf: check_timeout)
 # A pi extension (build_command writes it into the run's agent folder): pi's bash tool has no default timeout, so a
 # call that names none gets check_timeout seconds, the limit of an acceptance command.
@@ -471,7 +479,7 @@ def build_command(executor, binary, task, contract, model, mode, wall_text, run_
             if env_key and not keyfile.is_file():
                 env["OPENCODE_API_KEY"] = env_key       # for the proxy, which reads it and removes it from pi's env
             cmd = [sys.executable, "-I", "-B", str(KEYPROXY), "--models", str(agent / "models.json"),
-                   "--upstream", conf.get("pi.upstream") or UPSTREAM, "--key-file", str(keyfile),
+                   "--upstream", conf.get("pi.upstream") or keyproxy_upstream(), "--key-file", str(keyfile),
                    "--port", str(port or 0), "--", *cmd]
     elif executor == "dsh":
         # Sandbox stays workspace-write; approval prompts are disabled so headless runs never stall.

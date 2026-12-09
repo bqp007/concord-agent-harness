@@ -18,7 +18,6 @@ import os
 import re
 import shlex
 import tempfile
-import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from .base import NOTES_DIR, die, git, owner_rules, repo_name, repo_root, run_git, runs_root
@@ -49,6 +48,7 @@ def results_of(folder, copy):
     fail or skip. A test id is `<classname>::<name>`, with memory addresses and the path of the copy the run worked in
     (`copy`) blanked, so that it is the same in every run and every check; a test reported more than once in one file
     counts each report. A file that is no XML exits 2."""
+    import xml.etree.ElementTree as ET       # here, not at the top: only --suite reads XML, and the import costs every start
     out = {}
     for path in sorted(Path(folder).rglob("*.xml")):
         where = path.relative_to(folder).as_posix()
