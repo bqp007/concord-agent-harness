@@ -385,11 +385,11 @@ note: confirm every BLOCKER and HIGH against the diff before failing the phase; 
       </details>
 
       <details class="principle">
-        <summary><span class="p-num">P4</span><span class="p-title">Each phase declares its files first</span><span class="p-exit">listed, exit 7</span><svg class="p-chev" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 8 5 5 5-5"/></svg></summary>
+        <summary><span class="p-num">P4</span><span class="p-title">Each phase declares its files first, as an estimate</span><span class="p-exit">listed, exit 7</span><svg class="p-chev" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 8 5 5 5-5"/></svg></summary>
         <div class="p-body"><dl>
-          <dt>Mechanism</dt><dd>Each phase lists its <code>Files:</code> and <code>Follow-through:</code> in the approved plan. The run lock covers those files; after the run, a change outside them and the deletion of a file outside them that is not build output are listed for the reviewer, and the run is graded. A change to a grading file or to the plan outside them refuses a PASS: a phase is graded by tests it did not change. OpenCode and pi run in a sandbox that denies writes to git&rsquo;s files and outside the checkout and temporary folders; on OpenCode, edits outside the scope are refused during the run.</dd>
+          <dt>Mechanism</dt><dd>Each phase lists its <code>Files:</code> and <code>Follow-through:</code> in the approved plan. The run lock covers those files; after the run, a change outside them and the deletion of a file outside them that is not build output are listed for the reviewer, and the run is graded. A change to a grading file or to the plan outside them refuses a PASS: a phase is graded by tests it did not change. OpenCode and pi run in a sandbox that denies writes to git&rsquo;s files and outside the checkout and temporary folders; on OpenCode, its edit tools may not write the plan or a grading file.</dd>
           <dt class="refusal">Refusal you can reproduce</dt><dd>The run report lists a change outside the scope under <code>OUT OF SCOPE</code>; <code>bash scripts/demo.sh</code> shows it. A PASS over a changed grading file or plan exits 7.</dd>
-          <dt class="limit">Limit</dt><dd>During a run, scope is enforced only by OpenCode&rsquo;s edit tools, not shell redirection. On other executors an out-of-scope edit is listed after the run, and the backup of in-scope files is the safety net.</dd>
+          <dt class="limit">Limit</dt><dd>Only OpenCode&rsquo;s edit tools refuse an edit of the plan or a grading file during the run, and shell redirection gets past them. On other executors such an edit is found after the run, and the backup of in-scope files is the safety net.</dd>
         </dl></div>
       </details>
 
