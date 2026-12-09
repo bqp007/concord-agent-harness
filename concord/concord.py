@@ -73,8 +73,9 @@ missing; 4 unknown model (--fork-graded: a run in the fork or --dest is open); 5
 refused (an acceptance result missing or not the expected one, a rejected run, a checkout that no longer holds the
 graded candidate, its grading files or the state it was graded in), or --grade refused (the checkout differs from the
 run's start outside its write scope); 8 PR review-round cap; 9 provider refusal; 10 attempt cap (three attempts
-of the phase since its last PASS); 11 plan text with no plan-verifier APPROVE, or the approved revision's plan
-read gone, unreadable or changed after it;
+of the phase since its last PASS); 11 plan text that no plan-verifier APPROVE covers (an edit outside the ticket
+record, the Test plan and the phases' requirements keeps one), or the approved revision's plan read gone,
+unreadable or changed after it;
 75 PR head unsettled or unverified (gh's head and the fetched pull ref differ, or one is unreadable; run again); 124
 timeout; 125 resource limit (run watchdog, or free disk below the floor); 130 a delegate run interrupted (its executor
 stopped and its lock released).
@@ -301,8 +302,8 @@ def plan_options(modes):
     modes.add_argument("--phases", action="store_true", help="print each phase of the plan's current approved "
                         "revision and the state its runs leave it in: PASS, CHANGED (a later revision changed what its "
                         "PASS graded), FAIL, OPEN, NO VERDICT or NOT RUN; a CHANGED, FAIL or NOT RUN phase needs a run, "
-                        "an OPEN run --end and a verdict, a NO VERDICT run a verdict; exit 11 when the plan on disk has "
-                        "no recorded APPROVE")
+                        "an OPEN run --end and a verdict, a NO VERDICT run a verdict; exit 11 when no APPROVE covers the "
+                        "plan on disk")
     modes.add_argument("--report", action="store_true", help="write the test report for the owner's acceptance test "
                         "(REPORT_<ticket>-<id>.md in the runs root)")
 

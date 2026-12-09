@@ -28,11 +28,12 @@ Answer with this block and nothing else, in at most 40 lines:
 
 VERDICT: APPROVE or REVISE
 PLAN-HASH: the 16-character hash in the plan read's file name, or none for a plan outside Concord
-ITEMS: (REVISE only) one line each: <CUT|MERGE|FIX> <phase or item> — <reason>
+ITEMS: (REVISE only) one line each, the blocking problems: FIX <phase or item> — <reason>
+NOTES: one line each, what improves the plan without blocking it: <CUT|MERGE|FIX> <phase or item> — <reason>; or "none"
 TEST PLAN: the rows to change and why, or "ok"
 CONFLICTS: the owner decisions that the plan breaks or that conflict, and each consequential choice (as the preloaded design-review skill defines it) that the plan makes or leaves open with no owner decision and no evidence that settles it (check 7), as the smallest decision and what changes for whom; or "none"
 PLAN_GAPS: what an implementer needs that the plan does not state (a file, a caller, an interface, a command), with the path you read, or "none"
 DEFAULTS: each `## Defaults taken` entry you accept, with the source that settles it (the owner's answer, a ticket sentence, or the path of a public interface, a real caller or a pre-change test), or "none"
 ALTERNATIVE: only when it changes the decision: your plan or estimate in at most 6 lines
 
-APPROVE when you have no item, no conflict and no plan gap. You answer once; a second round only confirms the planner's fixes of your items, on a new plan read. Do not raise again an item that the planner rejected with an owner decision.
+Answer REVISE only for a blocking problem: a claim the phases rest on is false; an acceptance check passes a stub or wrong work, or a test accepts any answer; a `Risk:` is too low for what its phase touches; a scope or the ticket record does not hold together; the plan breaks an owner decision or leaves a consequential choice to nobody (CONFLICTS); the implementer lacks something it cannot find in the code (PLAN_GAPS). Everything else goes under NOTES, with APPROVE. You answer once; a second round only confirms the planner's fixes of your blocking items, on a new plan read, and a REVISE there goes to the owner. Do not raise again an item that the planner rejected with an owner decision.
