@@ -1,7 +1,7 @@
 """Risk tiers: the floors of the repository notes, the tier a phase needs, and what a reviewer's answer counts for."""
 import re
 
-from .base import NOTES_DIR, TEST_PATH, repo_name
+from .base import TEST_PATH, owner_rules
 from .executors import norm
 from .tree import path_matches
 
@@ -44,9 +44,10 @@ def pick_floor(floors, files):
 
 
 def risk_floor(repo, files):
-    """pick_floor over the repo's full (uncapped) notes file; (None, None, None) when it is missing/unreadable."""
+    """pick_floor over the owner rules of the repo's full (uncapped) notes file; (None, None, None) when it is
+    unreadable."""
     try:
-        text = (NOTES_DIR / f"{repo_name(repo)}.md").read_text(errors="replace")
+        text = owner_rules(repo)
     except OSError:
         return (None, None, None)
     return pick_floor(parse_risk_floors(text), files)

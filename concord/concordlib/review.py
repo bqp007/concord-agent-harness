@@ -464,7 +464,7 @@ def review_context(args, repo, root, with_diff=True, packet=False):
                     f"PASS started to the graded candidate: the earlier attempts ({', '.join(meta.get('phase_attempts') or [])}) "
                     "left changes that no review read, and this run started on them.\n")
             + unknown_authors_line(meta, files)
-            + (f"\nRepository notes (binding; written by the maintainers):\n{notes}\n" if notes else "")
+            + (f"\nRepository notes (the owner rules bind; the ## Observations are advisory):\n{notes}\n" if notes else "")
             + (f"\nTicket notes (found by earlier executors of this plan):\n{found}\n" if found else "")
             + ticket_block(run_dir)
             + design_block(run_dir)
