@@ -276,13 +276,11 @@ def parse_notes_pointers(phase_text):
     return out
 
 
-def test_plan_files(plan_text):
-    """The paths in the Home column of the plan's `## Test plan` table. These files grade each phase, so an
-    implementer must not edit them: start_state hashes them before the run and finish_run compares them after.
-    Backticks are stripped, a comma-separated cell splits into its paths, and a `-` or `<...>` placeholder names no
-    file. A table without a `Home` header names no file. A `## Test plan` heading inside a closed code fence (an
-    example, or a heading of the fenced ticket) starts no section."""
-    header, out = None, []
+def plan_rows(plan_text):
+    """The rows of the plan's `## Test plan` table, each a dict from a casefolded header cell to the row's cell (the
+    first column of a header given twice; a missing cell is absent). An escaped pipe stays in its cell. A `## Test plan`
+    heading inside a closed code fence (an example, or a heading of the fenced ticket) starts no section."""
+    header, rows = None, []
     for line in plan_section(plan_text, "Test plan", fences=True):
         if not line.strip().startswith("|"):
             if header is not None:
@@ -291,15 +289,38 @@ def test_plan_files(plan_text):
         cells = [c.strip() for c in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
         if header is None:
             header = [c.casefold() for c in cells]
-            continue
-        if all(re.fullmatch(r":?-+:?", c) for c in cells if c):
-            continue                                     # the header separator row
-        if "home" not in header:
-            continue
-        col = header.index("home")
-        if col >= len(cells):
-            continue
-        for tok in cells[col].split(","):
+        elif not all(re.fullmatch(r":?-+:?", c) for c in cells if c):      # not the header separator row
+            row = {}
+            for name, cell in zip(header, cells):
+                row.setdefault(name, cell)
+            rows.append(row)
+    return rows
+
+
+def row_action(row):
+    """A Test plan row's action: the first word of its Action cell, upper-cased (KEEP, EXTEND, REPLACE, ...), or ''."""
+    words = re.sub(r"[`*_]", " ", row.get("action", "")).split()
+    return words[0].upper() if words else ""
+
+
+NO_SOURCE = ("", "-", "–", "—", "none", "n/a", "na", "tbd", "todo", "?")
+
+
+def row_source(row):
+    """A Test plan row's Source cell, or '' when it has none: an empty cell, a dash, `none`, `n/a`, `TBD`, `?` or a
+    `<...>` placeholder such as the template's."""
+    source = row.get("source", "").strip().strip("`").strip()
+    return "" if source.casefold() in NO_SOURCE or re.fullmatch(r"<[^>]*>", source) else source
+
+
+def test_plan_files(plan_text):
+    """The paths in the Home column of the plan's `## Test plan` table. These files grade each phase, so an
+    implementer must not edit them: start_state hashes them before the run and finish_run compares them after.
+    Backticks are stripped, a comma-separated cell splits into its paths, and a `-` or `<...>` placeholder names no
+    file. A table without a `Home` header names no file."""
+    out = []
+    for row in plan_rows(plan_text):
+        for tok in row.get("home", "").split(","):
             tok = clean_path(tok)
             if tok and tok != "-" and not re.search(r"[<>]", tok):
                 out.append(tok)
@@ -364,13 +385,16 @@ def verified_hash(text):
 
 def current_revision(root, entry, text):
     """The ticket's revision that the plan text on disk (`text`) holds, as {"n", "hash", "path"} (path: its plan read):
-    the newest revision with that approval text, else (edits nobody approved, or no text) the newest revision; None
-    for a ticket with no revision. The gate admits only the first kind, so a run and every reader of the revision
-    (drift, the hook, the report, the review packet) agree on it, also after the plan is put back to an earlier
-    approved text."""
+    the newest revision with that approval text, else (edits nobody approved, or no text) the newest approved revision;
+    None for a ticket with no revision. The newest approved revision is the one approved last (`last_approved`), also
+    when its text was approved before and that approval added no revision; an entry that names none (recorded before
+    approvals named it) takes its last revision. The gate admits only the first kind, so a run and every reader of the
+    revision (drift, the hook, the report, the review packet) agree on it, also after the plan is put back to an
+    earlier approved text."""
     revs = (entry or {}).get("revisions") or []
     h = verified_hash(text) if text else None
-    rev = next((r for r in reversed(revs) if r["hash"] == h), revs[-1] if revs else None)
+    newest = next((r for r in revs if r["n"] == (entry or {}).get("last_approved")), revs[-1] if revs else None)
+    rev = next((r for r in reversed(revs) if r["hash"] == h), newest)
     return rev and {"n": rev["n"], "hash": rev["hash"], "path": root / "plan-reads" / f"{rev['hash']}.md"}
 
 
