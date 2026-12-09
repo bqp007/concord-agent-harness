@@ -9,12 +9,12 @@
 # --allow-git-network: add sandbox.excludedCommands entries so gh, git push, git fetch, git pull and git clone run outside
 #   Claude Code's sandbox in every project.
 # A run that stops after it wrote something names what it wrote (the backup folder keeps what it replaced).
-# Usage: install.sh [--link|--plugin] [--dry-run] [--no-tests] [--repo DIR] [--allow-git-network]
+# Usage: install.sh [--link|--plugin] [--dry-run] [--no-tests] [--allow-git-network]
 set -euo pipefail
 shopt -s nullglob
 
-MODE=link; DRY=0; TESTS=1; REPO=""; GITNET=0; NL=$'\n'
-usage() { echo "usage: install.sh [--link|--plugin] [--dry-run] [--no-tests] [--repo DIR] [--allow-git-network]" >&2; exit 2; }
+MODE=link; DRY=0; TESTS=1; GITNET=0; NL=$'\n'
+usage() { echo "usage: install.sh [--link|--plugin] [--dry-run] [--no-tests] [--allow-git-network]" >&2; exit 2; }
 err() { echo "error: $*" >&2; exit 2; }
 
 [ -n "${CLAUDE_HOME:-}" ] || [ -n "${HOME:-}" ] || err "HOME and CLAUDE_HOME are both unset"
@@ -27,7 +27,6 @@ while [ $# -gt 0 ]; do
     --dry-run) DRY=1 ;;
     --no-tests) TESTS=0 ;;
     --allow-git-network) GITNET=1 ;;
-    --repo) if [ $# -ge 2 ] && [ -n "$2" ]; then REPO=$2; shift; else usage; fi ;;
     *) usage ;;
   esac
   shift
@@ -35,7 +34,6 @@ done
 
 SRC="$(cd "$(dirname "$0")" && pwd -P)"; A="$SRC/adapters/claude-code";
 [ -f "$SRC/concord/concord.py" ] || err "concord/concord.py not found in $SRC; run install.sh from the Concord checkout"
-[ -z "$REPO" ] || [ -d "$REPO" ] || err "--repo $REPO is not an existing directory"
 command -v python3 >/dev/null 2>&1 && python3 -c 'import sys; sys.exit(sys.version_info < (3, 9))' >/dev/null 2>&1 \
   || err "python3 >= 3.9 required"
 command -v git >/dev/null 2>&1 || err "git required"
@@ -172,7 +170,7 @@ while IFS= read -r f; do put "$f" "$DEST/${f#"$SRC"/}"; done \
 put "$SRC/LICENSE" "$DEST/concord/LICENSE"   # the MIT notice travels with the installed copy
 for f in "$SRC"/concord/tests/*.sh "$SRC"/concord/tests/*.py; do put "$f" "$DEST/concord/tests/$(basename "$f")"; done
 RETIRED_SUITES="acclint card fixreview harmony lean lessons map reuse slim worktree_locks codex_A codex_B codex_C codex_D codex_E govern_flow govern_live govern_steer govern_view"   # suites Concord shipped and retired; any other suite in tests/ is the user's
-RETIRED_FILES="govern.py concordlib/decisions.py concordlib/view drift_hook.sh"   # files Concord shipped and removed: a leftover makes --check report a differing dispatcher
+RETIRED_FILES="govern.py concordlib/decisions.py concordlib/view drift_hook.sh concordlib/interfaces.py concordlib/mutation.py"   # files Concord shipped and removed: a leftover makes --check report a differing dispatcher
 remove_retired() { [ -e "$1" ] || return 0
   if [ "$DRY" = 1 ]; then echo "would remove $1"; else rm -r "$1"; say "remove $1"; fi; }
 if [ -n "${BK:-}" ]; then   # the backup above keeps them
@@ -241,10 +239,6 @@ install_settings
 if [ "$MODE" = plugin ]; then
   echo "next: in Claude Code run /plugin marketplace add bqp007/concord-agent-harness (or the path of this clone)"
   echo "next: then run /plugin install concord@concord"
-fi
-if [ -n "$REPO" ]; then
-  for f in "$SRC"/adapters/claude-code/hookify/*.md; do put "$f" "$REPO/.claude/hookify.$(basename "$f" .md).local.md" keep; done
-  echo "note: add .claude/hookify.*.local.md to $REPO/.git/info/exclude unless it is already ignored"
 fi
 FINISHED=1
 if [ "$DRY" = 0 ] && [ "$TESTS" = 1 ]; then bash "$DEST/concord/tests/run_all.sh"; fi

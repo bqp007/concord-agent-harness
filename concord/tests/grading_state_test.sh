@@ -1,10 +1,9 @@
 #!/bin/bash
 # concord.py candidate, grading and scope state: the paths a plan declares stay inside the checkout; the candidate holds
 # a skip-worktree file's change; a pinned grading input inside a linked folder is the pinned one in every grading copy;
-# the index is compared entry by entry; a verdict and --grade recheck the state a run is rejected for (permission
-# bits, the index, ignored files) and the plan; a deleted bytecode cache is build output like a new one, and an ignored
-# one is not protected by a secret-like name; the start
-# state is taken before the red run; the run size runs from the start tree to the candidate; drift compares content.
+# a plan the run may not write and changed refuses PASS until it is put back; a deleted bytecode cache is build output
+# like a new one, and an ignored one is not protected by a secret-like name; the run size runs from the start tree to the
+# candidate.
 # Session runs (--begin, --end), no executor, no network.
 # Run: bash ~/.claude/concord/tests/grading_state_test.sh   (exit 0 = all passed).
 # newrepo NAME ACCEPTANCE [FILES] [HOME] [HEAD]: repo $T/NAME (R) with a.py, b.py, c.py (three lines) and README.md
@@ -34,7 +33,6 @@ begin(){ $DP --begin 1 --label implementer --plan PLAN_A.md --repo "$R" "$@" > "
 end(){ $DP --end last --repo "$R" > "$T/e.txt" 2>&1; }
 verdict(){ $DP --verdict last PASS --repo "$R" "$@" > "$T/v.txt" 2>&1; }
 grade(){ $DP --grade last --repo "$R" > "$T/g.txt" 2>&1; }
-rejected(){ head -3 "$T/e.txt" | grep -F "REJECTED (not graded)" | grep -qF -- "$1"; }
 meta(){ python3 -I -c "import json,sys,glob; m=json.load(open(sorted(glob.glob(sys.argv[1]+'/*/meta.json'))[-1])); print(m.get(sys.argv[2]))" "$R/.git/concord" "$1"; }
 
 echo "== declared paths stay inside the checkout"
@@ -50,10 +48,17 @@ begin; RC=$?; [ $RC -eq 0 ] && $DP --abort last --repo "$R" > /dev/null 2>&1
 
 echo "== a skip-worktree file is in the candidate"
 stdrepo r03; git -C "$R" update-index --skip-worktree README.md
-begin; echo 'x = 2' > "$R/a.py"; echo changed >> "$R/README.md"; end
-rejected "README.md (out of scope)" && [ "$(git -C "$R" ls-files -v README.md | cut -c1)" = S ] \
-  && ok "an out-of-scope edit of a skip-worktree file rejects the run, and the real index keeps the bit" \
-  || { bad "skip-worktree README.md edit not rejected"; head -4 "$T/e.txt"; }
+begin; echo 'x = 2' > "$R/a.py"; echo changed >> "$R/README.md"; end; verdict; RC=$?
+grep '^OUT OF SCOPE (source): ' "$T/e.txt" | grep -qF README.md && [ $RC -eq 0 ] \
+  && [ "$(git -C "$R" ls-files -v README.md | cut -c1)" = S ] \
+  && ok "an out-of-scope edit of a skip-worktree file is listed, the run is graded and can PASS, and the real index keeps the bit" \
+  || { bad "skip-worktree README.md edit: PASS rc=$RC"; grep -E '^OUT OF SCOPE' "$T/e.txt"; tail -2 "$T/v.txt"; }
+
+echo "== a planner's fix of a test between attempts"
+stdrepo r03b; begin; echo 'x = 2' > "$R/a.py"; end; $DP --verdict last FAIL --cause TEST_DEFECT --repo "$R" > "$T/v.txt" 2>&1
+echo 'exit 0' >> "$R/tests/t.sh"; begin; echo 'x = 22' > "$R/a.py"; end; verdict; RC=$?
+[ $RC -eq 0 ] && ok "a grading file the planner changed between attempts, which no attempt's record names, does not block the next attempt's PASS" \
+  || { bad "planner's test fix between attempts: PASS rc=$RC"; tail -2 "$T/v.txt"; }
 
 echo "== a pinned grading input inside a linked folder"
 newrepo r04 'grep -q 2 a.py && grep -q gold data/golden.txt' 'a.py' 'data/golden.txt'
@@ -66,41 +71,13 @@ printf 'lead\n' > "$T/shared4/golden.txt"; verdict; RC=$?
   && ok "--grade runs on the pinned input, not the live one in the linked folder; PASS stays refused (exit 7) once the live file is back" \
   || { bad "linked pinned input: grade said '$GA', then PASS rc=$RC"; cat "$T/v.txt"; }
 
-echo "== the index is compared entry by entry"
-stdrepo r11; echo 'x = 0' > "$R/a.py"; git -C "$R" add a.py
-begin; echo 'x = 2' > "$R/a.py"; git -C "$R" add a.py; end
-rejected "a.py (staged)" && ok "restaging a path that was already staged at the start rejects the run" \
-  || { bad "restaged a.py not rejected"; head -4 "$T/e.txt"; }
-
-echo "== a verdict and --grade recheck the state a run is rejected for"
-endedrepo
-chmod 600 "$R/README.md"; verdict; RC=$?
-[ $RC -eq 7 ] && grep -qF "README.md" "$T/v.txt" && ok "a permission change of a tracked file after the run refuses PASS (exit 7), naming it" \
-  || { bad "chmod 600 README.md after --end: PASS rc=$RC"; cat "$T/v.txt"; }
-chmod 644 "$R/README.md"; git -C "$R" add a.py; verdict; RC=$?; grade; RC2=$?
-[ $RC -eq 7 ] && grep -qF "a.py (staged)" "$T/v.txt" && [ $RC2 -eq 7 ] && grep -qF "a.py (staged)" "$T/g.txt" \
-  && ok "an index change after the run refuses PASS and --grade (exit 7), naming the path" \
-  || { bad "git add a.py after --end: PASS rc=$RC, --grade rc=$RC2"; cat "$T/v.txt" "$T/g.txt"; }
-newrepo r12b 'grep -q 2 a.py' 'a.py, local.cfg'; printf 'local.cfg\n' >> "$R/.gitignore"; git -C "$R" commit -qam ignore
-begin; echo 'x = 2' > "$R/a.py"; echo 'k = 1' > "$R/local.cfg"; end
-echo 'k = 2' > "$R/local.cfg"; verdict; RC=$?
-[ $RC -eq 7 ] && grep -qF "local.cfg" "$T/v.txt" && ok "an ignored file in the write scope that changed after the run refuses PASS (exit 7)" \
-  || { bad "ignored in-scope local.cfg changed after --end: PASS rc=$RC"; head -4 "$T/e.txt"; cat "$T/v.txt"; }
-endedrepo; chmod 600 "$R/README.md"; grade; RC=$?
-[ $RC -eq 7 ] && grep -qF "README.md" "$T/g.txt" \
-  && ok "--grade refuses a permission change outside the write scope since the start (exit 7)" \
-  || { bad "--grade over chmod 600 README.md rc=$RC"; cat "$T/g.txt"; }
-
-echo "== the plan is checked at the end, at --grade and at the verdict"
-endedrepo
-printf '\nedited after the run\n' >> "$R/PLAN_A.md"; verdict; RC=$?; grade; RC2=$?
-[ $RC -eq 7 ] && grep -qF "PLAN_A.md" "$T/v.txt" && [ $RC2 -eq 7 ] && grep -qF "PLAN_A.md" "$T/g.txt" \
-  && ok "a plan edited after the run refuses PASS and --grade (exit 7), naming the plan" \
-  || { bad "plan edited after --end: PASS rc=$RC, --grade rc=$RC2"; cat "$T/v.txt" "$T/g.txt"; }
+echo "== a plan the run may not write and changed"
 stdrepo r13b; printf 'PLAN_*.md\n' >> "$R/.gitignore"; git -C "$R" commit -qam ignore
-begin --no-ignored; echo 'x = 2' > "$R/a.py"; printf '\nedited by the executor\n' >> "$R/PLAN_A.md"; end
-rejected "PLAN_A.md" && ok "a plan the run may not write and changed rejects the run, also where no snapshot sees it" \
-  || { bad "ignored plan edited during an untracked-ignored run not rejected"; head -4 "$T/e.txt"; }
+begin --no-ignored; echo 'x = 2' > "$R/a.py"; cp "$R/PLAN_A.md" "$T/plan.keep"; printf '\nedited by the executor\n' >> "$R/PLAN_A.md"; end
+verdict; RC=$?; cp "$T/v.txt" "$T/v1.txt"; cp "$T/plan.keep" "$R/PLAN_A.md"; grade; verdict; RC2=$?
+[ $RC -eq 7 ] && grep -qF "PLAN_A.md" "$T/v1.txt" && [ $RC2 -eq 0 ] \
+  && ok "the run is graded and PASS is refused (exit 7) naming the plan it changed, also where no snapshot sees it; put back, --grade clears it" \
+  || { bad "plan edited by the executor: PASS rc=$RC, after --grade rc=$RC2"; cat "$T/v1.txt"; }
 
 echo "== generated files by one rule on both sides"
 stdrepo r25; printf '__pycache__/\n' >> "$R/.gitignore"; git -C "$R" commit -qam ignore
@@ -108,28 +85,19 @@ mkdir -p "$R/pkg/__pycache__" "$R/env/lib/__pycache__" && printf 'old' > "$R/pkg
 printf 'old' > "$R/env/lib/__pycache__/v.cpython-39.pyc"      # a virtual-environment folder, untracked and not ignored
 begin; echo 'x = 2' > "$R/a.py"; rm "$R/pkg/__pycache__/m.cpython-39.pyc" "$R/env/lib/__pycache__/v.cpython-39.pyc"
 printf 'new' > "$R/pkg/__pycache__/n.cpython-39.pyc"; end
-! grep -q "REJECTED" "$T/e.txt" && grep "^generated" "$T/e.txt" | grep -F "m.cpython-39.pyc" | grep -qF "v.cpython-39.pyc" \
+grep "^generated" "$T/e.txt" | grep -F "m.cpython-39.pyc" | grep -qF "v.cpython-39.pyc" \
   && grep -q "^DELETED: none" "$T/e.txt" \
   && ok "a deleted bytecode cache, ignored or untracked, is build output like a new one: listed as generated, not DELETED" \
-  || { bad "deleted .pyc"; grep -E "REJECTED|^generated|^DELETED" "$T/e.txt"; }
+  || { bad "deleted .pyc"; grep -E "^generated|^DELETED" "$T/e.txt"; }
 
 echo "== an ignored bytecode cache is not protected by its name"
 stdrepo prot; printf '__pycache__/\n.venv/\n' >> "$R/.gitignore"; git -C "$R" commit -qam ignore
 begin; echo 'x = 2' > "$R/a.py"; mkdir -p "$R/.venv/lib/vault/__pycache__"
 printf 'c' > "$R/.venv/lib/vault/__pycache__/secret_box.cpython-39.pyc"; end
-! grep -q "REJECTED" "$T/e.txt" && grep "^generated" "$T/e.txt" | grep -qF "secret_box.cpython-39.pyc" \
+grep "^generated" "$T/e.txt" | grep -qF "secret_box.cpython-39.pyc" \
   && [ "$(meta acceptance_after_rc)" = "[0]" ] \
   && ok "an ignored .pyc whose module name contains 'secret' is generated output; the run is graded" \
-  || { bad "ignored secret-named .pyc: after=$(meta acceptance_after_rc)"; grep -E "REJECTED|^generated|OUT OF SCOPE" "$T/e.txt"; }
-stdrepo prot2; printf '.venv/\n' >> "$R/.gitignore"; git -C "$R" commit -qam ignore
-begin; echo 'x = 2' > "$R/a.py"; mkdir -p "$R/.venv/lib"; printf 'k' > "$R/.venv/lib/secret_token.log"; end
-rejected "secret_token.log" && ok "an ignored file named like a secret that is not bytecode still rejects the run" \
-  || { bad "ignored secret-named .log not rejected"; grep -E "REJECTED|^generated|OUT OF SCOPE" "$T/e.txt"; }
-
-echo "== the start state is taken before the red run"
-newrepo r26 'git config --local concord.probe 1; grep -q 2 a.py'; begin; echo 'x = 2' > "$R/a.py"; end
-rejected "(git internals)" && ok "a change the red run makes to git internals is a change of the run (rejected), not part of its start" \
-  || { bad "red-run git config change hidden in the start state"; head -4 "$T/e.txt"; }
+  || { bad "ignored secret-named .pyc: after=$(meta acceptance_after_rc)"; grep -E "^generated|OUT OF SCOPE" "$T/e.txt"; }
 
 echo "== run size"
 newrepo r38 'grep -q z a.py' 'a.py, c.py'; echo 'w = 0' >> "$R/a.py"

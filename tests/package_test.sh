@@ -20,7 +20,6 @@ check() { local name=$1; shift; local out
   else echo "check $name: FAIL $(echo "$out" | tail -1 | cut -c1-120)"; fail=$((fail+1)); fi; }
 AGENTS="implementer implementer-opus48 reviewer-opus55 reviewer-delta plan-verifier"
 COMMANDS="run plan-then-delegate delegate rules-review"
-HOOKS="block-destructive-git block-rm-outside-scratch block-plan-md block-rm-home-paths"
 
 # Every given markdown file exists, and every relative link, reference link and image in it names a file that would be
 # published: present, and tracked or untracked-but-not-ignored (a link into an ignored folder breaks on GitHub).
@@ -54,7 +53,7 @@ layout_ok() { local p bad="" old="agent-workflow"; old="$old-kit"   # assembled,
   for p in README.md LICENSE SECURITY.md CONTRIBUTING.md CITATION.cff install.sh .gitignore .github/workflows/ci.yml .claude-plugin/marketplace.json \
       docs/WORKFLOW.md docs/SETUP.md docs/COMPARISON.md docs/figures/fig2-loop.svg assets/concord-wordmark.svg site/index.html site/map/index.html \
       $A/.claude-plugin/plugin.json $A/settings.snippet.json \
-      $(printf "$A/agents/%s.md " $AGENTS) $(printf "$A/commands/%s.md " $COMMANDS) $(printf "$A/hookify/%s.md " $HOOKS) \
+      $(printf "$A/agents/%s.md " $AGENTS) $(printf "$A/commands/%s.md " $COMMANDS) \
       $(printf "$K/%s " concord.py concordlib/__init__.py wt.py CONTRACT.md PLAN_TEMPLATE.md REVIEW.md models.conf \
         executors.conf worktrees.conf style.conf repo-notes/README.md tests/run_all.sh tests/lib.sh); do
     [ -e "$p" ] || bad="$bad; no $p"; done
@@ -79,8 +78,8 @@ s_python() {
   check python/resolve-kimi "python3 -B -I $K/concord.py --resolve kimi-k3 >/dev/null"; }
 
 inst() { env -u CLAUDE_HOME HOME=$H bash install.sh "$@"; }   # every case: fresh H, CLAUDE_HOME unset
-inst_a() { local D; D=$(tmpd); inst --dry-run --repo "$D" > "$H/out" && grep -q '^would copy' "$H/out" &&
-  ! grep -qE '^(copy|keep|backup) ' "$H/out" && [ ! -e "$H/.claude" ] && [ ! -e "$D/.claude" ]; }
+inst_a() { inst --dry-run > "$H/out" && grep -q '^would copy' "$H/out" &&
+  ! grep -qE '^(copy|keep|backup) ' "$H/out" && [ ! -e "$H/.claude" ]; }
 inst_b() { inst --no-tests > "$H/out" || return 1; local f; for f in concord/concord.py concord/CONTRACT.md concord/models.conf \
     concord/tests/run_all.sh concord/tests/layer1_test.py concord/repo-notes/README.md concord/concordlib/__init__.py; do
     [ -f "$H/.claude/$f" ] || { echo "missing $f"; return 1; }; done
@@ -91,10 +90,7 @@ inst_c() { inst --no-tests >/dev/null && echo mine > "$H/.claude/concord/models.
   [ ! -L "$H/.claude/agents/implementer.md" ] && [ "$(cat "$H/.claude/agents/implementer.md")" = old ] &&
   grep -qF "$H/.claude/agents/implementer.md" "$H/out" &&
   [ "$(ls "$H"/.claude/concord/backup/*-pre-install*/concord.py | wc -l)" -eq 1 ]; }
-inst_d() { local D n; D=$(tmpd); git -C "$D" init -q && inst --no-tests --repo "$D" >/dev/null &&
-  for n in $HOOKS; do [ -f "$D/.claude/hookify.$n.local.md" ] || { echo "missing $n"; return 1; }; done &&
-  echo custom > "$D/.claude/hookify.block-plan-md.local.md" && inst --no-tests --repo "$D" >/dev/null && [ "$(cat "$D/.claude/hookify.block-plan-md.local.md")" = custom ]; }
-inst_e() { inst --bogus 2>/dev/null; [ $? = 2 ] && { inst --repo 2>/dev/null; [ $? = 2 ]; } && { inst --repo /nonexistent 2>/dev/null; [ $? = 2 ]; } && [ ! -e "$H/.claude" ]; }
+inst_e() { inst --bogus 2>/dev/null; [ $? = 2 ] && [ ! -e "$H/.claude" ]; }
 inst_f() { mkdir "$H/bin" && printf '#!/bin/sh\nexit 1\n' > "$H/bin/python3" && chmod +x "$H/bin/python3"
   PATH="$H/bin:$PATH" inst --no-tests >/dev/null 2>"$H/err"; [ $? = 2 ] && grep -q python3 "$H/err"; }
 inst_g() { env HOME=$H CLAUDE_HOME=$H/x bash install.sh --no-tests >/dev/null && [ -f "$H/x/concord/concord.py" ] && [ ! -e "$H/.claude" ]; }
@@ -309,7 +305,7 @@ inst_ss() { local s="$H/.claude/settings.json"; mkdir -p "$H/.claude" && printf 
   ! grep -q 'rest of the install is done' "$H/err"; }
 # the MIT notice is installed with the dispatcher, from the checkout's LICENSE
 inst_uu() { inst --no-tests >/dev/null && cmp -s LICENSE "$H/.claude/concord/LICENSE"; }
-s_install() { local c; for c in a b c d e f g h j k l m o q r s u w x y z aa bb dd ee ff gg hh jj kk ll mm nn oo qq ss uu; do H=$(tmpd); check "install/$c" "inst_$c"; done; }
+s_install() { local c; for c in a b c e f g h j k l m o q r s u w x y z aa bb dd ee ff gg hh jj kk ll mm nn oo qq ss uu; do H=$(tmpd); check "install/$c" "inst_$c"; done; }
 
 # Release hygiene: the two manifest versions and the version the site shows are equal; the plugin's copy of LICENSE is the
 # root LICENSE (install/uu has the installed one); no PLAN_*.md (bar the two templates) or __pycache__ is tracked; the scrub

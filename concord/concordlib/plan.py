@@ -24,7 +24,7 @@ ATX_HEAD = re.compile(r"^ {0,3}(#{1,2})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$")   
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 
 SCHEDULE_FIELDS = ("executor", "size", "after", "notes")
-PARSED_FIELDS = ("Files", "Follow-through", "Acceptance", "Risk", "Baseline", "Characterize", "Interfaces")  # a run reads
+PARSED_FIELDS = ("Files", "Follow-through", "Acceptance", "Risk", "Baseline", "Characterize")  # a run reads
 LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s")
 
 

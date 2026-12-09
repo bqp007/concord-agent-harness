@@ -190,7 +190,7 @@ NODES = [
                 "Claude models never run there: they run as the implementer subagents. The write scope is "
                 "enforced during the run only on OpenCode, which also runs under a macOS sandbox profile.",
          reads="The run's snapshot of the approved plan and phase, with the repository notes prepended.",
-         writes="Files inside the phase's write scope; a change outside it rejects the run.",
+         writes="Files inside the phase's write scope; a change outside it is listed, and one to a grading file refuses PASS.",
          never="Grades its own work: the dispatcher re-runs the acceptance on the candidate."),
     dict(id="flash", kind="judge", title="flash reviewer", sub="Another model family",
          source=f"{ADAPTER}/skills/review-change/gate.md",
@@ -212,7 +212,7 @@ NODES = [
                 "Phases whose files are disjoint run at once; a phase that shares a file runs in a fork "
                 "(wt.py fork), and the run lock refuses a run whose files overlap a live run's.",
          reads="The run's snapshot of the approved plan text, never the plan file.",
-         writes="Only the files in Files: and Follow-through:; any other change rejects the run.",
+         writes="Only the files in Files: and Follow-through:; any other change is listed, and one to a grading file refuses PASS.",
          never="Edits the tests it is graded by, stages, commits or changes branches (CONTRACT.md)."),
 
     # --- dispatcher steps and scripts --------------------------------------------------------------------------
@@ -228,17 +228,17 @@ NODES = [
          detail="For a changed behavior the planning session writes the failing tests in their own run and checks "
                 "that each fails for the stated reason; a routine change under characterization checks needs "
                 "none. Before an executor run the dispatcher runs the phase's acceptance on a copy of the "
-                "untouched tree: a phase whose acceptance already passes is not run (exit 6), because its tests "
-                "do not test it. A command marked (fails until ...) counts as red only as a failing test: not a "
-                "timeout, a command that cannot run or one a signal ended, while an abort counts. A session run "
-                "(--begin) records the same baseline and warns."),
+                "untouched tree: a phase whose acceptance already passes gets a BASELINE WARNING, because its tests "
+                "do not test it, and the run goes on. A command marked (fails until ...) counts as red only as a failing "
+                "test: not a timeout, a command that cannot run or one a signal ended, while an abort counts. A session "
+                "run (--begin) records the same baseline and warns."),
     dict(id="check", kind="step", title="check", sub="Grades the candidate",
          source="concord/concord.py", flags=["--verdict", "--cause", "--grade"], cmd=["--verdict"],
          detail="After a run the checkout becomes its candidate, and the dispatcher runs the acceptance commands "
                 "on a copy of it, never on the executor's account. The planning session reads the report and "
                 "the change, then records PASS or FAIL with a cause. A PASS is refused (exit 7) when a result is "
-                "missing or unexpected, the run was rejected, or the checkout no longer holds the graded "
-                "candidate and the state it was graded in. --grade needs the checkout to itself. A phase gets three attempts since its last PASS, a PROVIDER failure aside; then you decide.",
+                "missing or unexpected, a grading file or the plan changed outside the phase's write scope, or the "
+                "checkout no longer holds the graded candidate. --grade needs the checkout to itself. A phase gets three attempts since its last PASS, a PROVIDER failure aside; then you decide.",
          never="Takes the executor's own account of its work."),
     dict(id="review", kind="step", title="review", sub="By risk tier", view="review-tiers",
          source=f"{ADAPTER}/skills/review-change/gate.md",
@@ -282,8 +282,8 @@ NODES = [
          detail="Runs one phase on an external coding-agent CLI under the executor contract: it backs up in-scope "
                 "files, records the start tree and the start state, runs the red run, starts the executor in the "
                 "checkout, then reports from snapshots, never from the executor's account. A change outside the "
-                "write scope, a deletion outside it, any index change, a plan edit or a moved HEAD or branch "
-                "rejects the run."),
+                "write scope and a deletion outside it are listed; a grading-file or plan edit outside it "
+                "refuses PASS."),
     dict(id="run-record", kind="step", title="each run", sub="Session or executor",
          source="concord/concord.py", flags=["--begin", "--end"],
          detail="Every run, a session run between --begin and --end or an executor run, checks the plan's "
@@ -394,15 +394,10 @@ NODES = [
                 "the reason) and the one diff that applies it."),
 
     # --- refusals ------------------------------------------------------------------------------------------------
-    dict(id="exit-6", kind="stop", title="exit 6", sub="Acceptance already green",
-         source="concord/concord.py",
-         detail="The red run found acceptance commands that pass before the change, so the phase is not run: "
-                "mark each one (characterization) if it guards existing behavior, or fix the test."),
     dict(id="exit-7", kind="stop", title="exit 7", sub="PASS refused",
          source="concord/concord.py",
-         detail="An acceptance result is missing or not the expected one, the run was rejected, a post-run command "
-                "changed the tree, or the checkout no longer holds the graded candidate, its grading files or "
-                "the state it was graded in. --force records PASS (forced), which the report lists first, under Overrides."),
+         detail="An acceptance result is missing or not the expected one, a grading file or the plan changed "
+                "outside the phase's write scope, or the checkout no longer holds the graded candidate. --force records PASS (forced), which the report lists first, under Overrides."),
     dict(id="exit-1", kind="stop", title="exit 1", sub="Not REVIEWED yet",
          source="concord/concord.py",
          detail="--pr-status exits 1 unless the PR's current head is REVIEWED: an open BLOCKER, HIGH or clause "
@@ -498,7 +493,7 @@ AUTO_VIEWS = {
         far=("Who writes, what is kept, what refuses",
              [("begin-end", "planning-session", "names"), ("begin-end", "implementer", "names"),
               ("begin-end", "implementer-opus48", "names"), ("executor-run", "executor", "names"),
-              ("executor-run", "exit-6", "runs"), ("check", "exit-7", "runs"),
+              ("check", "exit-7", "runs"),
               ("report", "report-file", "writes")])),
     "delegate": dict(
         left=[("It reads", [("plan-file", "reads")])],

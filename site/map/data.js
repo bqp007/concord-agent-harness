@@ -103,7 +103,7 @@ window.CONCORD_MAP = {
    "title": "the code"
   },
   "check": {
-   "detail": "After a run the checkout becomes its candidate, and the dispatcher runs the acceptance commands on a copy of it, never on the executor's account. The planning session reads the report and the change, then records PASS or FAIL with a cause. A PASS is refused (exit 7) when a result is missing or unexpected, the run was rejected, or the checkout no longer holds the graded candidate and the state it was graded in. --grade needs the checkout to itself. A phase gets three attempts since its last PASS, a PROVIDER failure aside; then you decide.",
+   "detail": "After a run the checkout becomes its candidate, and the dispatcher runs the acceptance commands on a copy of it, never on the executor's account. The planning session reads the report and the change, then records PASS or FAIL with a cause. A PASS is refused (exit 7) when a result is missing or unexpected, a grading file or the plan changed outside the phase's write scope, or the checkout no longer holds the graded candidate. --grade needs the checkout to itself. A phase gets three attempts since its last PASS, a PROVIDER failure aside; then you decide.",
    "facts": [
     [
      "Command",
@@ -127,7 +127,7 @@ window.CONCORD_MAP = {
       ],
       [
        "--grade RUN_ID",
-       "grade the current checkout for a reported run: record it as the candidate and re-run the run's acceptance commands on it (after a rejection or an edit)"
+       "grade the current checkout for a reported run: record it as the candidate and re-run the run's acceptance commands on it (after an edit)"
       ]
      ],
      "flags"
@@ -244,7 +244,7 @@ window.CONCORD_MAP = {
     ],
     [
      "Writes",
-     "Files inside the phase's write scope; a change outside it rejects the run."
+     "Files inside the phase's write scope; a change outside it is listed, and one to a grading file refuses PASS."
     ],
     [
      "Never",
@@ -259,7 +259,7 @@ window.CONCORD_MAP = {
    "title": "executor"
   },
   "executor-run": {
-   "detail": "Runs one phase on an external coding-agent CLI under the executor contract: it backs up in-scope files, records the start tree and the start state, runs the red run, starts the executor in the checkout, then reports from snapshots, never from the executor's account. A change outside the write scope, a deletion outside it, any index change, a plan edit or a moved HEAD or branch rejects the run.",
+   "detail": "Runs one phase on an external coding-agent CLI under the executor contract: it backs up in-scope files, records the start tree and the start state, runs the red run, starts the executor in the checkout, then reports from snapshots, never from the executor's account. A change outside the write scope and a deletion outside it are listed; a grading-file or plan edit outside it refuses PASS.",
    "facts": [
     [
      "Command",
@@ -302,18 +302,8 @@ window.CONCORD_MAP = {
    "sub": "Not REVIEWED yet",
    "title": "exit 1"
   },
-  "exit-6": {
-   "detail": "The red run found acceptance commands that pass before the change, so the phase is not run: mark each one (characterization) if it guards existing behavior, or fix the test.",
-   "facts": [],
-   "id": "exit-6",
-   "kind": "stop",
-   "name": "exit 6",
-   "source": "concord/concord.py",
-   "sub": "Acceptance already green",
-   "title": "exit 6"
-  },
   "exit-7": {
-   "detail": "An acceptance result is missing or not the expected one, the run was rejected, a post-run command changed the tree, or the checkout no longer holds the graded candidate, its grading files or the state it was graded in. --force records PASS (forced), which the report lists first, under Overrides.",
+   "detail": "An acceptance result is missing or not the expected one, a grading file or the plan changed outside the phase's write scope, or the checkout no longer holds the graded candidate. --force records PASS (forced), which the report lists first, under Overrides.",
    "facts": [],
    "id": "exit-7",
    "kind": "stop",
@@ -381,7 +371,7 @@ window.CONCORD_MAP = {
     ],
     [
      "Writes",
-     "Only the files in Files: and Follow-through:; any other change rejects the run."
+     "Only the files in Files: and Follow-through:; any other change is listed, and one to a grading file refuses PASS."
     ],
     [
      "Never",
@@ -773,7 +763,7 @@ window.CONCORD_MAP = {
    "title": "principles.md"
   },
   "red": {
-   "detail": "For a changed behavior the planning session writes the failing tests in their own run and checks that each fails for the stated reason; a routine change under characterization checks needs none. Before an executor run the dispatcher runs the phase's acceptance on a copy of the untouched tree: a phase whose acceptance already passes is not run (exit 6), because its tests do not test it. A command marked (fails until ...) counts as red only as a failing test: not a timeout, a command that cannot run or one a signal ended, while an abort counts. A session run (--begin) records the same baseline and warns.",
+   "detail": "For a changed behavior the planning session writes the failing tests in their own run and checks that each fails for the stated reason; a routine change under characterization checks needs none. Before an executor run the dispatcher runs the phase's acceptance on a copy of the untouched tree: a phase whose acceptance already passes gets a BASELINE WARNING, because its tests do not test it, and the run goes on. A command marked (fails until ...) counts as red only as a failing test: not a timeout, a command that cannot run or one a signal ended, while an abort counts. A session run (--begin) records the same baseline and warns.",
    "facts": [
     [
      "concord.py --help",
@@ -784,7 +774,7 @@ window.CONCORD_MAP = {
       ],
       [
        "--force",
-       "run the executor even when acceptance already passes before the change; with --verdict PASS, record the PASS anyway as PASS (forced) over any refusal: an acceptance result missing or not the expected one, a rejected run, a post-run command that changed the tree, or a checkout that no longer holds the graded candidate"
+       "with --verdict PASS, record the PASS anyway as PASS (forced) over any refusal: an acceptance result missing or not the expected one, a grading file or the plan changed outside the phase's write scope, or a checkout that no longer holds the graded candidate"
       ]
      ],
      "flags"
@@ -1512,12 +1502,6 @@ window.CONCORD_MAP = {
      "to": "executor"
     },
     {
-     "from": "executor-run",
-     "kind": "calls",
-     "route": "h",
-     "to": "exit-6"
-    },
-    {
      "from": "check",
      "kind": "calls",
      "route": "h",
@@ -1564,7 +1548,6 @@ window.CONCORD_MAP = {
       "implementer",
       "implementer-opus48",
       "executor",
-      "exit-6",
       "exit-7",
       "report-file"
      ],
@@ -1641,37 +1624,32 @@ window.CONCORD_MAP = {
     {
      "id": "planning-session",
      "x": 672,
-     "y": 24
+     "y": 60
     },
     {
      "id": "implementer",
      "x": 672,
-     "y": 96
+     "y": 132
     },
     {
      "id": "implementer-opus48",
      "x": 672,
-     "y": 168
+     "y": 204
     },
     {
      "id": "executor",
      "x": 672,
-     "y": 240
-    },
-    {
-     "id": "exit-6",
-     "x": 672,
-     "y": 312
+     "y": 276
     },
     {
      "id": "exit-7",
      "x": 672,
-     "y": 384
+     "y": 348
     },
     {
      "id": "report-file",
      "x": 672,
-     "y": 456
+     "y": 420
     }
    ],
    "title": "Command: /concord:run"

@@ -97,8 +97,7 @@ Out of scope: <tempting edits>
   tests, fixtures, grading files or the `Cases:` file: a Test plan Home file stays a grading file whatever a pattern
   covers.
 - `Purpose:` says the observable behaviour, `Interfaces:` and `Decisions:` the binding constraints, `Notes:` guidance.
-  A Python signature in `Interfaces:` is checked only when one file of `Files:` defines its name (for a method, one
-  class): list that file rather than its folder. The method is the executor's, whichever model runs the phase: a plan
+  Nothing checks `Interfaces:`: it guides the implementer and the reviewer. The method is the executor's, whichever model runs the phase: a plan
   states the requirements, and the order work must take with its reason, never a method of its own. `Steps:` is
   optional and binds executor and reviewer: write it only for operations that must happen, or must happen in that
   order, each with its reason. The `Steps:` of an approved plan stay required, in their order. A `Decisions:` clause
@@ -113,12 +112,10 @@ Out of scope: <tempting edits>
 - Acceptance: one command per list line, or the inline value after `Acceptance:`; inline code on a continuation line
   or inside a parenthesised note is prose. Commands run under `/bin/sh -c` without pipefail. A command marked
   `(fails until …)` must fail as a test until then: a non-zero exit other than a timeout (124), a command that
-  cannot run (126, 127) or a signal; an abort (134) counts as a failing test. A check where nothing ran (no test
-  collected or run, or a test file Python cannot open) is not a failing test, and at exit 0 it is not a passing one
-  (the last unittest or pytest summary in its output decides). Fast, deterministic offline commands
+  cannot run (126, 127) or a signal; an abort (134) counts as a failing test. Fast, deterministic offline commands
   that check behaviour, not wiring, tell right from plausible wrong code, and fail on the untouched code (red run) unless marked `(characterization)`. A
   behaviour-preserving phase sets `Baseline: pass`, optionally `Characterize: <command>` (output diffed before and
-  after). Acceptance leaves the checkout as it found it (exit 7 otherwise): output goes to ignored paths or to
+  after). Acceptance leaves the checkout as it found it: output goes to ignored paths or to
   cache output (built-in names and the `generated` setting). The ticket's changes stay uncommitted, so a check that
   needs paths unchanged (`git diff --quiet HEAD -- <paths>`) names only paths that no phase up to its own changes;
   one that covers a tracked file of such a phase's `Files:` fails on correct work: `--lint` prints an ACCEPTANCE

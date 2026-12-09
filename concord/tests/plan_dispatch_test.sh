@@ -1,12 +1,10 @@
 #!/bin/bash
 # concord.py plans, dispatch and executors: hard-denied credential names stay out of an executor's environment; one
 # fence-aware reading of phases, fields and acceptance commands (its variants are tables in layer1_test.py); --lint; the
-# plan read and the verdict file; one path grammar; OpenCode's edit rules follow the write policy; --mutate grades the
-# recorded candidate under the grading rules.
+# plan read and the verdict file; one path grammar; OpenCode's edit rules follow the write policy.
 # No network: fake qwen and opencode executors.
 # Run: bash ~/.claude/concord/tests/plan_dispatch_test.sh   (exit 0 = all passed).
 . "$(dirname "$0")/lib.sh"; fixture
-mkdir "$T/tmp"
 printf '#!/bin/sh\nexit 0\n' > "$T/bin/opencode"; chmod +x "$T/bin/opencode"
 export CONCORD_NO_SANDBOX=1
 # newrepo PLAN_TEXT: a fresh repository with a.py, b.py and PLAN_T.md holding PLAN_TEXT (printf format). The committed
@@ -168,7 +166,7 @@ mkdir -p "$R/a/sub" && printf 'b = 1\n' > "$R/a/sub/b.py" && git -C "$R" add -A 
 approve PLAN_T.md "$R"
 run 'echo y >> a/sub/b.py'; RUN="$R/.git/concord/$(rid)"
 $DP --restore "$(rid)" --repo "$R" > "$T/rs.txt" 2>&1
-! grep -q '^REJECTED' "$T/out.txt" && [ "$(mj "$RUN/meta.json" 'm.get("backed_up")')" = "['a/sub/b.py']" ] && [ "$(cat "$R/a/sub/b.py")" = "b = 1" ] \
+[ "$(mj "$RUN/meta.json" 'm.get("backed_up")')" = "['a/sub/b.py']" ] && [ "$(cat "$R/a/sub/b.py")" = "b = 1" ] \
   && ok "a file that Files: a/*.py scopes (a/sub/b.py) is backed up and --restore puts it back" \
   || { bad "a/*.py backup: backed_up $(mj "$RUN/meta.json" 'm.get("backed_up")')"; cat "$T/rs.txt"; }
 newrepo '# Plan\n## Test plan\n| Behavior | Existing tests | Action | Home |\n|---|---|---|---|\n| t | none | ADD | tests/test_a.py |\n\n## Phase 1 - a\nExecutor: planner\nFiles: tests/*.txt\nAcceptance:\n- `true`\n'
@@ -176,9 +174,10 @@ mkdir -p "$R/tests" && printf 'pass\n' > "$R/tests/test_a.py" && git -C "$R" add
 approve PLAN_T.md "$R"
 $DP --begin 1 --label planner --plan PLAN_T.md --no-baseline --repo "$R" > "$T/out.txt" 2>&1; B=$(bid)
 echo 'assert True' >> "$R/tests/test_a.py"; $DP --end "$B" --repo "$R" > "$T/out.txt" 2>&1
-[ -n "$B" ] && ! grep -q '^REJECTED' "$T/out.txt" && [ "$(mj "$R/.git/concord/$B/meta.json" 'm.get("grading_files")')" = "['tests/test_a.py']" ] \
+$DP --verdict "$B" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
+[ -n "$B" ] && [ $RC -eq 0 ] && [ "$(mj "$R/.git/concord/$B/meta.json" 'm.get("grading_files")')" = "['tests/test_a.py']" ] \
   && ok "a Test plan Home outside Files: tests/*.txt stays a grading file (membership, not lock overlap), so the planner may write it" \
-  || { bad "grading file dropped by overlap"; grep -E '^(REJECTED|OUT OF)' "$T/out.txt"; }
+  || { bad "grading file dropped by overlap: PASS rc=$RC"; grep '^OUT OF' "$T/out.txt"; tail -2 "$T/v.txt"; }
 
 echo "== OpenCode's edit rules follow the write policy"
 perm(){ sed -n 's/^opencode permission: //p' "$T/out.txt" | python3 -I -c "import json,sys; e=json.load(sys.stdin)['permission'].get('edit'); print(eval(sys.argv[1], {'e': e}))" "$1" 2>&1; }
@@ -192,29 +191,5 @@ dry opencode
   && ok "the plan and the grading files are denied after the allowed patterns that cover them" || bad "plan/grader edit rules: $(perm 'e')"
 [ "$(perm '"newdir/*" in e and e["newdir/*"] == "allow"')" = "True" ] && ok "a declared directory that does not exist yet gets its child pattern" \
   || bad "declared directory children: $(perm 'e')"
-
-echo "== --mutate grades the recorded candidate under the grading rules"
-newrepo '# Plan\n## Phase 1 - a\nExecutor: deepseek-flash\nFiles: lib.py\nAcceptance:\n- `python3 -c "import lib; assert lib.f(1) == 2"`\n'
-approve PLAN_T.md "$R"
-run 'printf "def f(x):\n    return x + 1\n" > lib.py'; MR=$(rid)
-printf 'raise SystemExit(3)\n' > "$R/lib.py"
-TMPDIR="$T/tmp" $DP --mutate "$MR" --repo "$R" > "$T/out.txt" 2>&1; RC=$?
-[ $RC -eq 0 ] && has "MUTATION $MR:" && [ "$(cat "$R/lib.py")" = "raise SystemExit(3)" ] && [ -z "$(ls -A "$T/tmp" | grep -v '^xcrun_db')" ] \
-  && ok "the mutants come from the graded candidate, not from the checkout's later edit; the live file is untouched" \
-  || { bad "mutate after a later edit rc=$RC"; head -4 "$T/out.txt"; }
-newrepo '# Plan\n## Phase 1 - a\nExecutor: deepseek-flash\nFiles: lib.py\nAcceptance:\n- `python3 -c "import lib; assert lib.f(1) == 99"` (fails until Phase 2)\n'
-approve PLAN_T.md "$R"
-run 'printf "def f(x):\n    return x + 1\n" > lib.py'; MR=$(rid)
-TMPDIR="$T/tmp" $DP --mutate "$MR" --repo "$R" > "$T/out.txt" 2>&1; RC=$?
-[ $RC -eq 0 ] && has "MUTATION $MR:" && ! has "unmutated copy" && ok "an expected-red command that fails on the candidate is its expected result, not a setup failure" \
-  || { bad "expected-red setup rc=$RC"; head -4 "$T/out.txt"; }
-# g's mutants (line 4) meet a check that exits 127, f's (line 2) one that ends by a signal, as a crash would
-newrepo '# Plan\n## Phase 1 - a\nExecutor: deepseek-flash\nFiles: lib.py\nAcceptance:\n- `python3 -c "import lib, sys; sys.exit(0 if lib.g(1) == 3 else 127)"`\n- `python3 -c "import lib, os, signal; lib.f(1) == 2 or os.kill(os.getpid(), signal.SIGTERM)"`\n'
-approve PLAN_T.md "$R"
-run 'printf "def f(x):\n    return x + 1\ndef g(x):\n    return x + 2\n" > lib.py'; MR=$(rid)
-TMPDIR="$T/tmp" $DP --mutate "$MR" --repo "$R" > "$T/out.txt" 2>&1; RC=$?
-G=$(mj "$R/.git/concord/$MR/meta.json" '[sorted({r["result"] for r in m["mutation"]["sampled"] if r["line"] == n} - {"survived"}) for n in (2, 4)]')
-[ $RC -eq 0 ] && [ "$G" = "[['killed'], ['invalid']]" ] && ok "a mutant whose green check exits 127 is invalid; one whose green check ends by a signal is killed" \
-  || { bad "tool error or signal: rc=$RC results by line (2, 4) = $G"; head -4 "$T/out.txt"; }
 
 finish
