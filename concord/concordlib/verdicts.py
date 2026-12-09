@@ -19,24 +19,9 @@ from .checks import (CHECK_TIMEOUT_S, acceptance_text, characterization_line, ch
 from .interfaces import interface_problems
 from .store import checkout_reserved, find_run, lock_alive, lock_holders, meta_lock, write_meta
 from .review import review_files, review_gaps_record
-from .runs import phase_runs
 
 
 CAUSES = ("EXECUTOR", "PLAN_GAP", "TEST_DEFECT", "FLAKY", "PROVIDER", "BLOCKED")
-
-
-def second_blocked(repo, meta):
-    """None, or the refusal text when this plan and phase already has a FAIL BLOCKED run."""
-    if meta.get("plan") is None or meta.get("phase") is None:
-        return None
-    phase = meta["phase"]
-    earlier = sorted((started, run_id) for started, run_id, rec in
-                     phase_runs(runs_root(repo), repo, meta["plan"], phase)
-                     if run_id != meta.get("run_id") and rec.get("verdict") == "FAIL"
-                     and rec.get("cause") == "BLOCKED")
-    if not earlier:
-        return None
-    return (f"second BLOCKED on phase {phase} (first: {earlier[0][1]}): the plan lacks a decision; fix the plan and record --cause PLAN_GAP")
 
 
 def tree_entry_mode(ls_tree_z, f):
@@ -193,9 +178,6 @@ def record_verdict(repo, run_dir, meta_path, meta, verdict, cause=None, note=Non
         die("verdict must be PASS or FAIL")
     if verdict == "PASS" and cause:
         die("--cause applies to FAIL verdicts only")
-    blocked = second_blocked(repo, meta) if verdict == "FAIL" and cause == "BLOCKED" else None
-    if blocked:
-        die(blocked)
     # --force records a refused PASS anyway: the verdict reads PASS (forced) and the report lists what failed beside the
     # reason. The check and the write happen under the run's meta lock on meta.json as it is then (a review entry
     # recorded since the read is kept): a --grade that lands meanwhile is the grade that is judged, never one older than
@@ -233,7 +215,7 @@ def record_verdict(repo, run_dir, meta_path, meta, verdict, cause=None, note=Non
     if meta.get("verdict_unchecked"):
         print(f"note: PASS with {'; '.join(meta['verdict_unchecked'])}: the test report lists it under Overrides")
     if verdict == "FAIL" and not cause:
-        print("note: add --cause EXECUTOR|PLAN_GAP|TEST_DEFECT|FLAKY|PROVIDER|BLOCKED: only EXECUTOR counts as an "
+        print("note: add --cause EXECUTOR|PLAN_GAP|TEST_DEFECT|FLAKY|PROVIDER|BLOCKED: a PROVIDER failure is no "
               "attempt")
         after = meta.get("acceptance_after_rc") or []
         if after and not acceptance_problems(meta, after):

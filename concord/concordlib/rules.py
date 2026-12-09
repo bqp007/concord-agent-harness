@@ -103,6 +103,14 @@ def acceptance_problems(rec, after, nothing=None):
     return out
 
 
+def baseline_all_green(st):
+    """Whether the red run of a `Baseline: fail` phase found every acceptance command already passing: tests that do
+    not test the phase."""
+    baseline = st.get("baseline") or []
+    return (st.get("baseline_mode") == "fail" and bool(baseline)
+            and all(green_result(b["rc"], b.get("nothing_ran")) for b in baseline))
+
+
 def baseline_failing(st):
     """How many red-run commands failed before the change: failing tests under `Baseline: fail` (a timeout, a command
     that cannot run, a signal other than an abort or a check where nothing ran is no red result), whatever is no green

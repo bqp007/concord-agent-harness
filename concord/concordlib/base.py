@@ -222,7 +222,7 @@ def checkout_id(repo, make=True):
 
 def ticket_checkout(repo):
     """The checkout a ticket belongs to: the origin of a fork made by wt.py (while it exists), else the repo itself.
-    Drift measures it."""
+    The ticket's base is its HEAD at the ticket's first gated run."""
     origin = fork_record(repo).get("origin")
     return Path(origin) if origin and Path(origin).is_dir() else Path(repo)
 

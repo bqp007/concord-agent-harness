@@ -69,18 +69,18 @@ NODES = [
     dict(id="approve", kind="you", title="You approve", sub="the plan, 1 of 2",
          source=f"{ADAPTER}/commands/run.md",
          detail="First the planning session asks at most five blocking questions, each with the default it takes "
-                "without an answer. Then you give one go or no-go on the lane diagram, the computed ETA, the "
+                "without an answer. Then you give one go or no-go on the phases and their order, the "
                 "verifier's cuts and the open items. A go holds while each phase stays as you saw it: when a fix "
                 "or a later revision changes a phase in more than its executor, size, wait, notes or risk, that "
                 "phase comes back to you for a new go.",
-         never="No owner words stand in for the verifier's APPROVE: --user-approved lifts a drift block or the "
+         never="No owner words stand in for the verifier's APPROVE: --user-approved lifts the attempt cap or the "
                "review-round cap, never exit 11."),
     dict(id="commit", kind="you", title="You commit", sub="decision 2 of 2",
          source=f"{ADAPTER}/commands/run.md",
          detail="The session never commits: you read the test report and the diff, then commit and merge. For a "
                 "pull request, concord.py --pr-status exits 0 only when the PR's current diff is REVIEWED. Between "
-                "your two decisions a run still comes back to you when a phase changes, a drift limit is reached, "
-                "a phase fails three times or a choice is yours to make."),
+                "your two decisions a run still comes back to you when a phase changes, a phase has used its three "
+                "attempts or a choice is yours to make."),
     dict(id="you-settle", kind="you", title="You settle", sub="consequential choices",
          source=f"{ADAPTER}/skills/design-review/SKILL.md",
          detail="A choice is consequential when plausible answers make different promises to a caller or commit "
@@ -97,8 +97,8 @@ NODES = [
          file=f"{ADAPTER}/commands/run.md",
          reads="PLAN_<ticket>.md when it continues one, your OWNER.md when there is one, and the state the "
                "dispatcher recorded for the plan (concord.py --phases).",
-         writes="The plan: the grill's answers under ## Settled and ## Defaults taken, the lanes under ## Passes "
-                "and, when the context runs large, ## Handoff. After the report, the repo-notes observations the "
+         writes="The plan: the grill's answers under ## Settled and ## Defaults taken and, when the context "
+                "runs large, ## Handoff. After the report, the repo-notes observations the "
                 "ticket taught; the owner rules only on the owner's word.",
          never="Works beyond the approved plan without asking; lets owner words stand in for the verifier's "
                "APPROVE; commits."),
@@ -129,8 +129,7 @@ NODES = [
          reads="The repository notes, the code, the spec or design the task names, the Cases: file the notes "
                "name, and the skills that fit.",
          writes="PLAN_<ticket>.md at the repository root, in the format of PLAN_TEMPLATE.md, kept out of git.",
-         never="Edits code while planning, writes minutes (concord.py --estimate computes them), or overwrites "
-               "a plan without asking."),
+         never="Edits code while planning or overwrites a plan without asking."),
     dict(id="verify-plan", kind="skill", title="verify-plan", sub="A fresh verifier's check",
          file=f"{ADAPTER}/skills/verify-plan/SKILL.md",
          reads="The plan read that concord.py --lint writes for the plan.",
@@ -239,7 +238,7 @@ NODES = [
                 "on a copy of it, never on the executor's account. The planning session reads the report and "
                 "the change, then records PASS or FAIL with a cause. A PASS is refused (exit 7) when a result is "
                 "missing or unexpected, the run was rejected, or the checkout no longer holds the graded "
-                "candidate and the state it was graded in. --grade needs the checkout to itself. Only EXECUTOR failures count as attempts: three, then you decide.",
+                "candidate and the state it was graded in. --grade needs the checkout to itself. A phase gets three attempts since its last PASS, a PROVIDER failure aside; then you decide.",
          never="Takes the executor's own account of its work."),
     dict(id="review", kind="step", title="review", sub="By risk tier", view="review-tiers",
          source=f"{ADAPTER}/skills/review-change/gate.md",
@@ -253,16 +252,15 @@ NODES = [
          detail="Writes the test report once every run of the plan has a verdict. It opens with the overrides "
                 "(forced PASS, PASS with no acceptance command, skipped red runs, owner words and their use, "
                 "waivers, files reviewed below their risk), then each phase with who wrote it, the plan revision, the graded candidate and its review, the Test plan, "
-                "each PR finding's outcome, the open items and the time against the ETA. It is a status export, "
-                "not a check that every phase passed. Writing it stops the drift clock and closes the plan to new "
-                "runs (exit 10).",
+                "each PR finding's outcome, the open items and the time from the first run's start to the last run's "
+                "end. It is a status export, not a check that every phase passed.",
          never="Writes while a run of the plan is open or has no verdict (exit 2)."),
     dict(id="lint", kind="step", title="--lint", sub="Writes the plan read",
          source="concord/concord.py", flags=["--lint"], cmd=["--lint"],
-         detail="A read-only pre-flight of a phase that makes no model call: ACCEPTANCE LINT lines for defects in "
-                "acceptance commands that plan reviews kept rediscovering, and PLAN LINT lines for missing "
-                "Size:, ETA: or Tests: lines and for a phase with two headings or a field given twice. It writes the plan's approval-relevant text to a plan read named by "
-                "its hash and prints PLAN-READ: <path>."),
+         detail="A read-only pre-flight of a phase that makes no model call: ACCEPTANCE CONFLICT lines for a check "
+                "that fails on correct work, and PLAN LINT lines for a missing or unfenced ## Ticket, a default "
+                "with no Source: and a Test plan row with no Source. It writes the plan's approval-relevant text "
+                "to a plan read named by its hash and prints PLAN-READ: <path>."),
     dict(id="plan-verdict", kind="step", title="--plan-verdict", sub="Records the APPROVE",
          source="concord/concord.py", flags=["--plan-verdict"], cmd=["--plan-verdict"],
          detail="Reads the verifier's answer. An APPROVE that quotes the hash of a plan read of the plan's current "
@@ -270,16 +268,12 @@ NODES = [
                 "an answer with more than one VERDICT or PLAN-HASH line records nothing (exit 2). Only that text "
                 "opens --begin and executor runs.",
          never="Records an approval for a plan read that no longer hashes to its name."),
-    dict(id="estimate", kind="step", title="--estimate", sub="Lanes, critical path, ETA",
-         source="concord/concord.py", flags=["--estimate"], cmd=["--estimate"],
-         detail="Turns each phase's Size: and After: waits, and the median and p75 run times in the run ledger, "
-                "into phase minutes, the lanes, the critical path and the ETA, and stores the ETA for the drift "
-                "gate. ESTIMATE LINT lines name the waits it ignores. Code computes; the model challenges."),
     dict(id="begin-end", kind="step", title="--begin / --end", sub="A session run",
          source="concord/concord.py", flags=["--begin", "--end", "--abort"], cmd=["--begin", "--end"],
          detail="Wraps a phase written by the planning session or a Claude implementer subagent, so it gets the "
                 "same gates, backup, scope report and plan check as an executor run. --begin refuses a plan text "
-                "with no APPROVE (exit 11) and a drift block (exit 10), takes the run lock and prints the run's "
+                "with no APPROVE (exit 11) and a phase with three attempts since its last PASS (exit 10), takes "
+                "the run lock and prints the run's "
                 "snapshot of the approved plan; --end writes the report and refuses an executor run, a run begun "
                 "in another checkout and one without its session lock; --abort stops a live executor run first."),
     dict(id="executor-run", kind="step", title="executor run", sub="One phase, external CLI",
@@ -334,7 +328,7 @@ NODES = [
     dict(id="plan-file", kind="file", title="PLAN_<ticket>.md", sub="The plan you approve",
          source="concord/PLAN_TEMPLATE.md",
          detail="One page at the repository root, kept out of git: Done when, Design, Test plan, open questions "
-                "and, per phase, Executor:, Risk:, Size:, Files:, Follow-through:, Purpose: and the acceptance "
+                "and, per phase, Executor:, Risk:, Files:, Follow-through:, Purpose: and the acceptance "
                 "commands. The verifier's APPROVE binds to its approval-relevant text: an edit outside the prose "
                 "of ## Open questions, ## Handoff and ## Passes needs a new verdict."),
     dict(id="plan-read", kind="file", title="plan read", sub="plan-reads/<hash>.md",
@@ -343,11 +337,10 @@ NODES = [
                 "verifier reads this file and quotes its hash, --plan-verdict records that hash (the first 16 hex "
                 "digits of the text's SHA-256, line endings aside), and a run exits 11 when the stored read is "
                 "gone, unreadable or no longer holds the approved text."),
-    dict(id="drift-json", kind="file", title="drift.json", sub="Approvals, ETA, clock",
+    dict(id="drift-json", kind="file", title="drift.json", sub="Approvals",
          source="concord/concord.py",
-         detail="In the runs root, per ticket: the approved revisions (the plan read hashes), the ETA that "
-                "--estimate stored, the drift clock, and whether the report closed the plan. --drift warns at "
-                "1.2 times the measure and blocks at 1.5 times (exit 10)."),
+         detail="In the runs root, per ticket: the approved revisions (the plan read hashes) and the ticket's "
+                "base, the commit its first gated run started from, which the report measures from."),
     dict(id="run-folder", kind="file", title="run folder", sub="concord/<run-id>/",
          source="concord/concord.py",
          detail="One owner-only folder per run under the repository's git directory, outside the working tree: "
@@ -357,8 +350,7 @@ NODES = [
     dict(id="runs-jsonl", kind="file", title="runs.jsonl", sub="Every run, every repo",
          source="concord/concord.py",
          detail="~/.claude/concord/runs.jsonl: one line per run and per verdict, across repositories, written best "
-                "effort (a sandbox may make it read-only). --estimate reads its run times; the weekly rules "
-                "review reads its verdicts and causes."),
+                "effort (a sandbox may make it read-only). The weekly rules review reads its verdicts and causes."),
     dict(id="ledger", kind="file", title="findings ledger", sub="ledger/<key>.json",
          source="concord/concord.py",
          detail="Per ticket or per pull request, in the runs root: every finding with its severity, reproduction "
@@ -367,8 +359,8 @@ NODES = [
     dict(id="report-file", kind="file", title="test report", sub="REPORT_<ticket>-<id>.md",
          source="concord/concord.py",
          detail="The report --report writes in the runs root, for your acceptance test: overrides first, then the "
-                "phases, the Test plan, the reviews and each finding's outcome, the open items and the time "
-                "against the ETA."),
+                "phases, the Test plan, the reviews and each finding's outcome, the open items and the time the "
+                "runs took."),
     dict(id="repo-notes", kind="file", title="repo notes", sub="repo-notes/<repo>.md",
          source="concord/repo-notes/README.md",
          detail="Binding facts for executors, keyed by the main checkout's folder name: prepended to every "
@@ -474,7 +466,7 @@ FILES = dict(
            ("executor", 2, 0), ("plan-verifier", 2, 96), ("run-record", 2, 192), ("review", 2, 288),
            ("report", 2, 384),
            ("run-folder", 3, 48), ("runs-jsonl", 3, 192), ("ledger", 3, 288), ("report-file", 3, 384),
-           ("estimate", 4, 192), ("pr-status", 4, 288), ("commit", 4, 384)],
+           ("pr-status", 4, 288), ("commit", 4, 384)],
     edges=[("planning-session", "repo-notes", "feeds", None, "h"),
            ("planning-session", "plan-file", "feeds", None, "h"),
            ("plan-file", "lint", "feeds", None, "h"), ("lint", "plan-read", "feeds", None, "h"),
@@ -484,7 +476,7 @@ FILES = dict(
            ("run-folder", "executor", "feeds", None, "h"), ("run-record", "run-folder", "feeds", None, "h"),
            ("run-record", "runs-jsonl", "feeds", None, "h"), ("review", "ledger", "feeds", None, "h"),
            ("ledger", "report", "feeds", None, "h"), ("report", "report-file", "feeds", None, "h"),
-           ("runs-jsonl", "estimate", "feeds", None, "h"), ("ledger", "pr-status", "feeds", None, "h"),
+           ("ledger", "pr-status", "feeds", None, "h"),
            ("report-file", "commit", "feeds", None, "h")],
     groups=[("Plan and approval", ["repo-notes", "plan-file", "plan-read", "drift-json"]),
             ("Runs and reviews", ["run-folder", "runs-jsonl", "ledger", "report-file"])],
@@ -501,7 +493,7 @@ AUTO_VIEWS = {
         left=[("It reads", [("plan-file", "reads"), ("owner-md", "reads")]),
               ("It loads", [("plan", "loads"), ("design-review", "loads"), ("verify-plan", "loads"),
                             ("lean-testing", "loads"), ("review-change", "loads")])],
-        right=[("It runs, in order", [("wt", "runs"), ("estimate", "runs"), ("begin-end", "runs"),
+        right=[("It runs, in order", [("wt", "runs"), ("begin-end", "runs"),
                                       ("executor-run", "runs"), ("check", "runs"), ("report", "runs")])],
         far=("Who writes, what is kept, what refuses",
              [("begin-end", "planning-session", "names"), ("begin-end", "implementer", "names"),
