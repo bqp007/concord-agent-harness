@@ -152,12 +152,11 @@
       tip: 'You commit and merge. Concord never commits to a branch, pushes or changes branches in your checkout.' },
     split: { role: 'planner', title: 'Split plan', sub: ['child tickets, one go', 'each runs this loop'], section: 'step-plan', aux: true,
       tip: 'A ticket whose parts can land and be reviewed apart becomes child tickets, verified and approved once.' },
-    redrun: { role: 'stop', title: { delegate: 'Not run · exit 6', execute: 'Baseline warning' }, section: 'step-tests', fail: true,
-      sub: { delegate: ['acceptance passes', 'before the change'], execute: ['acceptance passes,', 'the run starts anyway'] },
-      tip: { delegate: 'Delegate mode: a phase whose acceptance already passes is not started (exit 6).',
-        execute: 'Execute mode: a session run whose acceptance already passes starts anyway, with a BASELINE WARNING.' } },
-    reject: { role: 'stop', title: 'Rejected · not graded', sub: ['an edit outside the scope', 'no candidate, no PASS'], section: 'step-check', fail: true,
-      tip: 'A change outside Files: and Follow-through: rejects the run; a PASS on it exits 7.' }
+    redrun: { role: 'stop', title: 'Baseline warning', section: 'step-tests', fail: true,
+      sub: ['acceptance passes,', 'the run starts anyway'],
+      tip: 'A phase whose acceptance already passes before the change starts anyway, with a BASELINE WARNING.' },
+    reject: { role: 'stop', title: 'PASS refused · exit 7', sub: ['a grading file or the plan', 'changed outside the scope'], section: 'step-check', fail: true,
+      tip: 'A change to a grading file or to the plan outside Files: and Follow-through: refuses a PASS (exit 7); any other change outside them is listed.' }
   };
   var MAIN_ORDER = ['plan', 'questions', 'verifier', 'go', 'tests', 'implement', 'check', 'review', 'report', 'commit'];
   var ROLE_NODES = {
@@ -194,14 +193,10 @@
       ' writes the test report from recorded data once every run has a verdict, and closes the plan to new runs. It opens with the ' +
       chip('overrides', 'plain') + '.',
     commit: '<strong>Your commit.</strong> ' + chip('You commit', 'you') + ' and merge. Concord never commits to a branch, pushes or changes branches in your checkout.',
-    redrun: {
-      delegate: '<strong>Refused before it starts.</strong> The acceptance already passes before any change, so the test does not test the phase: the dispatcher prints ' +
-        chip('NOT RUN', 'stop') + ' and exits 6. Fix the test, or mark the command (characterization).',
-      execute: '<strong>Warned before it starts.</strong> In execute mode the session run starts anyway with a ' + chip('BASELINE WARNING', 'stop') +
-        '; in delegate mode the dispatcher refuses to start the run and exits 6.'
-    },
-    reject: '<strong>Rejected.</strong> The run changed a file outside its write scope, so it is ' + chip('REJECTED (not graded)', 'stop') +
-      ': there is no candidate and a PASS exits 7. The FAIL takes cause EXECUTOR; after a cleanup, ' + chip('--grade', 'disp') + ' grades the checkout again.'
+    redrun: '<strong>Warned before it starts.</strong> The acceptance already passes before any change, so the test does not test the phase: the run starts anyway with a ' +
+      chip('BASELINE WARNING', 'stop') + '. Fix the test, or mark the command (characterization).',
+    reject: '<strong>PASS refused.</strong> The run changed a grading file or the plan outside its write scope: it is graded, but a PASS exits 7, because a phase is graded by tests it did not change. ' +
+      'The FAIL takes cause EXECUTOR; once the file is put back, ' + chip('--grade', 'disp') + ' grades the checkout again.'
   };
 
   var STEP_LIST = [
@@ -615,8 +610,8 @@
     function stepName(i) {
       var s = steps[i], d = NODES[s.node];
       if (d.n) return 'Step ' + d.n + ' of 10';
-      if (s.node === 'redrun') return mode === 'execute' ? 'Warning, then the run starts' : 'Refusal before the run';
-      return 'Rejection after the run';
+      if (s.node === 'redrun') return 'Warning, then the run starts';
+      return 'Refusal at the verdict';
     }
     function showStep(i) {
       var s = steps[i], d = NODES[s.node];
@@ -930,8 +925,8 @@
     verifier: { name: 'Plan verifier', def: 'An agent that did not write the plan. It checks the plan against the code and answers CUT, MERGE and FIX items; its APPROVE holds only for the exact text it read.', nodes: ['verifier'] },
     'plan-read': { name: 'Plan read', def: 'The approval-relevant text of the plan, which --lint writes under a name taken from its hash. The verifier reads this file and quotes the hash.', nodes: ['verifier'] },
     go: { name: 'Go/no-go', def: 'Your decision on the lanes, the computed ETA and the verifier’s cuts. The planning session stops for it before the phases run.', nodes: ['go'] },
-    'red-run': { name: 'Red run', def: 'The acceptance commands, run on a copy of the untouched tree before the writer starts. They must fail as a test fails: a timeout, a command that cannot run or a signal other than an abort is no red result, and the run’s report warns about it. A delegated phase whose acceptance already passes is not run (exit 6).', nodes: ['tests', 'redrun'] },
-    scope: { name: 'Write scope', def: 'A phase’s Files: and Follow-through: lists together. A change outside them rejects the run.', nodes: ['implement', 'reject'] },
+    'red-run': { name: 'Red run', def: 'The acceptance commands, run on a copy of the untouched tree before the writer starts. They must fail as a test fails: a timeout, a command that cannot run or a signal other than an abort is no red result, and the run’s report warns about it. A command that already passes gets a BASELINE WARNING, and the run goes on.', nodes: ['tests', 'redrun'] },
+    scope: { name: 'Write scope', def: 'A phase’s Files: and Follow-through: lists together. A change outside them is listed for the reviewer; one to a grading file or to the plan refuses a PASS.', nodes: ['implement', 'reject'] },
     candidate: { name: 'Candidate', def: 'The checkout as the writer left it. The acceptance commands run on a copy of it, and a PASS needs the checkout to still hold it.', nodes: ['check'] },
     acceptance: { name: 'Acceptance commands', def: 'Fast offline commands listed in each phase. They must fail before the change and pass after it; one marked (characterization) may already pass before it, and one marked (fails until …) must still fail as a test after it, until the phase it names.', nodes: ['tests', 'check'] },
     tier: { name: 'Risk tier', def: 'The phase’s Risk: line: low, medium (the default) or high. It decides who reviews the change.', nodes: ['review'] },

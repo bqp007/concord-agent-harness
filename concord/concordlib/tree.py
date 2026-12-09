@@ -1,5 +1,5 @@
 """The checkout as data: the paths in a write scope and the generated ones, the snapshot before and after a run, the
-tree objects a run is graded on, the grading copies, and the files outside the checkout that the tamper watch hashes."""
+tree objects a run is graded on and the grading copies."""
 import contextlib
 import fnmatch
 import glob
@@ -10,17 +10,11 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from .base import HERE, NOTES_DIR, branch_of, die, file_hash, git, is_main_checkout, repo_name, run_git
+from .base import HERE, die, git, repo_name, run_git
 
 
-# Linked-folder scan noise: interpreter and tool caches a concurrent process may touch; never reported.
-LINK_NOISE_GLOBS = ("__pycache__", "*.pyc", "*.pyo", ".DS_Store", ".pytest_cache", ".mypy_cache",
-                    ".ruff_cache", ".hypothesis")
 BACKUP_CAP_FILES = 5000
 BACKUP_CAP_BYTES = 200 * 1024 * 1024
-
-# Git metadata an executor must never touch (hooks run as the user on the next commit).
-GIT_INTERNAL_FILES = ("config", "info/exclude", "info/attributes")
 
 # Out-of-scope paths that are build, cache or runtime output: reported separately and not counted.
 # A path is generated only when it is untracked or gitignored AND its basename or any parent directory
@@ -200,75 +194,6 @@ def compare(pre, post, repo):
     return sorted(changed), sorted(created), sorted(deleted)
 
 
-def tracked_modes(repo):
-    """Permission bits (st_mode & 0o7777, read without following links) of every tracked file that exists. `git
-    status` shows only the executable bit, so a run's report needs this record to see any other permission change."""
-    res = run_git(["ls-files", "-z"], repo, text=False)
-    modes = {}
-    for raw in res.stdout.split(b"\0"):
-        if raw:
-            name = raw.decode("utf-8", "surrogateescape")
-            with contextlib.suppress(FileNotFoundError):
-                modes[name] = os.lstat(Path(repo) / name).st_mode & 0o7777
-    return modes
-
-
-def mode_changes(repo, before):
-    """Tracked files whose permission bits differ from the `before` record (tracked_modes at the run's start), for a
-    file that still exists. A state recorded before the record existed (None) reports nothing."""
-    if before is None:
-        return []
-    return sorted(p for p, mode in tracked_modes(repo).items() if p in before and before[p] != mode)
-
-
-def staged(repo):
-    """Paths with changes in the index (a `git add` hides them from plain `git diff`)."""
-    res = run_git(["diff", "--cached", "--name-only", "-z"], repo, text=False)
-    return sorted(p.decode("utf-8", "surrogateescape") for p in res.stdout.split(b"\0") if p)
-
-
-def index_entries(repo):
-    """{path: "<mode> <blob> <stage>"} of every index entry as `git ls-files -s` lists it (the entries of a path in a
-    merge conflict joined by "; "): the index a run's start and end compare entry by entry."""
-    res = run_git(["ls-files", "-s", "-z"], repo, text=False)
-    out = {}
-    for rec in res.stdout.split(b"\0"):
-        entry, tab, name = rec.partition(b"\t")
-        if tab:
-            path = name.decode("utf-8", "surrogateescape")
-            out[path] = f"{out[path]}; {entry.decode()}" if path in out else entry.decode()
-    return out
-
-
-def index_changes(repo, st):
-    """The paths whose index entries (mode, blob, stage) differ from a run's start (`st`, its state or meta), sorted: a
-    path staged, restaged, unstaged or removed from the index, and both ends of a rename, whatever was staged before
-    the run. A state recorded by 3.3.0 or earlier kept only the paths with staged changes, and is compared by those."""
-    if "index_before" not in st:
-        return sorted(set(staged(repo)) - set(st.get("staged_before") or []))
-    before, now = st["index_before"], index_entries(repo)
-    return sorted(p for p in set(before) | set(now) if before.get(p) != now.get(p))
-
-
-def git_internals(repo):
-    """sha256 of the git metadata an executor must never touch: config, info/exclude, info/attributes and
-    every hook, in the repository's git dir and (for worktrees) the common dir."""
-    out, dirs = {}, []
-    for flag in ("--git-dir", "--git-common-dir"):
-        d = Path(git(repo, "rev-parse", flag).strip())
-        d = d if d.is_absolute() else (repo / d).resolve()
-        if d not in dirs:
-            dirs.append(d)
-    for d in dirs:
-        paths = [d / rel for rel in GIT_INTERNAL_FILES]
-        if (d / "hooks").is_dir():
-            paths += sorted((d / "hooks").iterdir())
-        for p in paths:
-            if p.is_file():
-                out[os.path.relpath(p, repo)] = file_hash(p)
-    return out
-
-
 class TreeError(Exception):
     """git could not capture the checkout's tree (an unreadable or special file, for example); the text is git's."""
 
@@ -440,32 +365,6 @@ def beside(rec):
     return lambda p: in_scope(p, concurrent) and not in_scope(p, own) and p not in graders
 
 
-class TreeWatch:
-    """The graded tree across the post-run commands: after(command) captures it again (`capture`) and records in
-    `changed` each path that command changed, except a path `skip` accepts (beside), and each pinned grading input
-    (`pins`, files the tree does not hold) whose content or executable bit it changed. A capture that fails is
-    recorded as a change: the results would describe an unknown tree."""
-
-    def __init__(self, repo, tree, capture, skip, pins=()):
-        self.repo, self.tree, self.capture, self.skip, self.changed = repo, tree, capture, skip, []
-        self.pins = {f: pin_identity(Path(repo) / f) for f in pins}
-
-    def after(self, command):
-        for f, was in self.pins.items():
-            if (now := pin_identity(Path(self.repo) / f)) != was:
-                self.changed.append({"path": f, "command": command})
-                self.pins[f] = now
-        try:
-            now = self.capture()
-        except TreeError as exc:
-            self.changed.append({"path": f"(the tree could not be captured: {exc})", "command": command})
-            return
-        if now != self.tree:
-            self.changed += [{"path": p, "command": command} for p in tree_paths(self.repo, self.tree, now)
-                             if not self.skip(p)]
-            self.tree = now
-
-
 WT_CONF = HERE / "worktrees.conf"      # wt.py's settings, beside concord.py
 
 
@@ -484,27 +383,14 @@ def grading_links(repo):
             if not leaves_checkout(rel) and (Path(repo) / rel).is_dir()]
 
 
-def pin_identity(path):
-    """(sha256, executable) of the file a pinned grading input names, a link followed; ("missing", False) when no
-    readable regular file is there."""
-    try:
-        st = os.stat(path)
-    except OSError:
-        return "missing", False
-    if st.st_mode & 0o170000 != 0o100000:       # not a regular file
-        return "missing", False
-    return file_hash(path), bool(st.st_mode & 0o100)
-
-
 def pin_grading_inputs(repo, run_dir, files, tree):
-    """({path: sha256}, {path: executable}) of the grading files whose bytes the start tree `tree` does not hold (an
-    ignored file, or a link whose target is outside the tree), each copied as the run starts to
-    <run_dir>/grading-inputs/ with its resolved bytes and permission bits: every grading copy of the run holds these
-    bytes, whatever the checkout's links and ignored files hold later. The tree holds the bytes of the other grading
-    files."""
+    """The grading files whose bytes the start tree `tree` does not hold (an ignored file, or a link whose target is
+    outside the tree), each copied as the run starts to <run_dir>/grading-inputs/ with its resolved bytes and permission
+    bits: every grading copy of the run holds these bytes, whatever the checkout's links and ignored files hold later.
+    The tree holds the bytes of the other grading files. Returns their paths."""
     top = Path(repo).resolve()
     held = {p for p in git(repo, "ls-tree", "-r", "--name-only", "-z", tree).split("\0") if p}
-    pins, execs = {}, {}
+    pinned = []
     for f in files:
         src = Path(repo) / f
         target = Path(os.path.realpath(src))
@@ -512,20 +398,8 @@ def pin_grading_inputs(repo, run_dir, files, tree):
             dst = run_dir / "grading-inputs" / f
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dst)
-            pins[f], execs[f] = pin_identity(dst)
-    return pins, execs
-
-
-def pins_moved(top, rec):
-    """The pinned grading inputs of a run (`rec`, its state or meta) whose file under `top` (a checkout) no longer
-    holds the content or the executable bit the run pinned (a run recorded by 3.1.1 pinned the content only)."""
-    execs = rec.get("grading_inputs_exec") or {}
-    out = []
-    for f, sha in (rec.get("grading_inputs") or {}).items():
-        now, executable = pin_identity(Path(top) / f)
-        if now != sha or (f in execs and execs[f] != executable):
-            out.append(f)
-    return out
+            pinned.append(f)
+    return pinned
 
 
 @contextlib.contextmanager
@@ -587,33 +461,6 @@ def grading_copy(repo, tree, run_dir=None, pins=()):
         shutil.rmtree(parent, ignore_errors=True)
 
 
-@contextlib.contextmanager
-def graded_copy(repo, run_dir, rec, tree):
-    """(work, watch): a grading copy of `tree` holding the run's pinned grading inputs, and a TreeWatch of that copy
-    under the run's rule (`rec`, its state or meta)."""
-    pins = rec.get("grading_inputs") or {}
-    with grading_copy(repo, tree, run_dir, pins) as work:
-        yield work, TreeWatch(work, graded_tree(work, rec), lambda: graded_tree(work, rec), beside(rec), pins)
-
-
-def changed_keys(before, after):
-    """`key (new|removed|modified)` for each key whose value differs between two {key: hash} maps, sorted."""
-    return sorted(f"{k} ({'new' if k not in before else 'removed' if k not in after else 'modified'})"
-                  for k in set(before) | set(after) if before.get(k) != after.get(k))
-
-
-def state_changes(repo, st):
-    """What differs from a run's start state besides the checkout's files, each a change that rejects a run: HEAD,
-    the branch, index entries changed since the start, git internals, and Concord's and the agent config's files."""
-    head, branch = git(repo, "rev-parse", "HEAD").strip(), branch_of(repo)
-    return (([f"HEAD moved {st['head_before'][:10]} -> {head[:10]}"] if head != st["head_before"] else [])
-            + ([f"branch changed {st['branch_before']} -> {branch}"] if branch != st["branch_before"] else [])
-            + [f"{p} (staged)" for p in index_changes(repo, st)]
-            + [f"{x} (git internals)" for x in changed_keys(st.get("git_internals") or {}, git_internals(repo))]
-            + [f"{x} (outside the checkout)" for x in
-               (changed_keys(st["outside"], outside_files(repo)) if "outside" in st else [])])
-
-
 def in_write_scope(rec, path):
     """Whether a run may write `path`: its write scope (Files: and Follow-through:), and for a planner session run also
     the plan and the grading files (the planner writes the tests that grade a phase and edits the plan). Any other run
@@ -629,6 +476,22 @@ def phase_base(rec):
     phase's attempts since its last PASS, which the run recorded as it started (`phase_base`), else its own start
     tree."""
     return rec.get("phase_base") or rec.get("start_tree")
+
+
+def grading_changes(repo, rec, tree):
+    """The grading files outside the run's write scope that the run changed (its start tree against `tree`) or that an
+    earlier attempt of the phase changed and `tree` still holds changed: a file that an earlier attempt's closing
+    record names (`phase_changes`), or that changed while an attempt was open (`phase_recovered`, whoever made it), and
+    that differs between the phase base and `tree`. A grading file that changed between attempts with no attempt's
+    record naming it (`phase_unmatched`, such as the planner's fix of a test) does not count, nor does a file that a
+    run beside this one claims."""
+    earlier = {**(rec.get("phase_changes") or {}), **(rec.get("phase_recovered") or {})}
+    changed = set(tree_paths(repo, rec["start_tree"], tree))
+    if earlier and phase_base(rec) != rec["start_tree"]:
+        changed.update(p for p in tree_paths(repo, phase_base(rec), tree) if p in earlier)
+    concurrent = rec.get("concurrent_files") or []
+    return sorted(p for p in changed if in_scope(p, rec["grading_files"]) and not in_write_scope(rec, p)
+                  and not in_scope(p, concurrent))
 
 
 def observed_change(repo, rec):
@@ -675,118 +538,6 @@ def earlier_change(changes, recovered, unmatched):
     return "; ".join(filter(None, [", ".join(sorted(changes)), unknown and "who made it is not known: " + unknown]))
 
 
-def phase_leftovers(repo, rec, tree, concurrent=()):
-    """The files outside the run's write scope whose content an earlier attempt's closing record shows
-    (`phase_changes`) and that `tree` still holds changed: they differ between the phase base and `tree` but not
-    between the run's start tree and `tree` (that is the run's own change), and no run beside this one claims them.
-    The files whose author no record shows (`phase_recovered`, `phase_unmatched`) never count. [] for a run with no
-    earlier attempt to measure from."""
-    changes, base = rec.get("phase_changes") or {}, phase_base(rec)
-    if not changes or base == rec["start_tree"]:
-        return []
-    own = set(tree_paths(repo, rec["start_tree"], tree))
-    return [p for p in tree_paths(repo, base, tree)
-            if p in changes and p not in own and not in_write_scope(rec, p) and not in_scope(p, concurrent)]
-
-
-def scope_ignored(st, snap):
-    """{path: snapshot entry} of the gitignored files a snapshot (`snap`) holds in a run's write scope (`st`, its state)
-    that are not build or cache output: part of the run's change that no tree holds."""
-    ignored = [p for p, entry in snap.items() if entry[0] == "!!" and in_write_scope(st, p)]
-    globs = tuple(st.get("generated_globs") or GENERATED_GLOBS)
-    return {p: snap[p] for p in split_out_of_scope(ignored, snap, globs, st["pre"])[0]}
-
-
-def graded_state(repo, st, snap):
-    """What a verdict holds the checkout of a run to besides its tree and its plan (state_problems): the permission bits
-    of the tracked files and the gitignored files that are not build or cache output (`snap`, a snapshot taken now) in
-    the run's write scope (`st`, its state), as they are when the run is graded."""
-    return {"modes_after": {p: mode for p, mode in tracked_modes(repo).items() if in_write_scope(st, p)},
-            "ignored_after": scope_ignored(st, snap)}
-
-
-def state_problems(repo, st, meta, graded=False):
-    """What differs from the state a run is graded in besides its tree, by the rules that reject a run at its end
-    (finish_run), against its start (`st`, its state): HEAD, the branch, the index, git internals and the files outside
-    the checkout (state_changes), the plan of a run that may not write it, and the permission bits of the tracked files
-    outside its write scope. With `graded` (a verdict), also against the grade (`meta`, its meta): the plan, and in the
-    write scope the permission bits of the tracked files and the gitignored files that are not build or cache output,
-    which no tree holds (a meta recorded by 3.3.0 or earlier has no such record, so these are not compared). A file of
-    a run that held the lock beside this one is that run's. Not compared: a gitignored file outside the write scope
-    that changed after the run (no grading copy reads it, and the session's own tools write such files), and the
-    linked folders (every checkout that shares one writes there)."""
-    skip, plan = beside(meta), Path(repo) / st["plan"]
-    out = state_changes(repo, st)
-    if graded and file_hash(plan) != meta["plan_hash_after"]:
-        out.append(f"{st['plan']} (the plan changed since the run was graded)")
-    elif not graded and not in_write_scope(st, st["plan"]) and file_hash(plan) != st["plan_hash"]:
-        out.append(f"{st['plan']} (the plan changed since the run started)")
-    if st.get("modes_before") is not None:
-        ref = {p: mode for p, mode in st["modes_before"].items() if not in_write_scope(st, p)}
-        ref.update((meta.get("modes_after") or {}) if graded else {})
-        out += [f"{p} (permission bits changed)" for p in mode_changes(repo, ref) if not skip(p)]
-    after = meta.get("ignored_after") if graded else None
-    if after is not None:
-        now = snapshot(repo, st["track_ignored"])
-        out += [f"{p} (gitignored file changed)" for p in sorted(set(scope_ignored(st, now)) | set(after))
-                if after.get(p) != now.get(p) and not skip(p)]
-    return out
-
-
-def package_entries():
-    """{path: mode, with the content hash or the link target} of concordlib/ and every entry below it. A folder or a link
-    counts by what it is, not by what is behind it: Python can load from a folder that this process cannot list."""
-    out, root = {}, HERE / "concordlib"
-    for p in [root, *(Path(d, n) for d, dirs, files in os.walk(root) for n in dirs + files)]:
-        with contextlib.suppress(OSError):                  # an entry of a folder that cannot be searched; its mode says so
-            out[p] = "%o %s" % (os.lstat(p).st_mode,
-                                os.readlink(p) if p.is_symlink() else file_hash(p) if p.is_file() else "")
-    return out
-
-
-def outside_files(repo):
-    """{display path: hash} for Concord's own files (package_entries for its package), this repository's notes, the
-    Claude/OpenCode config and (from a worktree) the main checkout's rule files: what an executor could change to
-    loosen its rules. Files other sessions edit as a matter of course (other repositories' notes, Concord's tests,
-    settings.local.json) are not watched. Files inside `repo` are skipped: the working-tree snapshot covers them."""
-    repo_r = Path(repo).resolve()
-    home_r = Path.home().resolve()
-    out = {}
-
-    def add(p, state=None):                                 # state: what package_entries read
-        try:
-            p = Path(p)
-            if state is None and (not p.is_file() or p.name == "runs.jsonl"):
-                return
-            rp = p if state else p.resolve()
-            if rp == repo_r or repo_r in rp.parents:
-                return
-            try:
-                disp = "~/" + rp.relative_to(home_r).as_posix()
-            except ValueError:
-                disp = str(rp)
-            out[disp] = state or file_hash(rp)
-        except OSError:
-            return
-
-    for path, state in package_entries().items():
-        add(path, state)
-    home = Path.home()
-    for pat in (HERE.glob("*.py"), HERE.glob("*.md"), HERE.glob("*.conf"), HERE.glob("__pycache__/*"),
-                [NOTES_DIR / f"{repo_name(repo)}.md", home / ".claude" / "CLAUDE.md", home / ".claude" / "settings.json"],
-                (home / ".claude").glob("agents/*"), (home / ".claude").glob("commands/*"),
-                (home / ".claude").glob("hooks/*"), (home / ".config" / "opencode").glob("*.json"),
-                (home / ".config" / "opencode").glob("*.jsonc")):
-        for p in pat:
-            add(p)
-    if not is_main_checkout(repo):
-        common = Path(git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").strip())
-        main_claude = common.parent / ".claude"
-        for p in tuple(main_claude.glob("hookify.*.local.md")) + (main_claude / "settings.json",):
-            add(p)
-    return out
-
-
 def linked_targets(repo):
     """[(rel, target)] for the folders wt.py linked into this worktree (from <git-dir>/.wt-links), kept only
     while the symlink resolves to an existing target outside the checkout. No .wt-links -> no linked folders."""
@@ -808,47 +559,6 @@ def linked_targets(repo):
             continue
         out.append((rel, target))
     return out
-
-
-def changed_since(root, since, globs=LINK_NOISE_GLOBS, cap=200_000):
-    """Sorted posix paths under `root` (root itself as "") whose lstat mtime or ctime is >= since. Symlinks
-    are never followed and generated directories are pruned in place; the walk counts every entry it examines
-    and stops once it has examined `cap` of them, appending the cap marker."""
-    root = Path(root)
-    hits, examined, capped = [], 0, False
-
-    def consider(rel):
-        nonlocal examined, capped
-        examined += 1
-        if is_generated(rel, globs):
-            return
-        try:
-            st = os.lstat(root / rel)
-        except OSError:
-            return
-        if st.st_mtime >= since or st.st_ctime >= since:
-            hits.append(rel)
-
-    consider("")
-    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-        rels = [(Path(dirpath) / name).relative_to(root).as_posix() for name in dirnames]
-        dirnames[:] = [name for name, rel in zip(dirnames, rels) if not is_generated(rel, globs)]
-        for rel in rels:
-            consider(rel)
-            if examined >= cap:
-                capped = True
-                break
-        if capped:
-            break
-        for name in filenames:
-            consider((Path(dirpath) / name).relative_to(root).as_posix())
-            if examined >= cap:
-                capped = True
-                break
-        if capped:
-            break
-    out = sorted(hits)
-    return out + [f"... (scan capped at {cap} entries)"] if capped else out
 
 
 def tree_numstat(repo, old, new):

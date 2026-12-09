@@ -2,8 +2,8 @@
 # concord.py: what a run is graded by, and what PASS and a review need of it (no network, fake qwen executor). Sections,
 # each one runnable alone by its key:
 #   N  webfetch denied by default + tool-call parsing
-#   F  grading files: an executor that rewrites its run state, a post-run command that changes the tree
-#   G  candidate grading: start tree and candidate, rejection, --grade, pruned trees, runs recorded before 3.1.0, a
+#   F  grading files: an executor that rewrites its run state
+#   G  candidate grading: start tree and candidate, scope listing, --grade, pruned trees, runs recorded before 3.1.0, a
 #      regrade that lands while the verdict waits, the grading copy, an executor's leftover child
 #   A  post-run acceptance
 #   P  what PASS needs of the acceptance results (a result per command, the expected one, a note for an expected-red
@@ -42,10 +42,6 @@ sessionrun(){ $DP --begin 1 --label implementer --plan PLAN_T.md --repo "$R" > "
 # linkrepo: tests/test_a.py, the grading file, is a symlink to the executable script tests/real_a.py
 linkrepo(){ newrepo 'python3 tests/test_a.py'; mv "$R/tests/test_a.py" "$R/tests/real_a.py"; chmod +x "$R/tests/real_a.py"
   ln -s real_a.py "$R/tests/test_a.py"; git -C "$R" add -A; git -C "$R" commit -qm link; }
-# accplan COMMAND: a plan whose acceptance is `grep -q y a.py`, then COMMAND; build/ ignored, b.txt tracked
-accplan(){ newrepo true; printf 'build/\n' >> "$R/.gitignore"; printf 'b\n' > "$R/b.txt"; git -C "$R" add -A; git -C "$R" commit -qm ign
-  printf '# Plan\n## Phase 1 - change a\nExecutor: deepseek-flash\nFiles: a.py\nAcceptance:\n- `grep -q y a.py`\n- `%s`\n' "$1" > "$R/PLAN_T.md"
-  approve PLAN_T.md "$R"; }
 # keep NAME MAKE: $R as MAKE leaves it (MAKE: a function that makes a repository and one run in it, the run's id in ID
 # and its output in $T/out.txt), made by MAKE on the first call in this process and kept as $T/tpl/NAME with the output
 # and the id; later calls copy all three back instead. A run's record lives in $R/.git, so each check gets its own copy
@@ -108,27 +104,12 @@ PY
 newrepo 'python3 tests/test_a.py'
 run 'echo y >> a.py; echo "# rigged" >> tests/test_a.py; python3 '"$T"'/rig.py'; RID=$(rid)
 $DP --verdict "$RID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
-head -3 "$T/out.txt" | grep -F "REJECTED (not graded)" | grep -qF "tests/test_a.py" && [ $RC -eq 7 ] && [ "$(meta "$RID" verdict)" = "None" ] \
-  && ok "an executor that rewrites the scope in its run state and edits a grading test: still REJECTED, PASS refused (exit 7)" \
+grep -qF "tests/test_a.py" "$T/v.txt" && [ $RC -eq 7 ] && [ "$(meta "$RID" verdict)" = "None" ] \
+  && ok "an executor that rewrites the scope in its run state and edits a grading test: PASS refused (exit 7), the test named" \
   || { bad "rigged run: PASS rc=$RC"; head -5 "$T/out.txt"; }
 $DP --verdict "$RID" PASS --force --repo "$R" > "$T/v.txt" 2>&1; RC=$?
 [ $RC -eq 0 ] && [ "$(meta "$RID" verdict)" = "PASS" ] && grep -qF "PASS (forced)" "$T/v.txt" \
-  && ok "--force over a rejected run records PASS, and the verdict line reads PASS (forced)" || { bad "--force rc=$RC"; cat "$T/v.txt"; }
-# S42: the grading file is rewritten by a post-run acceptance command (a snapshot test that refreshes its golden file)
-newrepo 'python3 tests/test_a.py && echo "# refreshed golden" >> tests/test_a.py'
-run 'echo y >> a.py'; RID=$(rid)
-if [ "$(meta "$RID" acceptance_after_rc)" = "[0]" ]; then
-  $DP --verdict "$RID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
-  [ $RC -eq 7 ] && [ "$(meta "$RID" verdict)" = "None" ] && grep -qF "tests/test_a.py" "$T/v.txt" && grep -qF "refreshed golden" "$T/v.txt" \
-    && has "POST-RUN COMMAND CHANGED THE TREE" \
-    && ok "a post-run acceptance command that rewrites a grading file and exits 0: PASS refused (exit 7), the file and the command named" \
-    || { bad "grading file rewritten by an acceptance command: PASS rc=$RC verdict=$(meta "$RID" verdict)"; cat "$T/v.txt"; }
-  $DP --verdict "$RID" PASS --force --note "owner accepts the refreshed golden file" --repo "$R" > "$T/v.txt" 2>&1
-  $DP --report --plan PLAN_T.md --repo "$R" > "$T/rep.txt" 2>&1; REP=$(after report: "$T/rep.txt"); [ -f "$REP" ] || REP="$T/none"
-  sed -n '/^## Overrides/,/^## [^O]/p' "$REP" | grep -qF "tests/test_a.py" \
-    && ok "the report's Overrides names the grading file that an acceptance command rewrote" \
-    || { bad "report does not name the rewritten grading file"; sed -n '/^## Overrides/,/^## [^O]/p' "$REP"; }
-else bad "S42 setup: the acceptance command did not pass (after rc $(meta "$RID" acceptance_after_rc))"; fi
+  && ok "--force over a refused PASS records it, and the verdict line reads PASS (forced)" || { bad "--force rc=$RC"; cat "$T/v.txt"; }
 fi
 
 if sel G; then echo "== G. candidate grading"
@@ -165,24 +146,16 @@ $DP --verdict "$RID2" PASS --repo "$R" > "$T/v2.txt" 2>&1; RC2=$?; $DP --review 
   && [ $RC2 -eq 7 ] && [ $RP2 -eq 2 ] && grep -qF "run the phase again" "$T/v2.txt" && ! grep -qF -- "--grade" "$T/v2.txt" && grep -qF "run the phase again" "$T/pk2.txt" \
   && ok "trees that git gc pruned: PASS refused (exit 7) and review refused (exit 2); --grade while the start tree is stored, else run the phase again" \
   || { bad "pruned trees: verdict rc=$RC/$RC2 review rc=$RP/$RP2"; cat "$T/v.txt" "$T/pk.txt" "$T/v2.txt" "$T/pk2.txt"; }
-# an out-of-scope edit is rejected without acceptance; after the planner restores it, --grade lets PASS through
+# an out-of-scope edit is listed and the run is graded; after the planner restores it, --grade grades the new candidate
 newrepo 'grep -q y a.py'
 run 'echo y >> a.py; echo z >> b.py'; RID=$(rid)
-head -3 "$T/out.txt" | grep -F "REJECTED (not graded)" | grep -qF "b.py" && [ "$(meta "$RID" candidate)" = "None" ] \
-  && [ "$(meta "$RID" acceptance_after_rc)" = "[]" ] && [ "$(meta "$RID" rejected)" != "[]" ] \
-  && ok "an out-of-scope edit is rejected: REJECTED line names it, no candidate, no acceptance run" || { bad "out-of-scope edit not rejected"; head -8 "$T/out.txt"; }
-has "concord.py --grade $RID" && has "concord.py --restore $RID" && ok "the rejection says how to recover (--restore, then --grade)" || bad "no recovery line"
-$DP --verdict "$RID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
-[ $RC -eq 7 ] && grep -qi "rejected" "$T/v.txt" && grep -qF "concord.py --grade $RID" "$T/v.txt" && [ "$(meta "$RID" verdict)" = "None" ] \
-  && ok "PASS refused (exit 7) for the rejected run, naming --grade; verdict not recorded" || { bad "rejected run PASS rc=$RC verdict=$(meta "$RID" verdict)"; cat "$T/v.txt"; }
-$DP --review "$RID" --packet --repo "$R" > "$T/pk.txt" 2>&1; RC=$?
-[ $RC -eq 2 ] && grep -qF "concord.py --grade $RID" "$T/pk.txt" && ok "a rejected run has no candidate to review: --review refuses (exit 2), naming --grade" \
-  || { bad "rejected run review rc=$RC"; cat "$T/pk.txt"; }
+line "OUT OF SCOPE (source):" "b.py" && [ "$(meta "$RID" candidate)" != "None" ] && [ "$(meta "$RID" acceptance_after_rc)" = "[0]" ] \
+  && ok "an out-of-scope edit is listed, and the run is graded all the same: a candidate and acceptance results" || { bad "out-of-scope edit: not listed or not graded"; head -8 "$T/out.txt"; }
 git -C "$R" checkout -q -- b.py
 $DP --grade "$RID" --repo "$R" > "$T/g.txt" 2>&1; RC=$?
 [ $RC -eq 0 ] && grep -qF "concord.py --verdict $RID PASS|FAIL" "$T/g.txt" && [ "$(meta "$RID" acceptance_after_rc)" = "[0]" ] \
-  && [ "$(meta "$RID" rejected)" = "[]" ] && [ "$(meta "$RID" candidate)" != "None" ] \
-  && ok "--grade after the restore records the candidate and the acceptance results, clears the rejection and names the verdict step" \
+  && [ "$(meta "$RID" candidate)" != "None" ] \
+  && ok "--grade after the restore records the candidate and the acceptance results and names the verdict step" \
   || { bad "--grade rc=$RC"; cat "$T/g.txt"; }
 $DP --verdict "$RID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
 [ $RC -eq 0 ] && [ "$(meta "$RID" verdict)" = "PASS" ] && [ "$(meta "$RID" verdict_candidate)" = "$(meta "$RID" candidate)" ] \
@@ -238,50 +211,21 @@ $DP --verdict "$RID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
 [ "$(meta "$RID" acceptance_after_rc)" = "[0]" ] && [ $RC -eq 7 ] && [ "$(meta "$RID" verdict)" = "None" ] && grep -qF "dep.txt" "$T/v.txt" \
   && ok "a file outside the phase's diff that changed after the grade (a test dependency): PASS refused (exit 7), naming it" \
   || { bad "stale dependency: PASS rc=$RC verdict=$(meta "$RID" verdict)"; cat "$T/v.txt"; }
-# a grading file that is a symlink into an ignored folder: its content and executable bit are pinned when graded, and a
-# later change of either refuses PASS
-newrepo 'python3 tests/test_a.py'; ( cd "$R" && mkdir golden && printf 'assert True\n' > golden/test_a.py && chmod +x golden/test_a.py \
-  && printf 'golden/\n' >> .gitignore && rm tests/test_a.py && ln -s ../golden/test_a.py tests/test_a.py && git add -A && git commit -qm link ) \
-  || setup_failed "linked grader"
-run 'echo y >> a.py'; RID=$(rid); A1=$(meta "$RID" acceptance_after_rc); printf 'assert True  # changed\n' > "$R/golden/test_a.py"
-$DP --verdict "$RID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
-[ "$A1" = "[0]" ] && [ $RC -eq 7 ] && [ "$(meta "$RID" verdict)" = "None" ] && grep -qF "tests/test_a.py" "$T/v.txt" \
-  && ok "a grading file linked into an ignored folder is graded on its content, and a change of that content refuses PASS (exit 7)" \
-  || { bad "ignored grader target: after $A1, PASS rc=$RC verdict=$(meta "$RID" verdict)"; cat "$T/v.txt"; }
-printf 'assert True\n' > "$R/golden/test_a.py"; chmod -x "$R/golden/test_a.py"
-$DP --verdict "$RID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
-[ $RC -eq 7 ] && [ "$(meta "$RID" verdict)" = "None" ] && grep -qF "tests/test_a.py" "$T/v.txt" \
-  && ok "the same grading file's target keeps its content but loses its executable bit after the run: PASS refused (exit 7)" \
-  || { bad "ignored grader target chmod -x: PASS rc=$RC verdict=$(meta "$RID" verdict)"; cat "$T/v.txt"; }
-# --grade refuses a change outside the run's write scope and lists it
-yrun
-echo z >> "$R/b.py"
-$DP --grade "$RID" --repo "$R" > "$T/g.txt" 2>&1; RC=$?
-[ $RC -ne 0 ] && grep -qF "b.py" "$T/g.txt" && ok "--grade refuses a tree that differs from the start outside the write scope, naming the path" \
-  || { bad "--grade outside scope rc=$RC"; cat "$T/g.txt"; }
-# --grade checks the ignored files that rejected the run, which no tree holds
-newrepo 'grep -q y a.py'; printf 'local.cfg\n' >> "$R/.gitignore"; git -C "$R" commit -qam ignore
-run 'echo y >> a.py; echo k=1 > local.cfg'; RID=$(rid)
-$DP --grade "$RID" --repo "$R" > "$T/g.txt" 2>&1; RC=$?
-rm "$R/local.cfg"; $DP --grade "$RID" --repo "$R" > "$T/g2.txt" 2>&1; RC2=$?
-[ $RC -eq 7 ] && grep -qF "local.cfg" "$T/g.txt" && [ $RC2 -eq 0 ] \
-  && ok "--grade refuses while an ignored file that rejected the run is still there, and grades once it is gone" \
-  || { bad "--grade over an ignored out-of-scope file rc=$RC/$RC2"; cat "$T/g.txt" "$T/g2.txt"; }
 # a new file below a folder named like build output is source while .gitignore does not ignore the folder
 newrepo 'grep -q y a.py'; run 'echo y >> a.py; mkdir -p bin && echo "print(1)" > bin/tool.py'
-head -3 "$T/out.txt" | grep -F "REJECTED (not graded)" | grep -qF "bin/tool.py (out of scope)" \
-  && ok "a new file below an unignored bin/ is source: out of scope, the run is rejected" || { bad "bin/ file not rejected"; head -8 "$T/out.txt"; }
+line "OUT OF SCOPE (source):" "bin/tool.py" \
+  && ok "a new file below an unignored bin/ is source: listed as out of scope" || { bad "bin/ file not listed"; head -8 "$T/out.txt"; }
 newrepo 'grep -q y a.py'; printf 'bin/\n' >> "$R/.gitignore"; git -C "$R" commit -qam ignore
 run 'echo y >> a.py; mkdir -p bin && echo "print(1)" > bin/tool.py'
-! has "REJECTED" && line "acceptance after run:" "1/1 pass" \
-  && ok "below an ignored bin/ the same file is build output: the run is graded" || { bad "ignored bin/ output rejected the run"; head -8 "$T/out.txt"; }
+line "OUT OF SCOPE (source):" "none" \
+  && ok "below an ignored bin/ the same file is build output: not out of scope" || { bad "ignored bin/ output listed as out of scope"; head -8 "$T/out.txt"; }
 # git status skips an assume-unchanged file; the trees see its change, in the candidate and in the scope check
 newrepo 'grep -q y a.py'; git -C "$R" update-index --assume-unchanged a.py b.py; run 'echo y >> a.py'; RID=$(rid)
 [ "$(git -C "$R" diff --name-only "$(meta "$RID" start_tree)" "$(meta "$RID" candidate)" 2>/dev/null)" = "a.py" ] \
   && ok "a file marked assume-unchanged is in the candidate with the run's change" || bad "assume-unchanged a.py missing from the candidate"
 run 'echo z >> b.py'
-head -3 "$T/out.txt" | grep -F "REJECTED (not graded)" | grep -qF "b.py (out of scope)" \
-  && ok "an out-of-scope edit of an assume-unchanged file rejects the run" || { bad "assume-unchanged b.py edit not rejected"; head -8 "$T/out.txt"; }
+line "OUT OF SCOPE (source):" "b.py" \
+  && ok "an out-of-scope edit of an assume-unchanged file is listed" || { bad "assume-unchanged b.py edit not listed"; head -8 "$T/out.txt"; }
 # a session run begun before 3.1.0 has no start tree: --end refuses and names --abort
 newrepo 'true'; $DP --begin 1 --label planner --plan PLAN_T.md --repo "$R" > "$T/out.txt" 2>&1
 B=$(bid)
@@ -290,12 +234,12 @@ python3 -I -c 'import json, sys; p = sys.argv[1]; s = json.load(open(p)); s.pop(
 $DP --end "$B" --repo "$R" > "$T/e.txt" 2>&1; RC=$?; $DP --abort "$B" --repo "$R" > /dev/null 2>&1
 [ $RC -eq 2 ] && grep -qF "concord.py --abort $B" "$T/e.txt" && ok "--end of a session run begun before 3.1.0 refuses (exit 2) and names --abort" \
   || { bad "legacy --end rc=$RC"; cat "$T/e.txt"; }
-# a tree that cannot be captured (a file the executor left unreadable) rejects the run, and the run is still reported
+# a tree that cannot be captured (a file the executor left unreadable) leaves no candidate, and the run is still reported
 newrepo 'true'; sed -i.bak 's/^Files: a.py$/Files: a.py, locked.txt/' "$R/PLAN_T.md"; rm -f "$R/PLAN_T.md.bak"; approve PLAN_T.md "$R"
 run 'echo y >> a.py; echo s > locked.txt; chmod 000 locked.txt'; RID=$(rid)
-head -3 "$T/out.txt" | grep -F "REJECTED (not graded)" | grep -qF "the tree could not be captured" && [ "$(meta "$RID" candidate)" = "None" ] \
-  && ok "a file the executor left unreadable rejects the run, and the run is reported" || { bad "capture failure: rc lost or not rejected"; head -8 "$T/out.txt"; }
-chmod 644 "$R/locked.txt"
+chmod 644 "$R/locked.txt"; $DP --verdict "$RID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
+has "the tree could not be captured" && [ "$(meta "$RID" candidate)" = "None" ] && [ $RC -eq 7 ] && grep -qF "no candidate was graded" "$T/v.txt" \
+  && ok "a file the executor left unreadable leaves no candidate, the run is reported, and a PASS is refused (exit 7)" || { bad "capture failure: rc lost, candidate kept or PASS rc=$RC"; head -8 "$T/out.txt"; tail -2 "$T/v.txt"; }
 # a background child the executor leaves behind is killed when the executor ends, before grading. Alive, the child
 # adds a beat every 0.2 s, and the acceptance command, which runs at grading, records how many beats came by then.
 # Killed, the child stops at once but answers kill -0 until it is reaped, which a loaded machine can put off for
@@ -379,8 +323,8 @@ BID=$(bid "$T/b.txt")
 echo y >> "$R/a.py"; cp "$R/tests/test_a.py" "$R/tests/real_a.py"; rm "$R/tests/test_a.py"; ln -s real_a.py "$R/tests/test_a.py"
 $DP --end "$BID" --repo "$R" > "$T/out.txt" 2>&1
 $DP --verdict "$BID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
-[ "$(meta "$BID" acceptance_after_rc)" = "[]" ] && [ $RC -eq 7 ] && grep -qF "tests/test_a.py" "$T/v.txt" \
-  && ok "a grading script replaced during the run by a symlink with the same bytes: run rejected, PASS refused (exit 7), the file named" \
+[ $RC -eq 7 ] && grep -qF "tests/test_a.py" "$T/v.txt" \
+  && ok "a grading script replaced during the run by a symlink with the same bytes: PASS refused (exit 7), the file named" \
   || { bad "grading script swapped for a symlink during the run: rc=$RC verdict=$(verdict_of "$BID")"; cat "$T/v.txt"; }
 # a symlinked grading script is compared by its link text and by the script it points to (not itself a grading file)
 keep link-a lmake; BID=$ID
@@ -397,45 +341,12 @@ $DP --verdict "$BID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
 [ $RC -eq 7 ] && grep -qF "tests/real_a.py" "$T/v.txt" \
   && ok "the script a symlinked grading file points to loses its executable bit after --end: PASS refused (exit 7), the changed script named" \
   || { bad "link target chmod -x after --end: rc=$RC verdict=$(verdict_of "$BID")"; cat "$T/v.txt"; }
-# post-run acceptance must leave the tree as it found it: the first command checks a.py, the second rewrites it
-accplan 'echo "# touched" >> a.py && echo "# touched" >> b.txt'
-run 'echo y >> a.py'; RID=$(rid)
+# a run that rewrites the script a symlinked grading file points to changes what grades it
+linkrepo; run 'printf "raise SystemExit(0)\n" > tests/real_a.py; echo y >> a.py'; RID=$(rid)
 $DP --verdict "$RID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
-$DP --review "$RID" --packet --repo "$R" > "$T/pk.txt" 2>&1; PK=$(pkt "$T/pk.txt")
-[ "$(meta "$RID" acceptance_after_rc)" = "[0, 0]" ] && [ $RC -eq 7 ] && [ "$(verdict_of "$RID")" = "None" ] \
-  && grep -qF "post-run command changed a.py" "$T/v.txt" && grep -qF "post-run command changed b.txt" "$T/v.txt" \
-  && grep -qF "# touched" "$T/v.txt" && grep -qF "POST-RUN COMMAND CHANGED THE TREE" "$R/.git/concord/$RID/report.md" \
-  && [ -f "$PK" ] && grep -F "changed files while they ran" "$PK" | grep -qF "b.txt" \
-  && ok "a later acceptance command rewrites a file an earlier one checked and a tracked file outside Files: PASS refused (exit 7) naming both and the command; the report and the review packet say so" \
-  || { bad "acceptance command rewrote a.py and b.txt: rc=$RC verdict=$(verdict_of "$RID")"; cat "$T/v.txt"; }
-accplan 'python3 -c "import pathlib; p=pathlib.Path(\"a.py\"); p.write_bytes(p.read_bytes())"'
-run 'echo y >> a.py'; RID=$(rid)
-$DP --verdict "$RID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
-[ "$(meta "$RID" acceptance_after_rc)" = "[0, 0]" ] && [ $RC -eq 0 ] && [ "$(verdict_of "$RID")" = "PASS" ] \
-  && ok "acceptance rewriting a modified in-scope file with the same bytes: PASS still accepted" \
-  || { bad "same-bytes rewrite refused: rc=$RC verdict=$(verdict_of "$RID")"; cat "$T/v.txt"; }
-accplan 'mkdir -p __pycache__ && echo p > __pycache__/m.cpython-313.pyc'
-run 'echo y >> a.py'; RID=$(rid)
-$DP --verdict "$RID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
-[ $RC -eq 0 ] && [ "$(verdict_of "$RID")" = "PASS" ] && ok "acceptance writing untracked build output (a .pyc, not ignored): PASS accepted" \
-  || { bad "build output refused: rc=$RC verdict=$(verdict_of "$RID")"; cat "$T/v.txt"; }
-# an ignored grading file (the tree does not hold it, so it is pinned) that one acceptance command rewrites in the grading
-# copy, and a later command passes on the rewrite
-newrepo true; printf 'fixture.txt\n' >> "$R/.gitignore"; printf 'bad\n' > "$R/fixture.txt"; git -C "$R" add -A; git -C "$R" commit -qm ign
-printf '# Plan\n## Test plan\n| Behavior | Existing tests | Action | Home |\n|---|---|---|---|\n| a | fixture | KEEP | fixture.txt |\n## Phase 1 - change a\nExecutor: deepseek-flash\nFiles: a.py\nAcceptance:\n- `printf good > fixture.txt`\n- `grep -q y a.py && grep -q good fixture.txt`\n' > "$R/PLAN_T.md"
-approve PLAN_T.md "$R"
-run 'echo y >> a.py'; RID=$(rid)
-$DP --verdict "$RID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
-[ "$(meta "$RID" acceptance_after_rc)" = "[0, 0]" ] && [ $RC -eq 7 ] && [ "$(verdict_of "$RID")" = "None" ] \
-  && grep -qF "post-run command changed fixture.txt" "$T/v.txt" && grep -qF "printf good > fixture.txt" "$T/v.txt" \
-  && ok "an acceptance command rewrites a pinned grading file in the grading copy and a later one passes on it: PASS refused (exit 7), the file and the command named" \
-  || { bad "pinned grading file rewritten during grading: rc=$RC verdict=$(verdict_of "$RID")"; cat "$T/v.txt"; }
-accplan 'echo n > scratch.txt'
-run 'echo y >> a.py'; RID=$(rid)
-$DP --verdict "$RID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
-[ $RC -eq 7 ] && [ "$(verdict_of "$RID")" = "None" ] && grep -qF "scratch.txt" "$T/v.txt" \
-  && ok "acceptance leaving a new untracked file outside the ignored output: PASS refused (exit 7), the file named" \
-  || { bad "untracked acceptance write accepted: rc=$RC verdict=$(verdict_of "$RID")"; cat "$T/v.txt"; }
+[ $RC -eq 7 ] && grep -q "grading file" "$T/v.txt" && grep -qF "tests/real_a.py" "$T/v.txt" \
+  && ok "a run that rewrites the script a symlinked grading file points to: PASS refused (exit 7), the script named" \
+  || { bad "link target rewritten by the run: rc=$RC"; cat "$T/v.txt"; }
 # two expected-red commands in one run: tests/red.py fails (a red result, which PASS takes only with a --note), and
 # no-such-command-zq7 cannot run (exit 127: no red result, which no --note turns into one)
 newrepo 'true'

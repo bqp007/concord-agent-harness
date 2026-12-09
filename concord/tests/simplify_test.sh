@@ -42,11 +42,11 @@ newrepo 'a.py, tests/test_a.py'; run 'echo "# t" >> tests/test_a.py'
 [ "$(mj "$RUNS/$(rid)/meta.json" 'bool(m.get("candidate"))')" = True ] \
   && ok "F.4 a Home file that the phase's Files: lists is no grading file: editing it is in scope" || { bad "F.4"; head -3 "$T/out.txt"; }
 newrepo 'a.py, cases.md'; run 'echo "case 2" >> cases.md'
-line "REJECTED" "cases.md" && ok "F.5 the repository's Cases file stays a grading file when Files: lists it: an edit rejects the run" \
-  || { bad "F.5 not rejected"; head -3 "$T/out.txt"; }
+line "OUT OF SCOPE (source):" "cases.md" && ok "F.5 the repository's Cases file stays a grading file when Files: lists it: an edit is out of scope" \
+  || { bad "F.5 not out of scope"; head -3 "$T/out.txt"; }
 newrepo a.py 'mode full\|edit'; run 'echo "# r" >> a.py; echo "# t" >> tests/test_a.py'
-line "REJECTED" "tests/test_a.py" \
-  && ok "F.6 an edit of a Test plan Home file is outside the write scope (the run is rejected), and an escaped pipe in a cell leaves the Home column in place" \
-  || { bad "F.6 not rejected"; head -3 "$T/out.txt"; }
+line "OUT OF SCOPE (source):" "tests/test_a.py" \
+  && ok "F.6 an edit of a Test plan Home file is outside the write scope, and an escaped pipe in a cell leaves the Home column in place" \
+  || { bad "F.6 not out of scope"; head -3 "$T/out.txt"; }
 
 finish

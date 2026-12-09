@@ -347,24 +347,20 @@ def fenced_diff(diff):
 
 
 def acceptance_block(run_dir, meta):
-    """The acceptance results taken on the graded candidate, failed commands included, or a line saying none were; a
-    post-run command that changed the tree is named, because the results do not describe what it changed."""
+    """The acceptance results taken on the graded candidate, failed commands included, or a line saying none were."""
     cmds = meta.get("acceptance") or []
     if not cmds:
         return "\nAcceptance results: the phase lists no acceptance command.\n"
-    touched = sorted({t["path"] for t in meta.get("grading_changed") or []})
-    stale = (f"\nThe acceptance commands changed files while they ran ({', '.join(touched)}): the results do not "
-             f"describe those files.\n") if touched else ""
-    after, nothing = meta.get("acceptance_after_rc") or [], meta.get("acceptance_after_nothing_ran") or []
+    after = meta.get("acceptance_after_rc") or []
     expect = list(meta.get("acceptance_expect") or []) + ["green"] * len(cmds)
-    got = [f"exit {rc}" + (", nothing ran" if k < len(nothing) and nothing[k] else "") for k, rc in enumerate(after)]
-    rows = [f"- {got[k] if k < len(got) else 'no result'} (expected {expect[k]}): {cmd}" for k, cmd in enumerate(cmds)]
+    rows = [f"- {f'exit {after[k]}' if k < len(after) else 'no result'} (expected {expect[k]}): {cmd}"
+            for k, cmd in enumerate(cmds)]
     detail = ""
     try:
         detail = (Path(run_dir) / "acceptance.after.txt").read_text(errors="replace")[-3000:]
     except OSError:
         pass
-    return ("\nAcceptance results recorded after the run:\n" + stale + "\n".join(rows) + "\n"
+    return ("\nAcceptance results recorded after the run:\n" + "\n".join(rows) + "\n"
             + (f"Output of those commands (tail):\n{detail}" if detail else ""))
 
 
@@ -430,8 +426,9 @@ def review_context(args, repo, root, with_diff=True, packet=False):
     meta = json.loads(meta_path.read_text())
     if not meta.get("candidate"):
         die(f"{run_dir.name} has no graded candidate to review: "
-            + (f"it was rejected; clean up, then concord.py --grade {run_dir.name}" if meta.get("start_tree")
-               else "it was recorded before 3.1.0 candidate grading; run the phase again"), code=2)
+            + (f"its tree could not be captured; fix that, then concord.py --grade {run_dir.name}"
+               if meta.get("start_tree") else "it was recorded before 3.1.0 candidate grading; run the phase again"),
+            code=2)
     files = review_files(repo, meta)
     scope = " ".join(f"--{k} {getattr(args, k)}" for k in ("files", "exclude") if getattr(args, k, None))
     if scope:
@@ -480,7 +477,7 @@ def review_context(args, repo, root, with_diff=True, packet=False):
 
 def record_review(meta_path, meta, entry, fields=None, repo=None):
     """Add `entry` to the run's reviews (and set `fields` on meta.json) under the run's meta lock, on the file as it
-    is now: a verdict, an entry or a mutation written since the caller read meta is kept. With `repo`, a phase run's
+    is now: a verdict or an entry written since the caller read meta is kept. With `repo`, a phase run's
     review_gaps is computed there from that file, so a review recorded while this one ran still counts. `meta` is
     refreshed."""
     entry.setdefault("at", datetime.now(timezone.utc).isoformat(timespec="microseconds"))

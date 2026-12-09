@@ -9,7 +9,7 @@ from .plan import parse_executor, phase_spans, plan_section, verified_hash
 from .records import pr_key, read_jsonl, run_records
 from .rules import _flat, acceptance_expect, acceptance_tally, counted_run, phase_states, run_open, verdict_word
 from .base import PR_TIMEOUT, TEST_PATH, _trim, die, extract_phase, read_plan, repo_root, run_git, runs_root, ticket_id
-from .tree import TreeError, phase_base, tree_paths, tree_states, trees_stored
+from .tree import TreeError, in_write_scope, phase_base, tree_paths, tree_states, trees_stored
 from .store import ledger_key, load_drift, load_ledger
 from .tiers import review_counts
 from .gates import keep_approval, plan_run_records, ticket_approved
@@ -84,8 +84,8 @@ def report_overrides(repo, root, runs, changed, accounts):
     """The places where the gate was passed on someone's word: each forced PASS with its failed commands beside its
     reason, each PASS with no acceptance command or (a session run) no change, each verdict that replaced an earlier
     verdict of the same run (verdict_history), each --user-approved text and what it was used for, each exclusion
-    waiver, each red run skipped (--no-baseline, `Baseline: skip` unless every command is expected red, `baseline = no`)
-    or forced over (--force), each unsandboxed executor run, each PASS over out-of-scope changes, each phase whose PASS a
+    waiver, each red run skipped (--no-baseline, `Baseline: skip` unless every command is expected red, `baseline = no`),
+    each unsandboxed executor run, each PASS over out-of-scope changes, each phase whose PASS a
     later revision changed (`changed`: {phase: detail}), and each phase run reviewed below its Risk: or not reviewed, less
     the files that a later run of the phase started without (phase_runs) or that a PR settles (`accounts`,
     phase_accounts)."""
@@ -119,14 +119,11 @@ def report_overrides(repo, root, runs, changed, accounts):
             skipped = "--no-baseline" if meta.get("no_baseline") else ""
         if skipped and not (skipped == "Baseline: skip" and set(acceptance_expect(meta)) == {"red"}):
             out.append(f"- {_flat(skipped)}: run {run} (phase {phase}) skipped the red run")
-        if meta.get("baseline_forced"):
-            out.append(f"- --force over a green red run: run {run} (phase {phase}) started although these acceptance "
-                       f"commands passed before the change: {_flat('; '.join(meta['baseline_forced']))}")
         if str(meta.get("sandbox") or "").startswith("off"):
             out.append(f"- unsandboxed executor run {run} (phase {phase}): {_flat(meta.get('sandbox'))}")
-        if meta.get("verdict") == "PASS" and meta.get("out_of_scope"):
-            out.append(f"- PASS over changes outside Files: {_flat(', '.join(meta['out_of_scope']))}: run {run} "
-                       f"(phase {phase})")
+        stray = (meta.get("out_of_scope") or []) + [p for p in meta.get("deleted") or [] if not in_write_scope(meta, p)]
+        if meta.get("verdict") == "PASS" and stray:
+            out.append(f"- PASS over changes outside Files: {_flat(', '.join(stray))}: run {run} (phase {phase})")
     out += [f"- phase {number}: {detail}, so that PASS does not cover it" for number, detail in changed.items()]
     for phase, run, meta, gone in phase_runs(repo, root, runs):
         settled = gone | {f for f, (word, _why) in accounts.get(run, (phase, {}))[1].items() if word != "unresolved"}
@@ -302,14 +299,12 @@ def phase_row(number, records, changed):
     judged = bool(last.get("verdict") and "verdict_after_rc" in last)
     after = (last["verdict_after_rc"] if judged
              else last.get("acceptance_after_rc")) or []
-    after_nothing = (last.get("verdict_after_nothing_ran") if judged
-                     else last.get("acceptance_after_nothing_ran")) or []
     graded = last.get("verdict_candidate") or last.get("candidate")
     seen = [r for r in last.get("reviews") or []
             if review_counts(r) and graded and r.get("candidate", graded) == graded]
     return [str(number), _flat(last.get("name") or last.get("executor") or "-"), str(len(records)),
             "PASS (phase changed since)" if number in changed else _flat(last.get("verdict") or "-"),
-            acceptance_tally(last, after, after_nothing)[1] if after else "-",
+            acceptance_tally(last, after)[1] if after else "-",
             _flat(last.get("revision") or "-"), (graded or "-")[:12],
             _flat(f"{seen[-1]['verdict']} ({seen[-1].get('reviewer') or '?'})") if seen else "none"]
 

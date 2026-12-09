@@ -68,7 +68,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 if sys.path[:1] != [str(HERE)]:
     sys.path.insert(0, str(HERE))
-sys.dont_write_bytecode = True   # as concord.py: no bytecode cache of the package, which the tamper watch hashes
+sys.dont_write_bytecode = True   # as concord.py: no bytecode cache of the package
 from concordlib import records
 
 CONF = HERE / "worktrees.conf"
