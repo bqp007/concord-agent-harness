@@ -170,7 +170,7 @@ while IFS= read -r f; do put "$f" "$DEST/${f#"$SRC"/}"; done \
 put "$SRC/LICENSE" "$DEST/concord/LICENSE"   # the MIT notice travels with the installed copy
 for f in "$SRC"/concord/tests/*.sh "$SRC"/concord/tests/*.py; do put "$f" "$DEST/concord/tests/$(basename "$f")"; done
 RETIRED_SUITES="acclint card fixreview harmony lean lessons map reuse slim worktree_locks codex_A codex_B codex_C codex_D codex_E govern_flow govern_live govern_steer govern_view"   # suites Concord shipped and retired; any other suite in tests/ is the user's
-RETIRED_FILES="govern.py concordlib/decisions.py concordlib/view drift_hook.sh"   # files Concord shipped and removed: a leftover makes --check report a differing dispatcher
+RETIRED_FILES="govern.py concordlib/decisions.py concordlib/view drift_hook.sh concordlib/interfaces.py concordlib/mutation.py"   # files Concord shipped and removed: a leftover makes --check report a differing dispatcher
 remove_retired() { [ -e "$1" ] || return 0
   if [ "$DRY" = 1 ]; then echo "would remove $1"; else rm -r "$1"; say "remove $1"; fi; }
 if [ -n "${BK:-}" ]; then   # the backup above keeps them
