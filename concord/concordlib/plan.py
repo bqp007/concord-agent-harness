@@ -29,8 +29,6 @@ AFTER_LEAD = re.compile(r"\s*(?:and\s+)?(?:(?:phases?\s*|p\s*)?\d+(?:\.\d+)*"
 SCHEDULE_FIELDS = ("executor", "size", "after", "notes")
 LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s")
 
-GOVERN_LINE = re.compile(r"Governance:[ \t]*on")
-
 
 class PlanError(Exception):
     """A plan read that failed: `code` is the exit code the dispatcher would give it."""
@@ -396,13 +394,6 @@ def current_revision(root, entry, text):
     newest = next((r for r in revs if r["n"] == (entry or {}).get("last_approved")), revs[-1] if revs else None)
     rev = next((r for r in reversed(revs) if r["hash"] == h), newest)
     return rev and {"n": rev["n"], "hash": rev["hash"], "path": root / "plan-reads" / f"{rev['hash']}.md"}
-
-
-def governed(text):
-    """Whether a plan text opts in to task governance: a line `Governance: on` outside every closed code fence."""
-    lines = (text or "").splitlines()
-    fenced = fenced_lines(lines)
-    return any(i not in fenced and GOVERN_LINE.fullmatch(line.strip()) for i, line in enumerate(lines))
 
 
 def est_after(phase_text):

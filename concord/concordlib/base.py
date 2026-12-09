@@ -80,8 +80,8 @@ def load_models():
 # environment, and answers a repeated query from it. GIT_LAYOUT is emptied whenever the command runs a git command
 # through run_git that does not only read (git_reads_only), when an executor, reviewer or plan command ends (run_process,
 # run_check) and when a test pause ends. The git commands concord.py starts outside run_git never make, move or remove a
-# worktree or repository. main() turns the cache on: a process that loads concord.py as a module (govern.py's owner page,
-# which lives for hours and serves requests on threads) keeps GIT_LAYOUT None and asks git every time.
+# worktree or repository. main() turns the cache on: a process that loads concord.py as a module keeps GIT_LAYOUT None
+# and asks git every time.
 GIT_LAYOUT_QUERIES = frozenset({
     ("rev-parse", "--show-toplevel"), ("rev-parse", "--git-dir"), ("rev-parse", "--git-common-dir"),
     ("rev-parse", "--path-format=absolute", "--git-dir"), ("rev-parse", "--path-format=absolute", "--git-common-dir"),
@@ -368,13 +368,10 @@ def write_atomic(path, data, sync=False):
 
 def test_pause(point):
     """Test hook: CONCORD_TEST_PAUSE=<point>[,<point>]:<dir> writes <dir>/<point>.ready and waits up to 60 s for
-    <dir>/<point>.go: between a fence's first check and its locked final check (points: run, join; wt.py pauses at
-    join-ungraded); in --verdict after meta.json is read and before its locks are taken, past a governed PASS's first
-    check (point: verdict); in a review's record under the ledger lock, after the ledger is read and extended and
-    before it is written (point: record); in commit_decision under the decision lock, after its checks and before its
-    append (point: commit); in govern.py's decision route right before it takes its commit lock (point: commit-lock);
-    and in decision_lock right before drift.lock is taken, so before drift_update reads drift.json under it (point:
-    drift)."""
+    <dir>/<point>.go: in --verdict after meta.json is read and before its meta lock is taken (point: verdict); in a
+    review's record under the ledger lock, after the ledger is read and extended and before it is written (point:
+    record); and in decision_lock right before drift.lock is taken, so before drift_update reads drift.json under it
+    (point: drift)."""
     points, _, folder = (os.environ.get("CONCORD_TEST_PAUSE") or "").partition(":")
     if not folder or point not in points.split(","):
         return

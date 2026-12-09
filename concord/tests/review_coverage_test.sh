@@ -5,11 +5,11 @@
 # commits that PASS runs made; a deletion-only phase takes a direct review; a binary-only PR can be waived, an empty or
 # closed PR is not REVIEWED, a missing gh head is an unverified head; a retarget starts the coverage over; pi's
 # malformed-answer retry runs; a forced PASS lowers no tier; reviews recorded by 3.3.0 keep that version's rules; a
-# phase run stores its review coverage, and the view's review node follows it; a retry is measured from its phase base
+# phase run stores its review coverage; a retry is measured from its phase base
 # and held to what its earlier attempts were seen to change, not to what other runs' Files: name.
 # No network: fake gh, fake qwen and pi, a local bare repository as the remote.
 # Run: bash concord/tests/review_coverage_test.sh   (exit 0 = every check passed)
-. "$(dirname "$0")/lib.sh"; fixture govern.py
+. "$(dirname "$0")/lib.sh"; fixture
 cat > "$T/bin/pi" <<'PI'
 #!/bin/sh
 d=""; prev=""; for a in "$@"; do [ "$prev" = "--session-dir" ] && d="$a"; prev="$a"; done
@@ -192,33 +192,14 @@ CONCORD_NO_SANDBOX=1 $DP --review "$X36" --repo "$P" > "$T/out.txt" 2>&1; RC=$?
   && ok "the default (pi) reviewer answers prose, then JSON: the retry runs, its answer is recorded, and both attempts' tokens count" \
   || { bad "pi retry rc=$RC"; tail -4 "$T/out.txt"; }
 
-echo "== the run stores its review coverage, and the view's review node follows it"
+echo "== the run stores its review coverage"
 CV="$T/cov"; phrepo "$CV" '# Plan\n## Phase 1 - x\nExecutor: deepseek-flash\nRisk: medium\nFiles: a.py\nAcceptance:\n- `grep -q y a.py`\n' a.py 'x = 1\n'
 phrun "$CV" "printf 'y = 1\n' > a.py"; X15=$RUN
 $DP --verdict "$X15" PASS --repo "$CV" > "$T/v.txt" 2>&1 || setup_failed "PASS" "$T/v.txt"
 $DP --review "$X15" --via qwen --model fake/m --repo "$CV" > "$T/out.txt" 2>&1 || setup_failed "flash review" "$T/out.txt"
-# node15: the state class (pass or not-pass) of each review node on the ticket's flow page
-node15(){ rm -rf "$T/v15"; python3 -B "$T/concord/govern.py" view --repo "$CV" --out "$T/v15" > /dev/null 2>&1
-  python3 -I - "$T/v15" <<'PY'
-import glob, html.parser, sys
-class Nodes(html.parser.HTMLParser):
-    def __init__(self):
-        super().__init__(convert_charrefs=True)
-        self.states = []
-    def handle_starttag(self, tag, attrs):
-        a = dict(attrs)
-        cls = (a.get("class") or "").split()
-        if a.get("data-kind") == "review" and "node" in cls:
-            self.states.append("pass" if "pass" in cls else "not-pass")
-p = Nodes()
-for f in glob.glob(sys.argv[1] + "/tasks/*/flow.html"):
-    p.feed(open(f, encoding="utf-8").read())
-print(" ".join(p.states) or "-")
-PY
-}
 gaps15(){ mj "$CV/.git/concord/$X15/meta.json" 'len(m["review_gaps"]["gaps"])'; }
-S15="$(gaps15) $(node15)"
-[ "$S15" = "1 not-pass" ] && ok "a medium phase with one flash CLEAN review stores a review gap, and its review node is not pass" || bad "flash-only review: gaps and node '$S15'"
+S15=$(gaps15)
+[ "$S15" = 1 ] && ok "a medium phase with one flash CLEAN review stores a review gap" || bad "flash-only review: gaps '$S15'"
 $DP --review "$X15" --packet --repo "$CV" > "$T/pk.txt" 2>&1 || setup_failed "packet" "$T/pk.txt"
 # a model review runs beside reviewer-opus55, as at high risk: it reads meta.json before the opus answer is recorded
 # and records its own answer after it
@@ -228,10 +209,10 @@ FAKE_ACTIONS="while [ ! -f '$T/go15' ]; do sleep 0.1; done; cat '$T/clean.txt'" 
 w=0; while [ "$(wc -l < "$T/qwen_calls")" -le "$K15" ] && [ $w -lt 300 ]; do sleep 0.1; w=$((w+1)); done
 cp "$T/clean.txt" "$T/c15.txt"; record "$X15" concord:reviewer-opus55 "$T/c15.txt" "$CV" > "$T/rec.txt" 2>&1 || setup_failed "record" "$T/rec.txt"
 touch "$T/go15"; wait $BG15 || setup_failed "the model review beside it" "$T/bg15.txt"
-S15="$(gaps15) $(node15)"
-[ "$S15" = "0 pass" ] \
-  && ok "after a reviewer-opus55 CLEAN review, recorded while a model review ran beside it, the stored gaps are empty and the review node is pass" \
-  || bad "opus55 review beside a model review: gaps and node '$S15'"
+S15=$(gaps15)
+[ "$S15" = 0 ] \
+  && ok "after a reviewer-opus55 CLEAN review, recorded while a model review ran beside it, the stored gaps are empty" \
+  || bad "opus55 review beside a model review: gaps '$S15'"
 
 echo "== a phase run reviews and grades what its earlier attempts left (the phase base)"
 # pbrun DIR ACTIONS [PHASE]: a run with its red run (no --no-baseline); RUN is its id ("" when it did not start)
