@@ -14,15 +14,16 @@ from types import SimpleNamespace
 
 from .plan import (acceptance_tails, approval_text, clean_executor_name, current_revision, default_entries,
                    field_names, governed, parse_acceptance, parse_acceptance_marked, parse_backticked, parse_executor,
-                   parse_files, parse_notes_pointers, parse_scope, parse_word, phase_spans, plan_number, plan_section,
-                   test_plan_files, text_hash, ticket_outside_fence, ticket_record)
+                   parse_files, parse_notes_pointers, parse_scope, parse_word, phase_spans, plan_number, plan_rows,
+                   plan_section, row_action, row_source, test_plan_files, text_hash, ticket_outside_fence,
+                   ticket_record)
 from .records import read_json, run_records
 from .rules import (RESOURCE_RC, acceptance_problems, baseline_failing, green_result, nothing_ran, phase_run_folder,
                     red_result)
 from .base import (CONF, HERE, NOTES_DIR, branch_of, conf_flag, die, extract_phase, file_hash, file_identity,
                    file_mode, fork_origin, git, load_conf, load_models, load_plan_phase, plan_text, repo_name,
                    repo_root, runs_root, test_pause, ticket_id, write_atomic)
-from .executors import (ANSI, SESSION_EXECUTORS, billing, build_command, executor_blocked, executor_tier, executor_tokens,
+from .executors import (ANSI, SESSION_EXECUTORS, billing, build_command, executor_blocked, executor_tokens,
                         guard, norm, opencode_tool_calls, opencode_usage, parse_wall, pi_usage, provider_refusals,
                         redact_cmd, resolve_bin, resolve_target, run_process, tail, try_resolve, usage_line)
 from .tree import (GENERATED_GLOBS, PHASE_RECORDS, capture_tree, changed_keys, changed_since, compare, earlier_change,
@@ -967,15 +968,14 @@ def cmd_lint(args):
         if not re.search(r"\bSource:", entry):
             print("PLAN LINT: a `## Defaults taken` entry names no `Source:` (owner, evidence with its citation, or "
                   f"planner default): {entry}")
+    for row in plan_rows(approved):
+        if row_action(row) not in ("", "KEEP") and not row_source(row):
+            print(f'PLAN LINT: Test plan row "{row.get("behavior", "")}" ({row_action(row)}) names no Source: the '
+                  "ticket, an owner decision, a public interface, a real caller or an existing test")
     cases = repo_cases(repo)
     if cases and (parse_executor(phase_text) or "").lower() not in ("planner", "session") and in_scope(cases, files):
         print(f"PLAN LINT: phase {phase} lists the Cases file {cases} in Files; only the session merges case changes "
               "(KB step)")
-    entries, settings = load_models()
-    executor = parse_executor(phase_text)
-    if "steps" not in fields and executor_tier(executor, entries, settings) == "assisted":
-        print(f"PLAN LINT: phase {phase}: executor {executor or settings.get('default', '')} is assisted (models.conf "
-              "frontier) and the phase has no Steps:; an assisted executor gets the method as Steps")
     size = plan_number(text, "Size")
     added = re.search(r"^Tests:\s*\+(\d[\d,_]*)", head, re.M)
     if size is not None and added:

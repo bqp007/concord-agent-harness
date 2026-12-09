@@ -25,6 +25,8 @@ fixture(){
   trap 'rm -rf "$T"' EXIT
   mkdir -p "$T/bin" "$T/home/.claude"
   printf '[user]\n\tname = t\n\temail = t@t\n[init]\n\tdefaultBranch = main\n' > "$T/home/.gitconfig"
+  # git 2.47 and later run auto-maintenance in the background after a commit; its lock files break a suite's cp -R
+  printf '[maintenance]\n\tauto = false\n' >> "$T/home/.gitconfig"
   bash "$SRC/tests/copy_concord.sh" "$T/concord" "$@" || setup_failed "copy of $SRC"
   rm -f "$T/concord/runs.jsonl"                                                             # an installed copy holds one
   # /usr/bin/git and /usr/bin/python3 are xcrun shims, which print cache warnings inside the macOS sandbox

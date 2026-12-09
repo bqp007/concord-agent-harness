@@ -265,15 +265,17 @@ def load_drift(root):
 @contextlib.contextmanager
 def drift_update(root, locked=False):
     """drift.json, loaded under drift.lock (locked: the caller holds it) and written back when the block ends without
-    an error and changed it. Pruned on write: a ticket whose checkout folder is gone, and a 3.0.x checkout entry of a
-    folder that is gone. The 3.0.x keys "verdicts", "estimates" and "reports" are read for the migration and closures
-    and never written."""
+    an error and changed it. Pruned on write: a ticket whose checkout folder is gone and that holds no approved
+    revision, and a 3.0.x checkout entry of a folder that is gone. A ticket with a revision outlives its checkout
+    (`wt.py done` removes it after the push): the PR gate and the PR review read its approvals. The 3.0.x keys
+    "verdicts", "estimates" and "reports" are read for the migration and closures and never written."""
     with contextlib.nullcontext() if locked else decision_lock(root):     # re-entrant: a holder of the lock may call it
         data = load_drift(root)
         before = json.dumps(data)
         yield data
         if "tickets" in data:
-            data["tickets"] = {t: e for t, e in data["tickets"].items() if Path(e["checkout"]).is_dir()}
+            data["tickets"] = {t: e for t, e in data["tickets"].items()
+                               if e.get("revisions") or Path(e["checkout"]).is_dir()}
         data = {k: v for k, v in data.items() if k in DRIFT_KEYS or Path(k).is_dir()}
         if json.dumps(data) != before:
             write_atomic(root / "drift.json", json.dumps(data))

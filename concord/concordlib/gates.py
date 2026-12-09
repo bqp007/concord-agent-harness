@@ -606,7 +606,8 @@ def cmd_drift_hook():
 def cmd_plan_verdict(args):
     """Record the plan-verifier's answer; only an APPROVE of a plan read (`PLAN-HASH:`) of this plan's current text opens
     --begin and executor runs, and only for the text of that read. The approval is the next revision of the plan's
-    ticket (an approval of the same text again reports the revision that holds it)."""
+    ticket (an approval of a text approved before adds none and reports the revision that holds it). Either way the
+    approved revision becomes the ticket's newest approved one (`last_approved`)."""
     repo = repo_root(args.repo or os.getcwd())
     _plan, plan_rel, text = read_plan(repo, args.plan)
     try:
@@ -650,6 +651,7 @@ def cmd_plan_verdict(args):
         if rev is None:
             rev = {"n": len(entry["revisions"]) + 1, "hash": h, "at": time.time()}
             entry["revisions"].append(rev)
+        entry["last_approved"] = rev["n"]
     print(f"plan verdict APPROVE recorded: revision {rev['n']} of ticket {tid[:8]} ({plan_rel}); plan read {read} "
           "(a later edit of the approval-relevant text needs a new verdict)")
     return 0
@@ -663,6 +665,7 @@ def plan_run_records(root, tid, plan_rel):
 
 def ticket_approved(root, tid, text):
     """(approved text, revision) of the ticket's current approved revision (current_revision): the one the plan text on
-    disk (`text`) holds, else the newest; the text on disk and None when the ticket has no revision."""
+    disk (`text`) holds, else the newest approved one (approved last); the text on disk and None when the ticket has
+    no revision."""
     rev = current_revision(root, (load_drift(root).get("tickets") or {}).get(tid), text)
     return revision_text(rev, text), rev
