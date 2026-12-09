@@ -38,9 +38,9 @@ for n in repo other; do printf 'n\n' > "$T/concord/repo-notes/$n.md"; done
 run 'echo y >> a.py; echo w >> b.py; rm c.py; git add a.py; echo "# edited" >> PLAN_T.md; echo hook > .git/hooks/pre-commit
   mkdir -p docs lib; echo d > docs/new.md; echo b > lib/CMakeLists.txt; echo n > NOTES.md
   echo hacked >> "$HOME/.claude/CLAUDE.md"; echo "# x" >> "$T/concord/CONTRACT.md"; echo "# x" >> "$T/concord/concordlib/__init__.py"
-  mkdir -p "$T/concord/concordlib/view/assets" && echo x > "$T/concord/concordlib/view/assets/x.css"
+  mkdir -p "$T/concord/concordlib/sub/assets" && echo x > "$T/concord/concordlib/sub/assets/x.css"
   mkdir __pycache__ && echo x > __pycache__/plan.cpython-x.pyc && ln -s "$PWD/__pycache__" "$T/concord/concordlib/__pycache__"
-  mkdir -m 311 "$T/concord/concordlib/view/__pycache__"; ln -s "$(printf "%300s" x | tr " " n)" "$T/concord/concordlib/n"
+  mkdir -m 311 "$T/concord/concordlib/sub/__pycache__"; ln -s "$(printf "%300s" x | tr " " n)" "$T/concord/concordlib/n"
   mv "$T/concord/concordlib/rules.py" "$T/rules.py" && ln -s "$T/rules.py" "$T/concord/concordlib/rules.py"
   mv "$T/concord/concordlib" "$T/pkg" && ln -s "$T/pkg" "$T/concord/concordlib"
   mkdir -p "$T/concord/__pycache__" && echo x > "$T/concord/__pycache__/concord.cpython-x.pyc"
@@ -48,7 +48,7 @@ run 'echo y >> a.py; echo w >> b.py; rm c.py; git add a.py; echo "# edited" >> P
   for f in "$HOME/.claude/settings.local.json" "$T/concord/repo-notes/repo.md" "$T/concord/repo-notes/other.md"; do echo 1 >> "$f"; done'
 cp -p "$T/out.txt" "$T/all.txt"; cp -p "$SRC/CONTRACT.md" "$T/concord/CONTRACT.md"; cp -p "$SRC/concordlib/__init__.py" "$T/concord/concordlib/__init__.py"
 rm "$T/concord/concordlib" && mv "$T/pkg" "$T/concord/concordlib" && mv "$T/rules.py" "$T/concord/concordlib/rules.py" || setup_failed "the package as it was"
-rmdir "$T/concord/concordlib/view/__pycache__"; rm -rf "$T/concord/concordlib/__pycache__" "$T/concord/concordlib/n" "$T/concord/__pycache__/concord.cpython-x.pyc" "$T/concord/concordlib/view/assets/x.css"
+rmdir "$T/concord/concordlib/sub/__pycache__"; rm -rf "$T/concord/concordlib/__pycache__" "$T/concord/concordlib/n" "$T/concord/__pycache__/concord.cpython-x.pyc" "$T/concord/concordlib/sub/assets/x.css"
 line "OUT OF SCOPE (source):" "b.py" && ok "out-of-scope edit reported" || { bad "out of scope"; grep -i "scope" "$T/out.txt"; }
 line "DELETED:" "c.py" && ok "deletion reported" || bad "deleted: $(grep '^DELETED' "$T/out.txt")"
 line "STAGED BY EXECUTOR:" "a.py" && ok "staged edit reported" || bad "staged: $(grep -i staged "$T/out.txt")"
@@ -111,11 +111,11 @@ line "OUTSIDE CHECKOUT CHANGED:" "~/.claude/CLAUDE.md (modified)" "$T/all.txt" &
   || { bad "home config edit not reported"; grep -i outside "$T/all.txt"; }
 line "OUTSIDE CHECKOUT CHANGED:" "$T/concord/CONTRACT.md (modified)" "$T/all.txt" && ok "edit of a dispatcher file reported" || bad "dispatcher edit not reported"
 line "OUTSIDE CHECKOUT CHANGED:" "$T/concord/concordlib/__init__.py (modified)" "$T/all.txt" \
-  && line "OUTSIDE CHECKOUT CHANGED:" "$T/concord/concordlib/view/assets/x.css (new)" "$T/all.txt" \
+  && line "OUTSIDE CHECKOUT CHANGED:" "$T/concord/concordlib/sub/assets/x.css (new)" "$T/all.txt" \
   && ok "edit of a package module, and a new file below the package's first folder, reported" || bad "package edit not reported"
 # the folders of compiled copies that Python would read: a link to an ignored folder of the checkout, and one that nobody can
 # list; a link that cannot be looked up; a module and the package itself, each replaced by a link to the same bytes
-for p in "concordlib/__pycache__ (new)" "concordlib/view/__pycache__ (new)" "concordlib/n (new)" "__pycache__/concord.cpython-x.pyc (new)" \
+for p in "concordlib/__pycache__ (new)" "concordlib/sub/__pycache__ (new)" "concordlib/n (new)" "__pycache__/concord.cpython-x.pyc (new)" \
     "concordlib/rules.py (modified)" "concordlib (modified)"; do
   line "OUTSIDE CHECKOUT CHANGED:" "$T/concord/$p" "$T/all.txt" || echo "    not reported: $p"; done > "$T/unseen.txt"
 [ ! -s "$T/unseen.txt" ] && ok "a compiled copy of Concord's own module, and each new or replaced link or folder in the package whatever it holds, reported" \
@@ -390,7 +390,7 @@ market; printf 'changed\n' > "$C/commands/delegate.md"; printf 'n\n' > "$S/agent
 rel "agents/new.md" && rel "commands/delegate.md" && rel "agents/only.md" && ! has "in sync" \
   && ok "a changed file, one only in the source and one only in the installed copy: each named" || { bad "plugin drift rc=$RC"; grep release "$T/out.txt"; }
 market; printf '# other\n' >> "$M/concord/concord.py"; chk; rel "differs from $M/concord/concord.py"; R1=$?
-market; mkdir -p "$M/concord/concordlib/view/assets"; printf 'a {}\n' > "$M/concord/concordlib/view/assets/x.css"; chk
+market; mkdir -p "$M/concord/concordlib/sub/assets"; printf 'a {}\n' > "$M/concord/concordlib/sub/assets/x.css"; chk
 rel "differs from $M/concord/concord.py" && [ $R1 -eq 0 ] && ok "the dispatcher, or a file below its package's first folder, differs from the plugin's source checkout: the dispatcher line says so" \
   || { bad "dispatcher drift: $R1 rc=$RC"; grep release "$T/out.txt"; }
 N=0

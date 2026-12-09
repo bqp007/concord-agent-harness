@@ -7,18 +7,16 @@ import re
 import time
 from pathlib import Path
 
-from .plan import (approval_text, est_after, governed, parse_executor, parse_files, parse_word, phase_spans,
-                   plan_number, plan_section, verified_hash)
+from .plan import (approval_text, est_after, parse_executor, parse_files, parse_word, phase_spans, plan_number,
+                   plan_section, verified_hash)
 from .records import pr_key, read_jsonl, run_records
-from .rules import (_flat, acceptance_expect, acceptance_tally, counted_run, phase_states, run_open, superseded,
-                    verdict_word)
+from .rules import _flat, acceptance_expect, acceptance_tally, counted_run, phase_states, run_open, verdict_word
 from .base import (INDEX, PR_TIMEOUT, TEST_PATH, _trim, die, extract_phase, read_plan, repo_root, run_git, runs_root,
                    ticket_id)
 from .tree import TreeError, phase_base, tree_paths, tree_states, trees_stored
 from .store import decision_lock, drift_update, files_overlap, ledger_key, load_drift, load_ledger
 from .tiers import review_counts
 from .gates import mark_reported, plan_run_records, ticket_approved, ticket_entry
-from .decisions import GOVERN_REFUSED, derive, report_governance, ticket_governed
 from .schema import GATE_SEVERITIES, REVIEW_SEVERITIES
 from .prgate import pr_blob_state, pr_entries, pr_finding_resolution, pr_range_states, pr_with_origin, reached
 from .review import phase_coverage, phase_review_gaps
@@ -291,15 +289,15 @@ def report_prs(repo, root, base):
 
 def cmd_phases(args):
     """--phases: each phase of the ticket's current approved revision and the state its runs leave it in
-    (phase_states); /concord:run `all` is every phase listed as CHANGED, SUPERSEDED, FAIL or NOT RUN. Exit 11 when the
-    plan on disk is not that revision (edits nobody approved yet): the states can change once it is verified."""
+    (phase_states); /concord:run `all` is every phase listed as CHANGED, FAIL or NOT RUN. Exit 11 when the plan on
+    disk is not that revision (edits nobody approved yet): the states can change once it is verified."""
     repo = repo_root(args.repo or os.getcwd())
     _plan, plan_rel, text = read_plan(repo, args.plan)
     root = runs_root(repo, make=False)
     tid = ticket_id(repo, plan_rel, make=root.is_dir())[0]
     approved, rev = ticket_approved(root, tid, text)
-    for number, (word, detail) in phase_states(root, approved, rev and rev["n"], plan_run_records(root, tid, plan_rel),
-                                               gov=derive(root, tid) if governed(approved) or ticket_governed(root, tid, text) else None).items():
+    for number, (word, detail) in phase_states(root, approved, rev and rev["n"],
+                                               plan_run_records(root, tid, plan_rel)).items():
         print(f"phase {number}: {word}" + (f" ({detail})" if detail else ""))
     if rev is None or rev["hash"] != verified_hash(text):
         print("NOTE: the plan on disk has no recorded APPROVE, so these states follow "
@@ -375,16 +373,13 @@ def report_overrides(repo, root, runs, changed, accounts):
     return out or ["none"]
 
 
-def waiting_runs(root, records, der):
+def waiting_runs(root, records):
     """The runs that keep the report waiting. The report is the final record of every run of the plan: a run still open,
-    or ended with no verdict, blocks it until a verdict or --abort clears the run. On a governed ticket a superseded run
-    that ended without a verdict is history (listed under Superseded attempts), not a wait."""
+    or ended with no verdict, blocks it until a verdict or --abort clears the run."""
     out = []
     for state, meta in records:
         rid = _flat(meta.get("run_id") or state.get("run_id") or "?")
         if not counted_run(root, state, meta):
-            continue
-        if der is not None and meta and not meta.get("verdict") and superseded(state, der):
             continue
         if run_open(root / rid):
             out.append(f"{rid} is open (no --end yet)")
@@ -531,11 +526,9 @@ def coverage_section(judged, accounts):
     return lines if judged else []
 
 
-def phase_row(number, records, changed, der):
-    """The table cells of a phase with runs: its latest run that is not superseded (a governed ticket's superseded
-    attempts are listed below the table)."""
-    current = [meta for state, meta in records if der is None or not superseded(state, der)]
-    last = (current or [meta for _, meta in records])[-1]
+def phase_row(number, records, changed):
+    """The table cells of a phase with runs: its latest run."""
+    last = records[-1][1]
     # a verdict's row shows the acceptance results it judged (a later --grade does not replace them)
     judged = bool(last.get("verdict") and "verdict_after_rc" in last)
     after = (last["verdict_after_rc"] if judged
@@ -552,7 +545,7 @@ def phase_row(number, records, changed, der):
             _flat(f"{seen[-1]['verdict']} ({seen[-1].get('reviewer') or '?'})") if seen else "none"]
 
 
-def phases_section(root, approved, runs, changed, der):
+def phases_section(root, approved, runs, changed):
     lines = ["## Phases", "",
              "| Phase | Executor | Runs | Last verdict | Acceptance re-run | Revision | Candidate | Phase review |",
              "|---|---|---|---|---|---|---|---|"]
@@ -562,19 +555,11 @@ def phases_section(root, approved, runs, changed, der):
         if counted_run(root, state, meta):
             by_phase.setdefault(state.get("phase"), []).append((state, meta))
     for number in numbers + [p for p in by_phase if p not in numbers]:
-        row = (phase_row(number, by_phase[number], changed, der) if by_phase.get(number) else
+        row = (phase_row(number, by_phase[number], changed) if by_phase.get(number) else
                [str(number), parse_executor(extract_phase(approved, number)) or "-", "0", "-", "-", "-", "-", "-"])
         lines.append("| " + " | ".join(row) + " |")
     if not numbers and not by_phase:
         lines.append("| - | - | 0 | - | - | - | - | - |")
-    if der is not None:
-        lines += ["", "## Superseded attempts", ""]
-        lines += [f"- phase {_flat(state.get('phase'))}: run {_flat(meta.get('run_id') or state.get('run_id'))} "
-                  f"(assignment {_flat(state.get('assignment'))} at instruction revision "
-                  f"{state.get('instruction_rev') or 0}, superseded by "
-                  f"{', '.join(der[state['assignment']]['decisions'][state.get('instruction_rev') or 0:])}): "
-                  f"{_flat(meta.get('verdict') or 'no verdict')}"
-                  for state, meta in runs if counted_run(root, state, meta) and superseded(state, der)] or ["none"]
     return lines
 
 
@@ -675,22 +660,18 @@ def cmd_report(args):
     tid = ticket_id(repo, plan_rel)[0]
     runs = plan_run_records(root, tid, plan_rel)
     approved, rev = ticket_approved(root, tid, text)
-    der = derive(root, tid) if governed(approved) or ticket_governed(root, tid, text) else None
-    waiting = waiting_runs(root, runs, der)
+    waiting = waiting_runs(root, runs)
     if waiting:
         die("REFUSED: --report needs every run of the plan closed: " + "; ".join(waiting)
             + ". Record --verdict PASS|FAIL for it, or --abort an open run; nothing was written.")
-    if der is not None and (why := report_governance(root, approved, rev, runs, der)):
-        print(why)
-        return GOVERN_REFUSED
     entry = (load_drift(root).get("tickets") or {}).get(tid) or {}
-    changed = {n: detail for n, (word, detail) in phase_states(root, approved, rev and rev["n"], runs, gov=der).items()
+    changed = {n: detail for n, (word, detail) in phase_states(root, approved, rev and rev["n"], runs).items()
                if word == "CHANGED"}
     judged = judged_prs(repo, root, entry.get("base"))
     accounts = phase_accounts(repo, root, runs, judged) if judged else {}
     lines = [f"# Test report: {ticket}", ""]
     lines += ["## Overrides", ""] + report_overrides(repo, root, runs, changed, accounts) + [""]
-    lines += phases_section(root, approved, runs, changed, der) + coverage_section(judged, accounts)
+    lines += phases_section(root, approved, runs, changed) + coverage_section(judged, accounts)
     lines += ["", "## Test plan", ""] + (plan_section(approved, "Test plan", fences=True) or ["none in the plan"])
     lines += test_lines_section(repo, entry.get("base") or "HEAD", plan_rel, approved)
     lines += routes_section(root, tid, plan_rel)
@@ -708,17 +689,13 @@ def cmd_report(args):
 
     out = root / "reports" / f"REPORT_{ticket}-{tid[:8]}.md"
     out.parent.mkdir(parents=True, exist_ok=True)
-    with decision_lock(root):     # run registration and decisions take this lock: the final check and the close are one step
+    with decision_lock(root):     # run registration takes this lock: the final check and the close are one step
         now = plan_run_records(root, tid, plan_rel)
-        der_now = derive(root, tid) if der is not None else None
-        late = waiting_runs(root, now, der_now) or (
+        late = waiting_runs(root, now) or (
             [f"{len(now) - len(runs)} run(s) started since the scan"] if len(now) != len(runs) else [])
         if late:
             die("REFUSED: --report needs every run of the plan closed: " + "; ".join(late)
                 + ". Close it (--end and --verdict, or --abort) and run --report again; nothing was written.")
-        if der_now is not None and (why := report_governance(root, approved, rev, now, der_now)):
-            print(why)
-            return GOVERN_REFUSED
         out.write_text("\n".join(lines) + "\n")
         print(f"report: {out}")
         stopped = mark_reported(repo, plan_rel, locked=True)

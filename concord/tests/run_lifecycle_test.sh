@@ -339,8 +339,8 @@ MODES=$(python3 -I -c 'import os,sys; print(" ".join(oct(os.stat(p).st_mode & 0o
 fi
 
 if sel O; then echo "== O. run_git never answers from a stale layout: a removed worktree is never reported present"
-# One Python start drives run_git through the module on a worktree that comes and goes. Loaded as a module (as govern.py's
-# long-lived owner page loads it), concord.py keeps no layout answer. With the cache on, as main() turns it on for one
+# One Python start drives run_git through the module on a worktree that comes and goes. Loaded as a module, concord.py
+# keeps no layout answer. With the cache on, as main() turns it on for one
 # command: a failed answer is never kept, and a git command that is not a read, a plan command (run_check), an executor
 # (run_process) and a test pause each forget the layout, so a removed worktree is never reported as present.
 mkdir -p "$T/o"
