@@ -240,7 +240,7 @@ def ticket_id(repo, plan_rel, make=True):
 def fork_origin(repo):
     """(branch, head) the PR gate credits the run to. In a fork made by wt.py that is the branch and HEAD of the
     checkout the fork came from (its .wt-fork file); elsewhere the checkout's own. The run's own start state
-    (head_before, branch_before) stays the fork's, which its HEAD MOVED check and review diffs compare against."""
+    (head_before) stays the fork's, which --restore and review diffs compare against."""
     rec = fork_record(repo)
     if rec.get("branch") and rec.get("head"):
         return rec["branch"], rec["head"]

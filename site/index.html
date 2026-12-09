@@ -232,7 +232,7 @@ PLAN-READ: &hellip;/shop/.git/concord/plan-reads/81eeb02c90c9dbab.md
         <button type="button" class="fig-chip k-planner" data-fig-step="tests" aria-label="Show step 5 in figure">&uarr; in figure</button>
       </div>
       <p>For each changed behavior, tests that fail on the current code are written in their own run, and the planner checks that each one fails for the stated reason before any implementation starts. A routine change under characterization checks needs no separate red run.</p>
-      <p>The phase&rsquo;s <button type="button" class="term" data-term="acceptance">acceptance commands</button> then serve as the red run. Before an executor starts, the dispatcher runs them on a copy of the untouched tree; a delegated phase whose acceptance already passes is not run (exit 6), because its tests do not test it. In execute mode the session run starts with a warning instead.</p>
+      <p>The phase&rsquo;s <button type="button" class="term" data-term="acceptance">acceptance commands</button> then serve as the red run. Before an executor starts, the dispatcher runs them on a copy of the untouched tree; a command that already passes gets a warning (<code>BASELINE WARNING</code>), because its tests do not test the phase, and the run goes on.</p>
       <div class="codeblock">
         <span class="code-label">The failing test comes first &middot; from <code>examples/PLAN_example.md</code></span>
 <pre><code><span class="k">## Phase 1 - Failing test for the cart total</span>
@@ -258,8 +258,8 @@ PLAN-READ: &hellip;/shop/.git/concord/plan-reads/81eeb02c90c9dbab.md
         <span class="code-label">Demo output &middot; delegate mode, attempt 1 (excerpt)</span>
 <pre class="wrap"><code><span class="head">4. Attempt 1: the executor fixes cart.py and edits README.md, outside Files:.</span>
 DELEGATE RESULT 20261127-212821-freedeepseekflash-p2
-<span class="bad">REJECTED (not graded): README.md (out of scope)</span>
-  no post-run command ran and there is no candidate: restore with concord.py --restore 20261127-212821-freedeepseekflash-p2 or clean up, then grade the checkout with concord.py --grade 20261127-212821-freedeepseekflash-p2
+<span class="dim">[&hellip;]</span>
+<span class="bad">OUT OF SCOPE (source): README.md</span>
 <span class="dim">[&hellip;]</span>
 changed in scope: cart.py (+1 -1)
 <span class="bad">OUT OF SCOPE (source): README.md (+1 -0)</span>
@@ -274,7 +274,7 @@ changed in scope: cart.py (+1 -1)
         <h3 id="h-check"><span class="num">7.</span> Check</h3>
         <button type="button" class="fig-chip k-disp" data-fig-step="check" aria-label="Show step 7 in figure">&uarr; in figure</button>
       </div>
-      <p>After the run, the dispatcher compares the checkout with the start state it kept in its own memory, where the executor cannot rewrite it. A change outside the write scope, the deletion of a file outside it that is not build output, any change to the index, an executor&rsquo;s edit of the plan, or a moved HEAD rejects the run: no post-run command runs and there is no candidate. The red run ran on a copy of the start tree after that start state was taken, so what it changed counts too. Otherwise the checkout as the writer left it becomes the run&rsquo;s candidate, and the acceptance commands run on a copy of it.</p>
+      <p>After the run, the dispatcher compares the checkout with the start state it kept in its own memory, where the executor cannot rewrite it. A change outside the write scope and the deletion of a file outside it that is not build output are listed for the reviewer; a change to a grading file or to the plan outside it refuses a PASS. The red run ran on a copy of the start tree after that start state was taken, so what it changed counts too. The checkout as the writer left it becomes the run&rsquo;s candidate, and the acceptance commands run on a copy of it.</p>
       <p>The report comes from these snapshots, never from the writer&rsquo;s account. A PASS needs the expected result of every acceptance command, in a checkout that still holds the candidate and the state it was graded in; otherwise <code>--verdict PASS</code> exits 7. A FAIL is recorded with its cause. A phase gets three attempts since its last PASS, a run that failed for a provider refusal aside: the dispatcher refuses the next run (exit 10) until you give your words.</p>
       <div class="codeblock">
         <span class="code-label">Demo output &middot; delegate mode, attempt 2 (excerpt, paths shortened)</span>
@@ -367,11 +367,11 @@ note: confirm every BLOCKER and HIGH against the diff before failing the phase; 
       </details>
 
       <details class="principle">
-        <summary><span class="p-num">P2</span><span class="p-title">Tests fail before the code exists</span><span class="p-exit">exit 6</span><svg class="p-chev" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 8 5 5 5-5"/></svg></summary>
+        <summary><span class="p-num">P2</span><span class="p-title">Tests fail before the code exists</span><span class="p-exit">warning</span><svg class="p-chev" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 8 5 5 5-5"/></svg></summary>
         <div class="p-body"><dl>
           <dt>Mechanism</dt><dd>Before an executor starts, the dispatcher runs the phase&rsquo;s acceptance commands on a copy of the untouched tree: the red run. A command marked <code>(characterization)</code> guards existing behavior and is expected to pass.</dd>
-          <dt class="refusal">Refusal you can reproduce</dt><dd>A delegated phase whose acceptance already passes is not run: the dispatcher prints <code>NOT RUN</code> and exits 6.</dd>
-          <dt class="limit">Limit</dt><dd>The red run shows that a command fails, not why; the planner checks the reason. In execute mode a session run warns instead of refusing, and <code>--force</code> runs a delegated phase anyway, with the run noting it.</dd>
+          <dt class="refusal">Warning you can reproduce</dt><dd>A phase whose acceptance already passes before the change gets a <code>BASELINE WARNING</code> at its start and in its report; the run goes on.</dd>
+          <dt class="limit">Limit</dt><dd>The red run shows that a command fails, not why; the planner checks the reason. The warning stops nothing: the planner reads it.</dd>
         </dl></div>
       </details>
 
@@ -379,17 +379,17 @@ note: confirm every BLOCKER and HIGH against the diff before failing the phase; 
         <summary><span class="p-num">P3</span><span class="p-title">A PASS rests on recorded results</span><span class="p-exit">exit 7</span><svg class="p-chev" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 8 5 5 5-5"/></svg></summary>
         <div class="p-body"><dl>
           <dt>Mechanism</dt><dd>The dispatcher takes the checkout the writer left as the run&rsquo;s candidate, runs the acceptance commands on a copy of it and writes the report from snapshots of the tree.</dd>
-          <dt class="refusal">Refusal you can reproduce</dt><dd><code>--verdict PASS</code> exits 7 when an acceptance result is missing or not the expected one, a check ran no test, a post-run command changed the tree, a Python signature in the phase&rsquo;s <code>Interfaces:</code> no longer holds (<code>INTERFACE CHANGED</code>), or the checkout no longer holds the graded candidate and the state it was graded in.</dd>
+          <dt class="refusal">Refusal you can reproduce</dt><dd><code>--verdict PASS</code> exits 7 when an acceptance result is missing or not the expected one, a grading file or the plan changed outside the phase&rsquo;s write scope, or the checkout no longer holds the graded candidate.</dd>
           <dt class="limit">Limit</dt><dd>The acceptance commands are only as strong as the tests the plan names. <code>--force</code> records a PASS (forced), and the report lists it first, under Overrides, as it does a PASS with no acceptance command.</dd>
         </dl></div>
       </details>
 
       <details class="principle">
-        <summary><span class="p-num">P4</span><span class="p-title">Each phase declares its files first</span><span class="p-exit">rejected, exit 7</span><svg class="p-chev" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 8 5 5 5-5"/></svg></summary>
+        <summary><span class="p-num">P4</span><span class="p-title">Each phase declares its files first</span><span class="p-exit">listed, exit 7</span><svg class="p-chev" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 8 5 5 5-5"/></svg></summary>
         <div class="p-body"><dl>
-          <dt>Mechanism</dt><dd>Each phase lists its <code>Files:</code> and <code>Follow-through:</code> in the approved plan. The run lock covers those files; after the run, a change outside them, the deletion of a file outside them that is not build output, any change to the index, an executor&rsquo;s edit of the plan or a moved HEAD rejects the run, which then has no candidate. On OpenCode, edits outside the scope are refused during the run.</dd>
-          <dt class="refusal">Refusal you can reproduce</dt><dd>The run report prints <code>REJECTED (not graded)</code>, and a PASS on that run exits 7. <code>bash scripts/demo.sh</code> shows it.</dd>
-          <dt class="limit">Limit</dt><dd>During a run, scope is enforced only by OpenCode&rsquo;s edit tools, not shell redirection. On other executors an out-of-scope edit is caught after the run, and the backup of in-scope files is the safety net.</dd>
+          <dt>Mechanism</dt><dd>Each phase lists its <code>Files:</code> and <code>Follow-through:</code> in the approved plan. The run lock covers those files; after the run, a change outside them and the deletion of a file outside them that is not build output are listed for the reviewer, and the run is graded. A change to a grading file or to the plan outside them refuses a PASS: a phase is graded by tests it did not change. OpenCode and pi run in a sandbox that denies writes to git&rsquo;s files and outside the checkout and temporary folders; on OpenCode, edits outside the scope are refused during the run.</dd>
+          <dt class="refusal">Refusal you can reproduce</dt><dd>The run report lists a change outside the scope under <code>OUT OF SCOPE</code>; <code>bash scripts/demo.sh</code> shows it. A PASS over a changed grading file or plan exits 7.</dd>
+          <dt class="limit">Limit</dt><dd>During a run, scope is enforced only by OpenCode&rsquo;s edit tools, not shell redirection. On other executors an out-of-scope edit is listed after the run, and the backup of in-scope files is the safety net.</dd>
         </dl></div>
       </details>
 
@@ -412,11 +412,11 @@ note: confirm every BLOCKER and HIGH against the diff before failing the phase; 
       </details>
 
       <details class="principle">
-        <summary><span class="p-num">P7</span><span class="p-title">You commit</span><span class="p-exit">rejected, exit 7</span><svg class="p-chev" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 8 5 5 5-5"/></svg></summary>
+        <summary><span class="p-num">P7</span><span class="p-title">You commit</span><span class="p-exit">denied</span><svg class="p-chev" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 8 5 5 5-5"/></svg></summary>
         <div class="p-body"><dl>
-          <dt>Mechanism</dt><dd>The dispatcher never commits to a branch, pushes or changes branches in your checkout (<code>wt.py fork</code> writes only a snapshot commit object that no branch or ref points to), and the planning session is told not to. A run that changes the index, moves HEAD or changes the branch is rejected, and OpenCode&rsquo;s rules deny an executor <code>git commit</code>, <code>git push</code> and similar commands.</dd>
-          <dt class="refusal">Refusal you can reproduce</dt><dd>The run report lists the staged path or the moved HEAD as a rejection, and a PASS on that run exits 7.</dd>
-          <dt class="limit">Limit</dt><dd>No code stops the planning session from committing outside a run: that rule is an instruction in the run command's rules (<code>/concord:run</code> &sect;0), and the dispatcher sees a moved HEAD only inside a run. Outside OpenCode, the git rules in the executor contract are instructions a model can ignore too: a commit during a run is caught after the run, not prevented. <code>wt.py new</code> creates a branch and a worktree per ticket when you ask.</dd>
+          <dt>Mechanism</dt><dd>The dispatcher never commits to a branch, pushes or changes branches in your checkout (<code>wt.py fork</code> writes only a snapshot commit object that no branch or ref points to), and the planning session is told not to. OpenCode and pi run in a sandbox that denies writes to git&rsquo;s files, so their executors cannot commit, stage or move HEAD, and OpenCode&rsquo;s rules also deny <code>git commit</code>, <code>git push</code> and similar commands. Where the sandbox cannot start, the executor is not launched unless the sandbox is turned off by name.</dd>
+          <dt class="refusal">Refusal you can reproduce</dt><dd>A write into the git folder from inside the sandbox is blocked: <code>bash concord/tests/sandbox_test.sh F</code> shows it.</dd>
+          <dt class="limit">Limit</dt><dd>No code stops the planning session from committing outside a run: that rule is an instruction in the run command's rules (<code>/concord:run</code> &sect;0), Executors other than OpenCode and pi, and session runs, have no sandbox: there the git rules in the executor contract are instructions a model can ignore, and a commit during a run is not detected. <code>wt.py new</code> creates a branch and a worktree per ticket when you ask.</dd>
         </dl></div>
       </details>
     </div>
@@ -470,7 +470,7 @@ note: confirm every BLOCKER and HIGH against the diff before failing the phase; 
             <td>ECC hooks that block <code>--no-verify</code>, protect config files and gate a first edit; an agentic-sdlc hook that asks before commit, tag, push and publish (it fails open by design), and strike counters; nothing in agent-protocols</td>
             <td>Stage or phase order; retry and round caps</td>
             <td>Grader verdicts kept from the improver; turn and time caps</td>
-            <td class="us">Plan approval bound to the hash of the text the verifier read, red run, a lock on each run&rsquo;s files, the scope check, acceptance results on the graded candidate tree, pinned grading files, review tiers and PR finding closure, a billing guard on model names; an <code>Interfaces:</code> signature check; edit scope and no web fetch on OpenCode</td>
+            <td class="us">Plan approval bound to the hash of the text the verifier read, red run, a lock on each run&rsquo;s files, the scope check, acceptance results on the graded candidate tree, pinned grading files, review tiers and PR finding closure, a billing guard on model names; edit scope and no web fetch on OpenCode</td>
           </tr>
         </tbody>
       </table>

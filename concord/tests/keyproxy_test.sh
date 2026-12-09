@@ -124,7 +124,7 @@ held = render_profile(sys.argv[2], rd, {}, (above,)).read_text()
 owner = render_profile(sys.argv[2], rd, {"opencode.sandbox_deny": str(above)}).read_text()
 assert line not in held and line in owner, (held, owner)
 PY
-unit "U.7 pi.egress = proxy where the profile does not apply (a switch, no sandbox-exec, a nested sandbox) is refused before launch, never run with open egress; pi.egress = open runs unsandboxed there as before" "$T" "$R" <<'PY'
+unit "U.7 pi.egress = proxy with the sandbox off by name is refused before launch, never run with open egress; pi.egress = open runs unsandboxed only where the sandbox is off by name, and where it cannot start (no sandbox-exec, a nested sandbox) pi is not launched either way" "$T" "$R" <<'PY'
 import os, pathlib, sys, types
 from concordlib import executors
 rd = pathlib.Path(sys.argv[1]) / "units" / "egress-off"
@@ -133,26 +133,33 @@ os.environ.pop("CONCORD_NO_SANDBOX", None)
 nested = rd / "sandbox-exec"
 nested.write_text("#!/bin/sh\nexit 1\n")             # a sandbox-exec that cannot apply, as inside another Seatbelt
 nested.chmod(0o755)
-cases = [("--no-sandbox", types.SimpleNamespace(no_sandbox=True), {}, {}, None),
-         ("CONCORD_NO_SANDBOX", types.SimpleNamespace(), {"CONCORD_NO_SANDBOX": "1"}, {}, None),
-         ("opencode.sandbox = no", types.SimpleNamespace(), {}, {"opencode.sandbox": "no"}, None),
-         ("no sandbox-exec", types.SimpleNamespace(), {}, {}, str(rd / "missing")),
-         ("nested", types.SimpleNamespace(), {}, {}, str(nested))]
-real = executors.SANDBOX_EXEC
-for name, args, env, conf, binary in cases:
-    os.environ.update(env)
-    executors.SANDBOX_EXEC = binary or real
+
+def refused(*args, **kw):
     try:
-        assert executors.sandbox_cmd(["pi"], sys.argv[2], rd, conf, args) == ["pi"], f"{name}: pi.egress = open"
-        try:
-            executors.sandbox_cmd(["pi"], sys.argv[2], rd, conf, args, egress_port=43210)
-            raise AssertionError(f"{name}: launched with open egress")
-        except SystemExit:
-            pass
+        executors.sandbox_cmd(["pi"], sys.argv[2], rd, *args, "pi", **kw)
+    except SystemExit:
+        return True
+    return False
+
+
+off = [("--no-sandbox", types.SimpleNamespace(no_sandbox=True), {}, {}),
+       ("CONCORD_NO_SANDBOX", types.SimpleNamespace(), {"CONCORD_NO_SANDBOX": "1"}, {}),
+       ("pi.sandbox = no", types.SimpleNamespace(), {}, {"pi.sandbox": "no"})]
+for name, args, env, conf in off:
+    os.environ.update(env)
+    try:
+        assert executors.sandbox_cmd(["pi"], sys.argv[2], rd, conf, args, "pi") == ["pi"], f"{name}: pi.egress = open"
+        assert refused(conf, args, egress_port=43210), f"{name}: launched with open egress"
     finally:
-        executors.SANDBOX_EXEC = real
         for k in env:
             del os.environ[k]
+real = executors.SANDBOX_EXEC
+for name, binary in (("no sandbox-exec", str(rd / "missing")), ("nested", str(nested))):
+    executors.SANDBOX_EXEC = binary
+    try:
+        assert refused({}, types.SimpleNamespace()) and refused({}, types.SimpleNamespace(), egress_port=43210), name
+    finally:
+        executors.SANDBOX_EXEC = real
 PY
 unit "U.8 a key proxy that cannot listen on its loopback port (taken, or binding refused) stops with the configuration hint; COMMAND never runs, so pi never falls back to holding the key" "$T" <<'PY'
 import os, pathlib, socket, subprocess, sys
@@ -389,6 +396,7 @@ fi
 if sel F; then echo "== F. the profile blocks (functional)"
 if [ "$SBX" = no ] || [ "$CANBIND" = no ]; then skp "F.* sandbox-exec cannot apply here (nested Seatbelt) or local port binding is refused; run outside the Claude Code sandbox"
 else
+unset CONCORD_NO_SANDBOX                      # these sections test the profile itself
 unit "F.1 under a proxied pi run's profile the key file is unreadable; with pi.egress = proxy the proxy's port is reachable, and another address and a local socket are not" "$T" "$R" <<'PY'
 import os, pathlib, socket, subprocess, sys
 from concordlib.executors import key_stores, render_profile

@@ -4,7 +4,7 @@
 # --reviewer and --begin --label, the attempt cap and the report's wait for the plan's runs. No network: fake qwen executor.
 #   I  a run id names a run folder and nothing else; a plan is a readable UTF-8 file; one command per call
 #   E  who may edit the plan while a run is open
-#   F  Follow-through:, and a change of permission bits alone
+#   F  Follow-through:, and a test the Test plan names still grades the run
 #   V  the plan-verifier's read, and the text its approval binds to
 #   R  a plan read approves one plan; approved revisions bind a run
 #   H  an open --begin run holds its files
@@ -14,12 +14,11 @@
 #   P  --report waits for the plan's runs
 #   U  --report: a run whose state.json cannot be read is an open run
 #   C  --verdict measures the run's own checkout
-#   T  Interfaces: a Python signature the plan names binds the code
 # Each section builds its own repositories (H, X and N share the plan of the main repository), so any set of sections
 # runs alone; run_all.sh starts the suite in parts this way.
-# Run: bash ~/.claude/concord/tests/guards_test.sh [I|E|F|V|R|H|X|N|D|P|U|C|T]...   (no letter = every section; exit 0 =
+# Run: bash ~/.claude/concord/tests/guards_test.sh [I|E|F|V|R|H|X|N|D|P|U|C]...   (no letter = every section; exit 0 =
 # every selected check passed).
-. "$(dirname "$0")/lib.sh"; sections "I E F V R H X N D P U C T" "$@"; fixture
+. "$(dirname "$0")/lib.sh"; sections "I E F V R H X N D P U C" "$@"; fixture
 # run PHASE PLAN [args]: one fake executor run that appends to a.py; output in out.txt
 run(){ local ph=$1 pl=$2; shift 2
   FAKE_ACTIONS="echo '# r' >> a.py" $DP "$ph" --plan "$pl" --via qwen --model fake/m --no-baseline --repo "$R" "$@" > "$T/out.txt" 2>&1; }
@@ -62,7 +61,7 @@ N=0; for v in "$LONG" .. . a/b "$T/outside"; do refused "no such run" --show "$v
 for v in ledger Ledger LEDGER; do refused "not a run" --show "$v"; done
 [ $N -eq 0 ] && ok "--show refuses an over-long id, '..', '.', 'a/b', an outside folder and the ledger's folder in any case (exit 2, no traceback)" \
   || bad "--show took $N ids that name no run"
-N=0; for f in --restore --mutate --end --abort; do refused "no such run" $f "$T/outside"; done
+N=0; for f in --restore --end --abort; do refused "no such run" $f "$T/outside"; done
 for v in "$T/outside" ""; do refused "no such run" --verdict "$v" PASS; done; refused "no such run" --review "$T/outside" --packet
 refused "no such run" --review-record "$T/outside" --reviewer x --file "$T/clean.txt"
 [ $N -eq 0 ] && [ "$(osha)" = "$O0" ] && ok "every other run-id flag refuses an outside folder too, --verdict an empty id (exit 2), and nothing is written to the folder" \
@@ -83,12 +82,13 @@ mkv ea; approve PLAN_V.md "$V"
 edit_plan(){ perl -pi -e "s/^Files: a.py.*/Files: a.py, $1.py/" "$V/PLAN_V.md"; }
 $DP --begin 1 --label me --plan PLAN_V.md --no-baseline --repo "$V" > "$T/out.txt" 2>&1; B=$(bid); edit_plan one
 $DP --end "$B" --repo "$V" > "$T/out.txt" 2>&1; RC=$?
-[ -n "$B" ] && [ $RC -eq 0 ] && ! has "REJECTED" && [ "$(mj "$V/.git/concord/$B/meta.json" 'm.get("plan_modified")')" = True ] \
-  && ok "a planner may edit its plan inside its own run: not rejected, and meta.json records plan_modified" || { bad "planner plan edit rc=$RC"; head -4 "$T/out.txt"; }
+[ -n "$B" ] && [ $RC -eq 0 ] && [ "$(mj "$V/.git/concord/$B/meta.json" 'm.get("plan_modified")')" = True ] \
+  && ok "a planner may edit its plan inside its own run, and meta.json records plan_modified" || { bad "planner plan edit rc=$RC"; head -4 "$T/out.txt"; }
 approve PLAN_V.md "$V"; vbegin 1 --no-baseline; RC=$?; B=$(bid); edit_plan two
 [ $RC -eq 0 ] && $DP --end "$B" --repo "$V" > "$T/out.txt" 2>&1
-[ $RC -eq 0 ] && line "REJECTED" "PLAN_V.md" && ok "the next --begin opens once the edited plan is approved; an implementer's session run that edits the plan is rejected, the plan named" \
-  || { bad "implementer plan edit: --begin rc=$RC"; head -4 "$T/out.txt"; }
+[ $RC -eq 0 ] && $DP --verdict "$B" PASS --repo "$V" > "$T/out.txt" 2>&1; RC2=$?
+[ $RC -eq 0 ] && [ $RC2 -eq 7 ] && has "PLAN_V.md" && ok "the next --begin opens once the edited plan is approved; an implementer's session run that edits the plan cannot PASS (exit 7), the plan named" \
+  || { bad "implementer plan edit: --begin rc=$RC, PASS rc=$RC2"; head -4 "$T/out.txt"; }
 # after an executor's edit, with the edited text approved, so only the edit itself can refuse the next --begin
 replan(){ approve PLAN_V.md "$V"; $DP --begin 1 --label planner --plan PLAN_V.md --repo "$V" > "$T/out.txt" 2>&1; RC=$?; [ $RC -ne 0 ] && has "$1"; }
 replan "$B"; R1=$?; mkv eb; approve PLAN_V.md "$V"
@@ -98,23 +98,19 @@ replan "$(rid)" && [ $R1 -eq 0 ] \
 fi
 
 if sel F; then
-echo "== Follow-through: the side-effect files a phase may change; a test the Test plan names still grades the run; permission bits"
+echo "== Follow-through: the side-effect files a phase may change; a test the Test plan names still grades the run"
 FT="$T/fta"; mkdir -p "$FT/tests" && ( cd "$FT" && git init -q; printf 'x = 1\n' > a.py; printf 'k = 1\n' > b.py; printf 'grep -q y a.py\n' > tests/t.sh; git add -A && git commit -qm init
   printf '# Plan\n## Test plan\n| Behavior | Existing tests | Action | Home |\n|---|---|---|---|\n| a holds y | none | add | tests/t.sh |\n\n## Phase 1 - change a\nExecutor: deepseek-flash\nRisk: low\nFiles: a.py\nFollow-through: docs/**, tests/**\nAcceptance:\n- `sh tests/t.sh`\n' > PLAN_F.md ) || setup_failed "the repository"
 approve PLAN_F.md "$FT"
 frun(){ FAKE_ACTIONS="$1" $DP 1 --plan PLAN_F.md --via qwen --model fake/m --no-baseline --repo "$FT" > "$T/out.txt" 2>&1; }
 frun "echo y >> a.py; mkdir -p docs; echo new > docs/a.md"
-! has "REJECTED" && line "changed in scope:" "docs/a.md" && line "follow-through:" "docs/a.md" \
-  && ok "an edit inside Follow-through: is in scope, graded and listed as follow-through" || { bad "follow-through edit"; grep -E '^(REJECTED|changed|follow|OUT)' "$T/out.txt"; }
+line "changed in scope:" "docs/a.md" && line "follow-through:" "docs/a.md" \
+  && ok "an edit inside Follow-through: is in scope, graded and listed as follow-through" || { bad "follow-through edit"; grep -E '^(changed|follow|OUT)' "$T/out.txt"; }
 frun "echo y >> a.py; echo true > tests/t.sh"
-line "REJECTED" "tests/t.sh" && line "OUT OF SCOPE (source):" "tests/t.sh" \
-  && ok "a Test plan file that Follow-through: covers stays a grading file: the executor's edit of it is out of scope" || { bad "a graded test is writable"; grep -E '^(REJECTED|changed|OUT)' "$T/out.txt"; }
-git -C "$FT" checkout -q -- a.py tests/t.sh
-$DP --begin 1 --label me --plan PLAN_F.md --repo "$FT" > "$T/out.txt" 2>&1; B=$(bid)
-{ [ -n "$B" ] && chmod 600 "$FT/b.py" "$FT/a.py" && [ -z "$(git -C "$FT" status --porcelain -uno)" ]; } || setup_failed "--begin, then chmod 600 on clean a.py and b.py" "$T/out.txt"
-$DP --end "$B" --repo "$FT" > "$T/out.txt" 2>&1
-line "OUT OF SCOPE (source):" "b.py" && line "changed in scope:" "a.py" \
-  && ok "chmod 600 on clean tracked files: b.py (outside Files:) is reported out of scope, a.py (in Files:) as changed in scope" || { bad "permission-only change"; grep -E '^(changed|OUT)' "$T/out.txt"; }
+line "OUT OF SCOPE (source):" "tests/t.sh" && $DP --verdict "$(rid)" PASS --repo "$FT" > "$T/v.txt" 2>&1; RC=$?
+line "OUT OF SCOPE (source):" "tests/t.sh" && [ $RC -eq 7 ] && grep -qF "tests/t.sh" "$T/v.txt" \
+  && ok "a Test plan file that Follow-through: covers stays a grading file: the executor's edit of it is out of scope and PASS is refused (exit 7)" \
+  || { bad "a graded test is writable: PASS rc=$RC"; grep -E '^(changed|OUT)' "$T/out.txt"; cat "$T/v.txt"; }
 fi
 
 if sel V; then
@@ -289,7 +285,7 @@ dbegin; RC=$?; B=$(bid); [ $RC -eq 0 ] && $DP --abort last --repo "$D" > /dev/nu
 [ $RC -eq 0 ] && [ -n "$B" ] && ok "APPROVE recorded; an Open questions edit keeps it" || { bad "approved --begin rc=$RC"; tail -2 "$T/out.txt"; }
 # the aborted --begin above is the phase's first attempt; no run of the phase has a PASS. A --begin whose red run finds
 # every acceptance command passing, closed by --abort as its BASELINE WARNING asks, is none
-$DP --begin 1 --label implementer --plan PLAN_D.md --repo "$D" > "$T/out.txt" 2>&1 && has "BASELINE WARNING: every" \
+$DP --begin 1 --label implementer --plan PLAN_D.md --repo "$D" > "$T/out.txt" 2>&1 && has "BASELINE WARNING:" \
   && $DP --abort last --repo "$D" > /dev/null 2>&1 || setup_failed "the --begin with a passing red run" "$T/out.txt"
 D3=; drun && drun && D3=$(rid); N0=$(ls -d "$D"/.git/concord/*/ | wc -l); drun; RC=$?
 [ -n "$D3" ] && [ $RC -eq 10 ] && has "phase 1 has 3 attempts since its last PASS" && [ "$(ls -d "$D"/.git/concord/*/ | wc -l)" -eq "$N0" ] \
@@ -373,77 +369,6 @@ $DP --show last --repo "$PLAIN" >> "$T/out.txt" 2>&1; RCS="$RCS $?"
 [ "$RCS" = "11 2" ] && ! has Traceback && [ -z "$(ls "$PLAIN/.git" | grep concord)" ] \
   && ok "--phases and --show write nothing into a repository with no Concord records" \
   || { bad "a reading command in a plain repository: exit codes '$RCS', in .git: $(ls "$PLAIN/.git" | grep concord | tr '\n' ' ')"; cat "$T/out.txt"; }
-fi
-
-if sel T; then
-echo "== Interfaces: a Python signature the plan names binds the code; a changed one blocks PASS"
-# irun NAME CODE [SIGNATURE]: repo $T/NAME (I) with m.py and PLAN_I.md; its Interfaces: names `def parse(raw: str, strict)`,
-# or SIGNATURE when given, and then Acceptance: is `grep -q def m.py`; one fake run writes CODE to m.py (report in
-# run.txt), then --verdict PASS: RC is its exit code, RUN the run
-irun(){ I="$T/$1"; local interface='- `def parse(raw)` becomes `def parse(raw: str, strict)`: splits raw' acceptance='grep -q split m.py'
-  [ -z "${3:-}" ] || { printf -v interface -- '- `%s`: the promised interface' "$3"; acceptance='grep -q def m.py'; }
-  gitrepo "$I" "printf 'def parse(raw):\n    return raw\n' > m.py" || setup_failed "$1"
-  printf '# Plan\n## Phase 1 - parse\nExecutor: deepseek-flash\nRisk: low\nFiles: m.py\nInterfaces:\n%s\nAcceptance:\n- `%s`\n' "$interface" "$acceptance" > "$I/PLAN_I.md"
-  approve PLAN_I.md "$I"
-  FAKE_ACTIONS="printf '$2' > m.py" $DP 1 --plan PLAN_I.md --via qwen --model fake/m --no-baseline --repo "$I" > "$T/run.txt" 2>&1
-  RUN=$(rid "$T/run.txt"); $DP --verdict "$RUN" PASS --repo "$I" > "$T/out.txt" 2>&1; RC=$?; }
-irun ti1 'def parse(text: str, strict):\n    return text.split()\n'
-[ $RC -eq 7 ] && line "INTERFACE CHANGED" "parse" "$T/run.txt" \
-  && ok "a renamed parameter of a signature in Interfaces: is reported and PASS is refused (exit 7)" \
-  || { bad "renamed parameter rc=$RC"; grep -iE "interface|refus" "$T/run.txt" "$T/out.txt"; }
-printf 'def parse(raw: str, strict):\n    return raw.split()\n' > "$I/m.py"
-$DP --grade "$RUN" --repo "$I" > "$T/g.txt" 2>&1; $DP --verdict "$RUN" PASS --repo "$I" > "$T/out.txt" 2>&1; RC=$?
-[ $RC -eq 0 ] && ok "--grade of the restored signature clears the refusal: PASS records" \
-  || { bad "--grade after the fix rc=$RC"; cat "$T/g.txt" "$T/out.txt"; }
-irun ti2 'def parse(raw: str, strict):\n    return raw.split()\n'
-[ $RC -eq 0 ] && ! grep -q "INTERFACE CHANGED" "$T/run.txt" && ok "the exact signature passes" \
-  || { bad "exact signature rc=$RC"; grep -iE "interface|refus" "$T/run.txt" "$T/out.txt"; }
-irun ti3 'def parse(raw: str, strict: bool = False) -> list:\n    return raw.split()\n'
-[ $RC -eq 0 ] && ok "an annotation or default the plan does not write is the executor's choice: PASS" \
-  || { bad "annotations the plan omits rc=$RC"; grep -iE "interface|refus" "$T/run.txt" "$T/out.txt"; }
-irun ti4 'def parse(text: str, strict):\n    def parse(raw: str, strict):\n        return raw\n    return text.split()\n'
-[ $RC -eq 7 ] && line "INTERFACE CHANGED" "parse" "$T/run.txt" \
-  && ok "a nested helper of the promised signature never certifies the public definition: PASS is refused (exit 7)" \
-  || { bad "nested helper rc=$RC"; grep -iE "interface|refus" "$T/run.txt" "$T/out.txt"; }
-irun ti5 'with open(__file__) as f:\n    pass\nimport sys\nif sys.version_info >= (3, 0):\n    def parse(text: str, strict):\n        return text.split()\n'
-[ $RC -eq 7 ] && line "INTERFACE CHANGED" "parse" "$T/run.txt" \
-  && ok "a definition under a guarded branch is checked, not reported as not found: PASS is refused (exit 7)" \
-  || { bad "guarded definition rc=$RC"; grep -iE "interface|refus" "$T/run.txt" "$T/out.txt"; }
-irun ti6 'def parse(text: str, strict):\n    return text.split()\nclass Legacy:\n    @staticmethod\n    def parse(raw: str, strict):\n        return raw\n'
-[ $RC -eq 7 ] && line "INTERFACE CHANGED" "parse" "$T/run.txt" \
-  && ok "an unrelated method never certifies a broken function: PASS is refused (exit 7)" \
-  || { bad "method cannot certify a function rc=$RC"; grep -iE "interface|refus" "$T/run.txt" "$T/out.txt"; }
-printf 'def parse(raw: str, strict):\n    return raw.split()\nclass Legacy:\n    @staticmethod\n    def parse(raw: str, strict):\n        return raw\n' > "$I/m.py"
-$DP --grade "$RUN" --repo "$I" > "$T/g.txt" 2>&1; $DP --verdict "$RUN" PASS --repo "$I" > "$T/out.txt" 2>&1; RC=$?
-[ $RC -eq 0 ] && ok "the correct public function plus the same class passes" \
-  || { bad "--grade after the ti6 fix rc=$RC"; cat "$T/g.txt" "$T/out.txt"; }
-irun ti7 'def parse(text):\n    return text.split()\ndef parse(raw: str, strict):\n    return raw\n'
-[ $RC -eq 7 ] && line "INTERFACE CHANGED" "parse" "$T/run.txt" \
-  && ok "a shadowed definition must match too: PASS is refused (exit 7)" \
-  || { bad "shadowed definition rc=$RC"; grep -iE "interface|refus" "$T/run.txt" "$T/out.txt"; }
-irun ti7b 'def parse(raw: str, strict):\n    return raw\ndef parse(text):\n    return text.split()\n'
-[ $RC -eq 7 ] && line "INTERFACE CHANGED" "parse" "$T/run.txt" \
-  && ok "a shadowed definition must match too, matching first and broken last: PASS is refused (exit 7)" \
-  || { bad "shadowed definition, matching first rc=$RC"; grep -iE "interface|refus" "$T/run.txt" "$T/out.txt"; }
-irun ti8 'class Box:\n    @property\n    def items(self) -> list:\n        return []\n' 'def items(self) -> list'
-[ $RC -eq 7 ] && line "INTERFACE CHANGED" "items" "$T/run.txt" \
-  && ok "a property never holds a promised method: PASS is refused (exit 7)" \
-  || { bad "property instead of method rc=$RC"; grep -iE "interface|refus" "$T/run.txt" "$T/out.txt"; }
-printf 'class Box:\n    def items(self) -> list:\n        return []\n' > "$I/m.py"
-$DP --grade "$RUN" --repo "$I" > "$T/g.txt" 2>&1; $DP --verdict "$RUN" PASS --repo "$I" > "$T/out.txt" 2>&1; RC=$?
-[ $RC -eq 0 ] && ok "the restored method clears the property refusal: PASS records" \
-  || { bad "--grade after the ti8 fix rc=$RC"; cat "$T/g.txt" "$T/out.txt"; }
-irun ti9 'from typing import overload as variant\nimport typing_extensions as te\n@variant\ndef parse(raw: int) -> int: ...\n@te.overload\ndef parse(raw: bytes) -> bytes: ...\ndef parse(raw: str, strict):\n    return raw.split()\n'
-[ $RC -eq 0 ] && ! grep -q "INTERFACE CHANGED" "$T/run.txt" && ok "aliased overload stubs are skipped: the implementation passes" \
-  || { bad "aliased overload stubs rc=$RC"; grep -iE "interface|refus" "$T/run.txt" "$T/out.txt"; }
-irun ti10 'class Box:\n    def _get(self):\n        return self._v\n    items = property(_get)\n    @items.setter\n    def items(self, value):\n        self._v = value\n' 'def items(self, value)'
-[ $RC -eq 7 ] && line "INTERFACE CHANGED" "items" "$T/run.txt" \
-  && ok "a lone property setter never holds a promised method: PASS is refused (exit 7)" \
-  || { bad "lone property setter rc=$RC"; grep -iE "interface|refus" "$T/run.txt" "$T/out.txt"; }
-irun ti11 'from multimethod import overload\n@overload\ndef parse(text):\n    return text.split()\n'
-[ $RC -eq 7 ] && line "INTERFACE CHANGED" "parse" "$T/run.txt" \
-  && ok "an overload decorator from another library marks a real definition: PASS is refused (exit 7)" \
-  || { bad "non-typing overload rc=$RC"; grep -iE "interface|refus" "$T/run.txt" "$T/out.txt"; }
 fi
 
 finish

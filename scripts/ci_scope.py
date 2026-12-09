@@ -23,16 +23,13 @@ DEMO = "bash tests/demo_test.sh"
 FULL = (RUN_ALL, PACKAGE, DEMO)
 
 # Module -> suites that hold its promises (the former CONTRIBUTING.md module table). verdicts runs
-# worktree for `wt.py join`. The tier lint lives in executors (plan_dispatch), the signature gate
-# in checks and verdicts (guards section T).
+# worktree for `wt.py join`. The tier lint lives in executors (plan_dispatch).
 MODULE_SUITES = {
     "executors": ("delegate", "sandbox", "plan_dispatch", "keyproxy"),
     "keyproxy": ("keyproxy", "delegate", "sandbox"),
     "checks": ("testquality", "papers", "run_lifecycle", "guards"),
-    "interfaces": ("guards", "run_lifecycle"),
     "verdicts": ("papers", "grading_state", "run_lifecycle", "worktree", "guards"),
     "restore": ("restore", "cpptools"),
-    "mutation": ("testquality", "cpptools"),
     "review": ("protocol", "reviewfocus", "review_coverage", "simplify"),
     "schema": ("protocol", "reviewfocus", "review_coverage", "simplify"),
     "tiers": ("protocol", "reviewfocus", "review_coverage", "simplify"),
@@ -46,7 +43,7 @@ MODULE_SUITES = {
 SHARED_MODULES = {"base", "records", "store", "tree", "plan", "gates", "runs", "rules"}
 
 # run_all.sh splits these suites into parts (run_all.sh:18-25), so a change to one of their files runs all.
-SPLIT_SUITES = {"cpptools", "prgate", "papers", "worktree", "delta", "guards"}
+SPLIT_SUITES = {"prgate", "papers", "worktree", "delta", "guards"}
 
 
 def suite_command(name):

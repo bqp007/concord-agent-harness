@@ -325,20 +325,18 @@ def pi_egress_port(conf, proxied):
         die(f"pi.egress = proxy: no free port on 127.0.0.1 for the key proxy ({exc})")
 
 
-def sandbox_cmd(cmd, repo, run_dir, conf, args, deny=(), egress_port=None):
-    """cmd (OpenCode or pi) under sandbox-exec with the Seatbelt profile, or cmd unchanged when the off-switch is set or
-    sandbox-exec cannot apply here (nested Seatbelt) — the harness never hard-breaks where Seatbelt is unavailable.
-    The on/off state (with the reason when off) is recorded to run_dir/sandbox.state so the run report and runs.jsonl
-    show whether a run was protected; a silent fail-open would hide an unprotected run. deny: more paths whose reads
-    the profile denies; egress_port: the only port outbound connections may reach, on the loopback interface. Only the
-    profile enforces that limit, so a run that asks for it where the profile does not apply is refused, never launched
-    with open egress."""
-    def record(state, note=None):
+def sandbox_cmd(cmd, repo, run_dir, conf, args, executor, deny=(), egress_port=None):
+    """cmd (OpenCode or pi) under sandbox-exec with the Seatbelt profile. The sandbox is off only by name: --no-sandbox,
+    CONCORD_NO_SANDBOX=1 or `<executor>.sandbox = no` in executors.conf. Where it cannot apply (sandbox-exec or the
+    profile is missing, or sandbox-exec cannot apply, as in a nested sandbox) the launch is refused, never made
+    unsandboxed. The on/off state is recorded to run_dir/sandbox.state so the run report and runs.jsonl show whether a
+    run was protected. deny: more paths whose reads the profile denies; egress_port: the only port outbound connections
+    may reach, on the loopback interface. Only the profile enforces that limit, so a run that asks for it with the
+    sandbox off is refused, never launched with open egress."""
+    def off(state):
         if egress_port is not None:
             die(f"pi.egress = proxy limits the run's network through the sandbox profile, and the sandbox is {state}: "
                 "set pi.egress = open in executors.conf, or run where sandbox-exec applies")
-        if note:
-            print(f"note: {note}; launching {Path(cmd[0]).name} unsandboxed", file=sys.stderr)
         try:
             (Path(run_dir) / "sandbox.state").write_text(state)
         except OSError:
@@ -346,21 +344,21 @@ def sandbox_cmd(cmd, repo, run_dir, conf, args, deny=(), egress_port=None):
         return cmd
 
     if getattr(args, "no_sandbox", False):
-        return record("off (--no-sandbox)")
+        return off("off (--no-sandbox)")
     if os.environ.get("CONCORD_NO_SANDBOX") == "1":
-        return record("off (CONCORD_NO_SANDBOX)")
-    if not conf_flag(conf, "opencode.sandbox", True):
-        return record("off (opencode.sandbox = no)")
+        return off("off (CONCORD_NO_SANDBOX)")
+    if not conf_flag(conf, f"{executor}.sandbox", True):
+        return off(f"off ({executor}.sandbox = no)")
+    switch = f"set `{executor}.sandbox = no` in executors.conf, or pass --no-sandbox, to run unsandboxed"
     if not os.path.isfile(SANDBOX_EXEC) or not PROFILE.is_file():
-        return record("off (sandbox-exec or profile missing)", "sandbox-exec or its profile is missing")
+        die(f"{executor} not launched: sandbox-exec or its profile is missing; {switch}")
     try:
         probe = subprocess.run([SANDBOX_EXEC, "-p", "(version 1)(allow default)", "/usr/bin/true"],
                                capture_output=True, timeout=PR_TIMEOUT)
     except (OSError, subprocess.SubprocessError):
         probe = None
     if probe is None or probe.returncode != 0:
-        return record("off (sandbox-exec cannot apply; nested sandbox?)",
-                      "sandbox-exec cannot apply here (nested sandbox?)")
+        die(f"{executor} not launched: sandbox-exec cannot apply here (nested sandbox?); {switch}")
     rendered = render_profile(repo, run_dir, conf, deny, egress_port)
     (Path(run_dir) / "sandbox.state").write_text(
         "on" if egress_port is None else f"on (egress: only the key proxy, 127.0.0.1:{egress_port})")
@@ -431,7 +429,7 @@ def build_command(executor, binary, task, contract, model, mode, wall_text, run_
         env["OPENCODE_DISABLE_CLAUDE_CODE"] = "1"
         cmd = [binary, "run", "--standalone", "--auto", "--title", f"delegate {run_dir.name}",
                "-m", model, combined]
-        cmd = sandbox_cmd(cmd, repo, run_dir, conf, args)
+        cmd = sandbox_cmd(cmd, repo, run_dir, conf, args, executor)
     elif executor == "pi":
         # pi loads no models unless it can write its agent folder and its session folder, and Seatbelt allows $TMPDIR
         # but not the run folder: they live in a temporary folder, and <run>/pi links to the sessions for pi_usage. A
@@ -470,7 +468,7 @@ def build_command(executor, binary, task, contract, model, mode, wall_text, run_
         cmd += ["--", task]
         port = pi_egress_port(conf, proxied)
         deny = (Path.home() / ".claude", *(key_stores() if proxied else ()))       # pi reads nothing in ~/.claude
-        cmd = sandbox_cmd(cmd, repo, run_dir, conf, args, deny=deny, egress_port=port)
+        cmd = sandbox_cmd(cmd, repo, run_dir, conf, args, executor, deny=deny, egress_port=port)
         if proxied:
             if env_key and not keyfile.is_file():
                 env["OPENCODE_API_KEY"] = env_key       # for the proxy, which reads it and removes it from pi's env

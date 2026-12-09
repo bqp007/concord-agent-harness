@@ -7,16 +7,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .records import read_json, run_records
-from .rules import _flat, acceptance_problems, acceptance_tally, nothing_flags, phase_run_folder, run_open
-from .base import (die, file_hash, fork_record, git, git_dir, load_conf, repo_root, run_git, runs_root, test_pause,
+from .rules import _flat, acceptance_problems, acceptance_tally, phase_run_folder, run_open
+from .base import (die, file_hash, fork_record, git, git_dir, repo_root, run_git, runs_root, test_pause,
                    write_atomic)
 from .plan import parse_acceptance_marked
-from .tree import (beside, graded_copy, graded_state, graded_tree, in_write_scope, phase_base, phase_leftovers,
-                   pins_moved, snapshot, state_problems, temporary_index, tree_paths, tree_states, TreeError,
-                   trees_stored)
-from .checks import (CHECK_TIMEOUT_S, acceptance_text, characterization_line, checker_hint, index_append,
-                     run_acceptance, static_check, static_runner)
-from .interfaces import interface_problems
+from .tree import (beside, grading_changes, grading_copy, graded_tree, in_write_scope, phase_base, temporary_index,
+                   tree_paths, tree_states, TreeError, trees_stored)
+from .checks import CHECK_TIMEOUT_S, acceptance_text, characterization_line, index_append, run_acceptance
 from .store import checkout_reserved, find_run, lock_alive, lock_holders, meta_lock, write_meta
 from .review import review_files, review_gaps_record
 
@@ -34,22 +31,18 @@ def tree_entry_mode(ls_tree_z, f):
 
 
 def candidate_problems(repo, meta, run_dir):
-    """What keeps a run with a start tree from PASS: it was rejected or has no candidate, a post-run command changed the
-    tree, the checkout's tree is no longer the candidate (a file of a run that held the lock beside this one aside),
-    a grading file no longer holds the content or the executable bit the run pinned when it started, or the checkout
-    the run was made in differs from the state the run was graded in besides its tree (state_problems, against its
-    state in `run_dir`; the checkout that holds the change of a fork that wt.py join removed is measured by its tree
-    and the pinned grading files alone), or an executor run's phase made no change since its first attempt although
-    its acceptance must fail on the untouched code (needs_change; a session PASS with no change is recorded and listed
-    under the report's Overrides instead)."""
+    """What keeps a run with a start tree from PASS: it has no candidate, the run or an earlier attempt of the phase
+    changed a grading file outside the phase's write scope (grading_changes: a phase is graded by tests it did not
+    change), the plan differed from the run's start at its end or last --grade while the phase may not write it, the
+    checkout's tree is no longer the candidate (a file of a run that held the lock beside this one aside), or an
+    executor run's phase made no change since its first attempt although its acceptance must fail on the untouched
+    code (needs_change; a session PASS with no change is recorded and listed under the report's Overrides instead)."""
     out = []
-    if meta.get("rejected"):
-        out.append("the run was rejected and not graded (" + "; ".join(meta["rejected"]) + ")")
     if not meta.get("candidate"):
-        return out + ["no candidate was graded"]
+        return ["no candidate was graded"]
     if not trees_stored(repo, meta["start_tree"], phase_base(meta), meta["candidate"]):
-        return out + ["the run's trees are no longer stored (git gc prunes unreferenced objects after gc.pruneExpire)"
-                      + ("" if trees_stored(repo, meta["start_tree"]) else ": run the phase again")]
+        return ["the run's trees are no longer stored (git gc prunes unreferenced objects after gc.pruneExpire)"
+                + ("" if trees_stored(repo, meta["start_tree"]) else ": run the phase again")]
     if meta.get("mode") != "session" and needs_change(run_dir, meta) \
             and not review_files(repo, meta, cand=meta["candidate"]):
         lost = meta.get("phase_base_lost") or []
@@ -59,31 +52,24 @@ def candidate_problems(repo, meta, run_dir):
                    "no change: the phase changed nothing since its first attempt started, but its acceptance must fail "
                    "on the untouched code, so a pass shows only that the checks do not test the phase (TEST_DEFECT); "
                    "mark a check that guards existing behaviour (characterization)")
-    for path in sorted({t["path"] for t in meta.get("grading_changed") or []}):
-        hits = [t["command"] for t in meta["grading_changed"] if t["path"] == path]
-        out.append(f"post-run command changed {path} ({'; '.join(f'`{c}`' for c in hits)}): the results do not "
-                   "describe the candidate; a command must leave the tree and the grading files as it found them, "
-                   "and a file it generates belongs in the phase's own changes or in output that .gitignore or the "
-                   "`generated` setting declares")
-    for problem in meta.get("interfaces_changed") or []:
-        out.append(f"INTERFACE CHANGED: {problem} (the phase's `Interfaces:` signature must hold in its own `Files:`)")
-    ran, skip = {t["path"] for t in meta.get("grading_changed") or []}, beside(meta)
+    graders = grading_changes(repo, meta, meta["candidate"])
+    if graders:
+        out.append(f"grading file changed outside the phase's write scope by this run or an earlier attempt of the "
+                   f"phase: {', '.join(graders)}: a phase is graded by tests it did not change; put back their content "
+                   f"from the run's start {meta['start_tree'][:12]} (an earlier attempt's change: from the phase base "
+                   f"{phase_base(meta)[:12]}), then --grade")
+    if meta.get("plan_modified") and not in_write_scope(meta, meta["plan"]):
+        out.append(f"the plan {meta['plan']} differs from the run's start, and the phase may not write it: put it "
+                   "back, then --grade")
     try:
         now = graded_tree(repo, meta)
     except TreeError as exc:
         return out + [f"the checkout's tree could not be captured ({exc})"]
-    differ = [p for p in tree_paths(repo, meta["candidate"], now) if p not in ran and not skip(p)]
+    skip = beside(meta)
+    differ = [p for p in tree_paths(repo, meta["candidate"], now) if not skip(p)]
     if differ:
         out.append("files differ from the candidate that was graded (" + ", ".join(differ[:15])
                    + (f" and {len(differ) - 15} more" if len(differ) > 15 else "") + "): the results are stale")
-    if moved := pins_moved(repo, meta):
-        out.append("grading files no longer hold the content or the executable bit the run was graded with ("
-                   + ", ".join(moved) + "): a run is graded by the tests it started with; after changing them, run "
-                   "the phase again")
-    made_here = str(meta.get("repo") or "") == str(repo)      # a fork wt.py join removed: its start state is not here
-    if made_here and (moved := state_problems(repo, json.loads((run_dir / "state.json").read_text()), meta, True)):
-        out.append("the checkout differs from the state the run was graded in besides its tree (" + "; ".join(moved)
-                   + "): restore that state, or grade the current checkout")
     return out
 
 
@@ -133,7 +119,6 @@ def replace_verdict(meta, verdict, cause, note, failed):
     meta["verdict_note"] = note
     meta["verdict_at"] = time.time()
     meta["verdict_after_rc"] = list(meta.get("acceptance_after_rc") or [])
-    meta["verdict_after_nothing_ran"] = list(meta.get("acceptance_after_nothing_ran") or [])
     if verdict == "PASS" and meta.get("start_tree"):
         meta["verdict_candidate"] = meta.get("candidate")
     # A PASS no acceptance command checked, or a session PASS whose candidate is its phase base (nothing changed since
@@ -206,9 +191,7 @@ def record_verdict(repo, run_dir, meta_path, meta, verdict, cause=None, note=Non
                                            "cause", "risk", "executor_tokens", "executor_cost",
                                            "frontier_tokens", "frontier_tokens_mode", "diff_lines")}
                  | {"out_of_scope_n": len(meta.get("out_of_scope", [])), "generated_n": len(meta.get("generated", [])),
-                    "deleted_n": len(meta.get("deleted", [])), "staged_n": len(meta.get("staged", [])),
-                    "git_internals_n": len(meta.get("git_internals_changed", [])),
-                    "verdict_note": meta["verdict_note"], "forced": forced})
+                    "deleted_n": len(meta.get("deleted", [])), "verdict_note": meta["verdict_note"], "forced": forced})
     print(f"{run_dir.name}: verdict {verdict}{' (forced)' if forced else ''}" + (f" [{cause}]" if cause else "")
           + (f" ({note})" if note else "")
           + (f"  frontier tokens: {meta['frontier_tokens']} ({meta['frontier_tokens_mode']})"
@@ -260,10 +243,9 @@ def joined_result(fork, dest, meta, matched):
     joined result is graded (wt.py join holds the Concord lock mutex of both). The joined result is the patch from the
     fork's snapshot to the candidate (the plans left out, as the tree leaves them out) applied to the tree of `dest` as
     it is now. It is graded when it is not the candidate itself: the run's acceptance commands run on a grading copy of
-    it and must give the expected results. Either way, `dest` must hold the grading files the tree does not hold as the
-    run pinned them, it must still be the tree the joined result was built on when the patch is applied to it, and its
-    tree must be the joined result after that. Prints the outcome and, once the patch is applied, an `applied: <files>`
-    line. Exit 0, or 1: nothing is applied unless that line is printed."""
+    it and must give the expected results. Either way, `dest` must still be the tree the joined result was built on
+    when the patch is applied to it, and its tree must be the joined result after that. Prints the outcome and, once
+    the patch is applied, an `applied: <files>` line. Exit 0, or 1: nothing is applied unless that line is printed."""
     snapshot, cand, run_id = fork_record(fork).get("snapshot"), meta["verdict_candidate"], meta["run_id"]
     if not snapshot:
         die(f"the fork {fork.name} has no .wt-fork snapshot: it was made by wt.py before 3.0")
@@ -273,10 +255,6 @@ def joined_result(fork, dest, meta, matched):
         die(f"cannot diff the fork's snapshot against the candidate: {res.stderr.decode(errors='replace').strip()}")
     patch = git_dir(fork) / "wt-join.patch"
     patch.write_bytes(res.stdout)
-    if moved := pins_moved(dest, meta):
-        print(f"grading files in {dest} do not hold the content or the executable bit that run {run_id} was graded "
-              f"with ({', '.join(moved)}): its grade does not carry over; a run is graded by the tests it started with")
-        return 1
     try:
         base = graded_tree(dest, meta)
     except TreeError as exc:
@@ -293,14 +271,11 @@ def joined_result(fork, dest, meta, matched):
         run_dir = runs_root(fork) / run_id
         st = json.loads((run_dir / "state.json").read_text())
         try:
-            with graded_copy(dest, run_dir, meta, joined) as (work, watch):
-                results = run_acceptance(work, meta.get("acceptance") or [], st.get("check_timeout", CHECK_TIMEOUT_S),
-                                         watch)
-                changed = watch.changed
+            with grading_copy(dest, joined, run_dir, meta.get("grading_inputs") or ()) as work:
+                results = run_acceptance(work, meta.get("acceptance") or [], st.get("check_timeout", CHECK_TIMEOUT_S))
         except TreeError as exc:
             die(f"cannot grade a copy of the joined result: {exc}")
-        problems = (acceptance_problems(meta, [r for _, r, _ in results], nothing_flags(results))
-                    + [f"post-run command changed {t['path']} (`{t['command']}`)" for t in changed])
+        problems = acceptance_problems(meta, [r for _, r, _ in results])
         where = f"the joined result (the fork's change on {dest} as it is now)"
         if problems:
             print(f"{where} fails the acceptance of run {run_id}: " + "; ".join(problems))
@@ -312,7 +287,7 @@ def joined_result(fork, dest, meta, matched):
         now = graded_tree(dest, meta)
     except TreeError as exc:
         die(f"cannot capture the tree of {dest}: {exc}")
-    drift = (tree_paths(dest, base, now) if now != base else []) + pins_moved(dest, meta)
+    drift = tree_paths(dest, base, now) if now != base else []
     if drift:
         print(f"{dest} changed during the join ({', '.join(drift[:15])}"
               + (f" and {len(drift) - 15} more" if len(drift) > 15 else "")
@@ -400,17 +375,14 @@ def cmd_grade(args):
         return grade_checkout(args)
 
 
-def print_grade(run_dir, meta, results, changed, check_lines):
-    """The grade: the candidate, each acceptance result, the lines of the other checks and the next step."""
+def print_grade(run_dir, meta, results, char_line):
+    """The grade: the candidate, each acceptance result, the characterization line and the next step."""
     print(f"GRADED {run_dir.name}: candidate {meta['candidate'][:12]}; acceptance after run: "
-          f"{acceptance_tally(meta, [r for _, r, _ in results], nothing_flags(results))[1]}")
+          f"{acceptance_tally(meta, [r for _, r, _ in results])[1]}")
     for c, r, _out in results:
         print(f"  exit {r}: {c}")
-    for line in filter(None, check_lines):
-        print(line)
-    if changed:
-        print("POST-RUN COMMAND CHANGED THE TREE: " + "; ".join(f"{t['path']} by `{t['command']}`" for t in changed)
-              + " (PASS is refused until a grade leaves the tree and the grading files as it found them)")
+    if char_line:
+        print(char_line)
     if meta.get("verdict"):
         print(f"note: the recorded verdict {meta['verdict']} stays, for candidate "
               f"{str(meta.get('verdict_candidate') or '?')[:12]}")
@@ -418,14 +390,10 @@ def print_grade(run_dir, meta, results, changed, check_lines):
 
 
 def grade_checkout(args):
-    """Grade the current checkout for a reported run that has a start tree: refuse when the run wrote through a linked
-    folder, the tree differs from the start tree outside the run's write scope, the checkout differs from the run's
-    start state in a way that rejects a run (state_problems: HEAD, the branch, the index, git internals, the files
-    outside the checkout, the plan of a run that may not write it, permission bits outside the write scope), or an
-    ignored file that rejected the run (no tree holds it) differs from the start, else take it as the new candidate,
-    record the plan and the state in the write scope that a verdict holds it to (graded_state), and run the run's
-    recorded acceptance commands on it, watching the tree after each one. The earlier acceptance.after.txt is kept as
-    acceptance.after-<k>.txt. A recorded verdict stays, with the candidate it was given for."""
+    """Grade the current checkout for a reported run that has a start tree: take it as the new candidate, record the
+    plan's hash, and run the run's recorded acceptance commands and its Characterize: commands on a grading copy of it.
+    The earlier acceptance.after.txt is kept as acceptance.after-<k>.txt. A recorded verdict stays, with the candidate
+    it was given for."""
     repo = repo_root(args.repo or os.getcwd())
     run_dir = find_run(repo, args.grade, want="reported")
     meta_path = run_dir / "meta.json"
@@ -434,9 +402,6 @@ def grade_checkout(args):
         die(f"{run_dir.name} was recorded in {meta.get('repo') or 'an unknown checkout'}, not in {repo}; run --grade there")
     if not meta.get("start_tree"):
         die(f"{run_dir.name} predates 3.1.0 candidate grading: run the phase again")
-    if linked := [r for r in meta.get("rejected") or [] if "linked folder" in r]:
-        die(f"{run_dir.name} wrote through a linked folder ({'; '.join(linked)}), which --grade cannot check again: "
-            "restore it, then run the phase again", code=7)
     st = json.loads((run_dir / "state.json").read_text())
     if not trees_stored(repo, meta["start_tree"]):
         die(f"the start tree of {run_dir.name} is no longer stored (git gc prunes unreferenced objects after "
@@ -445,54 +410,18 @@ def grade_checkout(args):
         current = graded_tree(repo, meta)
     except TreeError as exc:
         die(f"cannot capture the checkout's tree: {exc}", code=7)
-    source = [p for p in tree_paths(repo, meta["start_tree"], current) if not in_write_scope(meta, p)]
-    if trees_stored(repo, phase_base(meta)):          # what the phase's earlier attempts left outside the scope
-        source += phase_leftovers(repo, meta, current, meta.get("concurrent_files") or [])
-    if source:
-        graders = [p for p in source if p in (meta.get("grading_files") or [])]
-        die(f"the checkout differs from the run's start outside its write scope ({', '.join(meta['files']) or 'none'}): "
-            + ", ".join(source) + "; restore or clean up, then grade again"
-            + (f" ({', '.join(graders)}: a run is graded by the tests it started with; after changing them, run the "
-               "phase again)" if graders else ""), code=7)
-    if moved := state_problems(repo, st, meta):
-        die("the checkout differs from the run's start besides its files: " + "; ".join(moved)
-            + "; restore that state, then grade again", code=7)
-    pre, post = st["pre"], snapshot(repo, st["track_ignored"])
-    plan_now, graded = file_hash(repo / st["plan"]), graded_state(repo, st, post)
-    stray = meta.get("out_of_scope", []) + [d for d in meta.get("deleted", []) if not in_write_scope(meta, d)]
-    ignored = [p for p in stray if "!!" in (pre.get(p, [""])[0], post.get(p, [""])[0]) and pre.get(p) != post.get(p)]
-    if ignored:
-        die("ignored files the run changed outside its write scope differ from the start: " + ", ".join(ignored)
-            + "; delete the ones the run created; one it changed or deleted means running the phase again", code=7)
-    # The static checks finish runs: on the files the candidate changed against the start tree, findings new against
-    # the start tree's (static_pre).
-    checked = [p for p in tree_paths(repo, meta["start_tree"], current) if (repo / p).is_file()] \
-        if st.get("static_on") else []
-    runner = static_runner(repo, checked, load_conf()) if checked else None
-    static_line, static_new, timeout_s = "", {}, st.get("check_timeout", CHECK_TIMEOUT_S)
-    follow = st.get("follow_through") or []
-    own = [f for f in st["files"] if f not in follow]
-    interfaces = []
+    plan_now, timeout_s = file_hash(repo / st["plan"]), st.get("check_timeout", CHECK_TIMEOUT_S)
     try:
-        with graded_copy(repo, run_dir, meta, current) as (work, watch):
-            if runner:
-                static_line, static_new = static_check(work, st, checked, runner, timeout_s, watch)
-            char_line = characterization_line(run_dir, st, work, watch) if st.get("characterize") else None
-            if st.get("interfaces"):
-                interfaces = interface_problems(work, own, st["interfaces"])
-            results = run_acceptance(work, meta.get("acceptance") or [], timeout_s, watch)
-            changed = watch.changed
+        with grading_copy(repo, current, run_dir, meta.get("grading_inputs") or ()) as work:
+            char_line = characterization_line(run_dir, st, work) if st.get("characterize") else None
+            results = run_acceptance(work, meta.get("acceptance") or [], timeout_s)
         states = tree_states(repo, meta["start_tree"], current)      # the PR gate attributes this candidate to the run
     except TreeError as exc:
         die(f"cannot grade a copy of the checkout's tree: {exc}", code=7)
-    static_line = checker_hint(static_line, checked)
-    interfaces_changed = [p for p in interfaces if not p.endswith(": not found")]
     # the results file and meta.json change together, as one grade
     with meta_lock(meta_path, meta):
-        meta.update(candidate=current, acceptance_after_rc=[r for _, r, _ in results], grading_changed=changed,
-                    acceptance_after_nothing_ran=nothing_flags(results), interfaces_changed=interfaces_changed,
-                    rejected=[], static_new=static_new, plan_hash_after=plan_now,
-                    plan_modified=plan_now != st["plan_hash"], **graded,
+        meta.update(candidate=current, acceptance_after_rc=[r for _, r, _ in results], plan_hash_after=plan_now,
+                    plan_modified=plan_now != st["plan_hash"],
                     **({"characterization": char_line} if char_line else {}))
         meta.setdefault("graded", []).append({"at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                                               "candidate": current, "states": states})
@@ -501,7 +430,7 @@ def grade_checkout(args):
         if after.exists():
             after.rename(run_dir / f"acceptance.after-{len(list(run_dir.glob('acceptance.after-*.txt'))) + 1}.txt")
         write_atomic(after, acceptance_text(results))
-    print_grade(run_dir, meta, results, changed, (static_line, char_line))
+    print_grade(run_dir, meta, results, char_line)
     return 0
 
 

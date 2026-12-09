@@ -33,6 +33,9 @@ fixture(){
   local xdev; xdev="$(xcode-select -p 2>/dev/null)/usr/bin"
   [ -x "$xdev/git" ] && [ -x "$xdev/python3" ] && PATH="$xdev:$PATH"
   export PATH="$T/bin:$PATH" HOME="$T/home"; unset CLAUDE_HOME OPENCODE_API_KEY      # a real key never reaches a suite
+  # An executor launch is refused where the sandbox cannot apply (Linux, a nested sandbox, no profile in the copy) unless it
+  # is off: the suites run those launches unsandboxed, and the sandbox suite and U.7 of keyproxy unset this where they test it
+  export CONCORD_NO_SANDBOX=1
   DP="python3 $T/concord/concord.py"; WT="python3 $T/concord/wt.py"
   R="$T/repo"; RUNS="$R/.git/concord"; export R
   answer "$T/clean.txt"
