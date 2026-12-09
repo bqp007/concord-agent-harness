@@ -354,7 +354,7 @@ else
     && ok "R.5 after the run the proxy's port takes no connection" || bad "R.5 the proxy's port $P is $(portstate "$P") after the run"
   LP=$(mj "$RUNS/$RID/launch.json" "m['executor_pid']")
   [ -n "$LP" ] && [ "$LP" = "$(cat "$TMPDIR/pi_pid.txt" 2> /dev/null)" ] \
-    && ok "R.9 the launch record names pi's own pid, not the proxy's, so the live view shows the executor running exactly while pi runs" \
+    && ok "R.9 the launch record names pi's own pid, not the proxy's: the proxy becomes pi (exec)" \
     || bad "R.9 launch.json executor_pid $LP, pi's pid $(cat "$TMPDIR/pi_pid.txt" 2> /dev/null)"
   rm -f "$TMPDIR/started"                    # $TMPDIR: the fake pi may write there under the profile, not into $T
   ( FAKE_ACTIONS='touch "$TMPDIR/started"; sleep 60' pirun; echo $? > "$T/ab.rc" ) & BG=$!

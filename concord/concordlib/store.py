@@ -1,5 +1,5 @@
 """The records a command writes: the checkout's lock and its holders, the run folders and how a run id resolves, the
-drift state, the governance files, the review ledgers and meta.json."""
+drift state, the review ledgers and meta.json."""
 import contextlib
 import fcntl
 import json
@@ -287,16 +287,11 @@ def write_state(run_dir, state):
 
 
 def decision_lock(root):
-    """The decision lock: <runs root>/drift.lock through the re-entrant file_lock. Decisions commit, assignments are
-    recorded, runs register, credit is recorded, forks join and the report closes under it. Lock order: a checkout's
-    run lock, then this lock, then a run's meta lock. The test pause "drift" comes right before the lock is taken."""
+    """The decision lock: <runs root>/drift.lock through the re-entrant file_lock. Runs register and the report closes
+    under it. Lock order: a checkout's run lock, then this lock, then a run's meta lock. The test pause "drift" comes
+    right before the lock is taken."""
     test_pause("drift")
     return file_lock(Path(root) / "drift.lock")
-
-
-def governance_file(root, name):
-    """<runs root>/governance/<name>: assignments.jsonl and decisions.jsonl, outside every hashed or watched path."""
-    return Path(root) / "governance" / name
 
 
 def append_record(path, rec):

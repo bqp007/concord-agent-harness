@@ -23,15 +23,14 @@ DEMO = "bash tests/demo_test.sh"
 FULL = (RUN_ALL, PACKAGE, DEMO)
 
 # Module -> suites that hold its promises (the former CONTRIBUTING.md module table). report runs
-# delegate for `--estimate`, verdicts runs worktree for `wt.py join`, and the refusals for a held or
-# superseded assignment in verdicts, report and wt.py are govern_steer's. The tier lint lives in
+# delegate for `--estimate` and verdicts runs worktree for `wt.py join`. The tier lint lives in
 # executors (plan_dispatch), the signature gate in checks and verdicts (guards section T).
 MODULE_SUITES = {
     "executors": ("delegate", "sandbox", "plan_dispatch", "keyproxy"),
     "keyproxy": ("keyproxy", "delegate", "sandbox"),
     "checks": ("testquality", "papers", "run_lifecycle", "guards"),
     "interfaces": ("guards", "run_lifecycle"),
-    "verdicts": ("papers", "grading_state", "run_lifecycle", "worktree", "govern_steer", "guards"),
+    "verdicts": ("papers", "grading_state", "run_lifecycle", "worktree", "guards"),
     "restore": ("restore", "cpptools"),
     "mutation": ("testquality", "cpptools"),
     "review": ("protocol", "reviewfocus", "review_coverage", "simplify"),
@@ -40,16 +39,14 @@ MODULE_SUITES = {
     "prgate": ("prgate", "pr_review", "delta"),
     "prreview": ("prgate", "pr_review", "delta"),
     "diffs": ("prgate", "pr_review", "delta"),
-    "report": ("handoff", "review_coverage", "delegate", "govern_steer"),
-    "decisions": ("govern_steer",),
+    "report": ("handoff", "review_coverage", "delegate"),
 }
-VIEW_SUITES = ("govern_view", "govern_flow", "govern_live", "govern_steer")
 
 # A change to one of these feeds most suites: base, records, store, tree, the run state and the verdict rules.
 SHARED_MODULES = {"base", "records", "store", "tree", "plan", "gates", "runs", "rules"}
 
-# run_all.sh splits these suites into parts (run_all.sh:18-27), so a change to one of their files runs all.
-SPLIT_SUITES = {"cpptools", "prgate", "papers", "govern_live", "govern_steer", "worktree", "delta", "guards"}
+# run_all.sh splits these suites into parts (run_all.sh:18-25), so a change to one of their files runs all.
+SPLIT_SUITES = {"cpptools", "prgate", "papers", "worktree", "delta", "guards"}
 
 
 def suite_command(name):
@@ -72,10 +69,8 @@ def route(path):
         return ((), True, False)
     if path.startswith("adapters/") or path == "install.sh":
         return ((), True, False)
-    if path.startswith("concord/concordlib/view/") or path == "concord/govern.py":
-        return (VIEW_SUITES, True, True)
     if path == "concord/wt.py":
-        return (("worktree", "govern_steer"), True, True)
+        return (("worktree",), True, True)
     prefix = "concord/concordlib/"
     if path.startswith(prefix) and path.endswith(".py") and path.count("/") == 2:
         module = path[len(prefix):-len(".py")]
