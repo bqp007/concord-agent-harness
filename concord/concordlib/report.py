@@ -1,5 +1,6 @@
 """The phases of a plan and its test report."""
 import contextlib
+import difflib
 import os
 import re
 from pathlib import Path
@@ -11,7 +12,7 @@ from .base import PR_TIMEOUT, TEST_PATH, _trim, die, extract_phase, read_plan, r
 from .tree import TreeError, phase_base, tree_paths, tree_states, trees_stored
 from .store import ledger_key, load_drift, load_ledger
 from .tiers import review_counts
-from .gates import plan_run_records, ticket_approved
+from .gates import keep_approval, plan_run_records, ticket_approved
 from .schema import GATE_SEVERITIES, REVIEW_SEVERITIES
 from .prgate import pr_blob_state, pr_entries, pr_finding_resolution, pr_range_states, pr_with_origin, reached
 from .review import phase_coverage, phase_review_gaps
@@ -57,9 +58,10 @@ def report_prs(repo, root, base):
 def cmd_phases(args):
     """--phases: each phase of the ticket's current approved revision and the state its runs leave it in
     (phase_states); /concord:run `all` is every phase listed as CHANGED, FAIL or NOT RUN. Exit 11 when the plan on
-    disk is not that revision (edits nobody approved yet): the states can change once it is verified."""
+    disk is not that revision and keeps no approval (keep_approval): the states can change once it is verified."""
     repo = repo_root(args.repo or os.getcwd())
     _plan, plan_rel, text = read_plan(repo, args.plan)
+    keep_approval(repo, plan_rel, text)
     root = runs_root(repo, make=False)
     tid = ticket_id(repo, plan_rel, make=root.is_dir())[0]
     approved, rev = ticket_approved(root, tid, text)
@@ -406,6 +408,21 @@ def time_section(runs):
             "Concurrency: 1.00" if timed else "Concurrency: none (no run of the plan)"]
 
 
+def edits_section(root, entry):
+    """Each revision of the ticket that kept an earlier APPROVE (keep_approval), with its edits: a diff of its plan read
+    against the read of the verified revision it kept, as an indented code block."""
+    revs = {r["n"]: r for r in entry.get("revisions") or []}
+    out = []
+    for rev in revs.values():
+        if "kept" in rev:
+            old, new = ((Path(root) / "plan-reads" / f"{revs[n]['hash']}.md").read_text().splitlines()
+                        for n in (rev["kept"], rev["n"]))
+            out += [f"Revision {rev['n']} keeps the APPROVE of revision {rev['kept']}:", ""]
+            out += ["    " + line for line in difflib.unified_diff(old, new, f"revision {rev['kept']}",
+                                                                   f"revision {rev['n']}", n=1, lineterm="")] + [""]
+    return ["## Edits after approval", ""] + (out or ["none", ""])
+
+
 def cmd_report(args):
     """--report: write <runs root>/reports/REPORT_<ticket>-<ticket id>.md from recorded data (phases, the plan's Test
     plan, test lines, the routes, reviews, open items, time, concurrency). The phases and the Test plan come from the
@@ -417,11 +434,12 @@ def cmd_report(args):
     ticket = re.sub(r"^PLAN_", "", Path(plan_rel).stem, flags=re.I)     # PLAN_t.md -> t
     tid = ticket_id(repo, plan_rel)[0]
     runs = plan_run_records(root, tid, plan_rel)
-    approved, rev = ticket_approved(root, tid, text)
     waiting = waiting_runs(root, runs)
     if waiting:
         die("REFUSED: --report needs every run of the plan closed: " + "; ".join(waiting)
             + ". Record --verdict PASS|FAIL for it, or --abort an open run; nothing was written.")
+    keep_approval(repo, plan_rel, text)
+    approved, rev = ticket_approved(root, tid, text)
     entry = (load_drift(root).get("tickets") or {}).get(tid) or {}
     changed = {n: detail for n, (word, detail) in phase_states(root, approved, rev and rev["n"], runs).items()
                if word == "CHANGED"}
@@ -429,6 +447,7 @@ def cmd_report(args):
     accounts = phase_accounts(repo, root, runs, judged) if judged else {}
     lines = [f"# Test report: {ticket}", ""]
     lines += ["## Overrides", ""] + report_overrides(repo, root, runs, changed, accounts) + [""]
+    lines += edits_section(root, entry)
     lines += phases_section(root, approved, runs, changed) + coverage_section(judged, accounts)
     lines += ["", "## Test plan", ""] + (plan_section(approved, "Test plan", fences=True) or ["none in the plan"])
     lines += test_lines_section(repo, entry.get("base") or "HEAD", plan_rel, approved)

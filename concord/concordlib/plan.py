@@ -24,6 +24,7 @@ ATX_HEAD = re.compile(r"^ {0,3}(#{1,2})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$")   
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 
 SCHEDULE_FIELDS = ("executor", "size", "after", "notes")
+PARSED_FIELDS = ("Files", "Follow-through", "Acceptance", "Risk", "Baseline", "Characterize", "Interfaces")  # a run reads
 LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s")
 
 
@@ -469,3 +470,15 @@ def phase_requirements(phase_text):
                 break
             drop.add(i)
     return "\n".join(line.rstrip() for i, line in enumerate(lines) if i not in drop and line.strip())
+
+
+def approval_key(text):
+    """What an approval binds: the ticket record, the Test plan and each phase's requirements (phase_requirements) with
+    the fields a run parses from it as field_block reads them (a blank line ends a field, which phase_requirements does
+    not see), in order, read from the plan's approval text, so a plan and its plan read give one key. A plan text with
+    the key of the ticket's newest approved revision keeps that APPROVE (gates.keep_approval): an edit of the design
+    prose or of a phase's Executor:, Size:, After: or Notes: needs no new verdict."""
+    text = approval_text(text)
+    phases = [text[start:end] for _, start, end in phase_spans(text)]
+    return [ticket_record(text), plan_section(text, "Test plan", fences=True),
+            [[phase_requirements(phase)] + [field_block(phase, name) for name in PARSED_FIELDS] for phase in phases]]

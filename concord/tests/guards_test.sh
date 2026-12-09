@@ -156,6 +156,15 @@ approve PLAN_V.md "$V"; vbegin 1 --no-baseline; RC2=$?; [ $RC2 -eq 0 ] && vabort
 mkv v8; approve PLAN_V.md "$V"; printf '\nedited after the APPROVE\n' >> "$V/PLAN_V.md"
 vbegin 1 --user-approved "go on after the edit"; RC=$?; [ $RC -eq 0 ] && vabort
 [ $RC -eq 11 ] && ok "no owner words open the verifier gate: --begin --user-approved on a plan edited after its APPROVE exits 11" || bad "--user-approved on an edited plan: rc=$RC"
+mkv v9 '\n## Settled\n- q: answer-1\n\n## Test plan\n| Behavior | Action | Home |\n|---|---|---|\n| a | ADD | t1.sh |\n'
+perl -pi -e 's/^(- `grep -q 2 a\.py`)$/$1\n- `true`/' "$V/PLAN_V.md"; approve PLAN_V.md "$V"; HV=$(vhash "$V/PLAN_V.md"); cp "$V/PLAN_V.md" "$T/v9.md"; RCS=""
+# The fourth edit only ends the Acceptance list early (a blank line), so the run would grade one command fewer.
+for edit in 's/^Files: a\.py$/Files: a.py, b.py/' 's/answer-1/answer-2/' 's/t1\.sh/t2.sh/' 's/^(- `grep -q 2 a\.py`)$/$1\n/'; do
+  perl -pi -e "$edit" "$V/PLAN_V.md"; vbegin 1 --no-baseline; RC=$?; [ $RC -eq 0 ] && vabort; RCS="$RCS $RC"; cp "$T/v9.md" "$V/PLAN_V.md"
+done
+perl -pi -e 's/^Files: a\.py$/Files: a.py, b.py/' "$V/PLAN_V.md" "$V/.git/concord/plan-reads/$HV.md"; vbegin 1 --no-baseline; RC=$?; [ $RC -eq 0 ] && vabort
+[ "$RCS $RC" = " 11 11 11 11 11" ] && ok "after the APPROVE, an edit of a Files: line, an owner's answer in ## Settled, a Test plan row or the end of an Acceptance list needs a new one, also when the plan read is edited alike (--begin exits 11)" \
+  || bad "edits inside the approval key: --begin rc$RCS $RC"
 fi
 
 if sel R; then
@@ -193,6 +202,15 @@ perl -pi -e 's/^Files: a.py$/Files: a.py, b.py/' "$V/PLAN_V.md"; approve PLAN_V.
 perl -pi -e 's/^Files: a.py, b.py$/Files: a.py/' "$V/PLAN_V.md"; vbegin 1 --no-baseline; RC=$?; B=$(bid); [ $RC -eq 0 ] && vabort
 [ $RC -eq 0 ] && [ "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("revision"))' "$V/.git/concord/$B/state.json")" = 1 ] \
   && ok "a plan put back to an earlier approved revision opens --begin under that revision" || { bad "reverted plan: --begin rc=$RC"; tail -2 "$T/out.txt"; }
+# An edit outside the ticket record, the Test plan and the phases' requirements keeps the APPROVE, and the report lists it.
+# Each reader meets an edit of its own: --begin the first, --phases the second, --report the third.
+mkv vn; approve PLAN_V.md "$V"; perl -pi -e 's/^Files: a\.py$/Notes:\n- a.py:1-1 - marker-a\nFiles: a.py/' "$V/PLAN_V.md"
+vbegin 1 --no-baseline; RC=$?; [ $RC -eq 0 ] && vabort
+perl -pi -e 's/marker-a/marker-b/' "$V/PLAN_V.md"; $DP --phases --plan PLAN_V.md --repo "$V" > "$T/out.txt" 2>&1; RC2=$?
+perl -pi -e 's/marker-b/marker-c/' "$V/PLAN_V.md"; $DP --report --plan PLAN_V.md --repo "$V" > "$T/out.txt" 2>&1; REP=$(sed -n 's/^report: //p' "$T/out.txt")
+[ $RC -eq 0 ] && [ $RC2 -eq 0 ] && [ -f "$REP" ] && grep -qxF '    +- a.py:1-1 - marker-c' "$REP" \
+  && ok "edits of a phase's Notes: after the APPROVE keep it: --begin opens, --phases exits 0, the report lists the edit as a diff" \
+  || { bad "Notes: edits after the APPROVE: --begin rc=$RC, --phases rc=$RC2"; tail -2 "$T/out.txt"; }
 fi
 
 if sel H; then
