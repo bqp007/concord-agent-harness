@@ -1,7 +1,8 @@
 #!/bin/bash
 # The old-test check (--suite): the base revision's tests run on the base code and on the candidate code (the checkout's
 # files with every test file put back to its base state), and the check lists each old test that passed on the base and
-# fails, is skipped or is missing on the candidate, each result file keeping its own tests (S). A check that cannot run
+# fails, is skipped or is missing on the candidate, each result file keeping its own tests; a later check of the same base
+# runs the base again only when the base results the first kept list a broken test (S). A check that cannot run
 # exits 2 (E). --lint names a Test plan row without a Source (L). --route records a route and the model that implemented
 # the ticket, refuses a needs-decision route that ends delivered, and --report lists the ticket's routes, with those
 # recorded under its name or a label linked to its plan (R). No network: a fake test runner.
@@ -86,6 +87,25 @@ REPORTS_BASE="sqlite.xml pg.xml" REPORTS_CAND="sqlite.xml" suite
 [ $RC -eq 1 ] && line "  LOST tests.test_obj::test_obj\[<Obj at 0x?>\] \[pg.xml\]" "passed on the base, is missing on the candidate" \
   && has "0 regression, 1 lost, 0 pre-existing, 0 fixed, 0 skipped, 1 kept" \
   && ok "S.5 each result file keeps its own tests (one run per backend), named across runs without the memory address" || show "S.5"
+# One passing test named after the folder it runs in, on the base's code only; every run adds a line to $T/runs
+cat > "$T/cwd.py" <<'PY'
+import os, sys
+from xml.sax.saxutils import quoteattr
+sys.path.insert(0, os.getcwd())
+import calc
+case = '<testcase classname="tests.test_dir" name=%s/>' % quoteattr(f"test_dir[{os.getcwd()}]")
+with open(os.path.join(os.environ["CONCORD_SUITE_RESULTS"], "junit.xml"), "w") as fh:
+    fh.write('<testsuites><testsuite name="t">' + (case if calc.VERSION == 1 else "") + "</testsuite></testsuites>")
+PY
+mkrepo; notes repo "Suite: \`echo run >> $T/runs; python3 $T/cwd.py\` (tests: tests/**)"; rm -f "$T/runs"
+suite; suite
+[ $RC -eq 0 ] && [ "$(wc -l < "$T/runs")" -eq 3 ] && line "OLD TESTS: none of the 1 old tests" "its results kept from an earlier check" \
+  && ok "S.6 a second check of the same base runs only the candidate against the base results the first kept, and a test named after the folder it runs in keeps its name" \
+  || show "S.6"
+sed -i.bak 's/VERSION = 1/VERSION = 2/' "$R/calc.py" && rm "$R/calc.py.bak"; suite
+[ $RC -eq 1 ] && [ "$(wc -l < "$T/runs")" -eq 5 ] && ! has "kept from an earlier check" \
+  && line "  LOST tests.test_dir::test_dir\[<copy>\]" "passed on the base, is missing on the candidate" \
+  && ok "S.7 a test missing on the candidate against the kept base results is reported after a new run of the base" || show "S.7"
 fi
 
 if sel E; then
