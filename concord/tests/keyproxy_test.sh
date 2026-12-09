@@ -108,7 +108,7 @@ for conf, proxied in (({"pi.egress": "proxy"}, False), ({"pi.egress": "closed"},
     except SystemExit:
         pass
 PY
-unit "U.6 the profile: pi.egress = proxy allows outbound connections only to the proxy's loopback port; the default allows all; a proxied run's key stores are read-denied" "$T" "$R" <<'PY'
+unit "U.6 the profile: pi.egress = proxy allows outbound connections only to the proxy's loopback port; the default allows all; a proxied run's key stores are read-denied; Concord's deny entry that holds the checkout is left out, an opencode.sandbox_deny entry is not" "$T" "$R" <<'PY'
 import os, pathlib, sys
 from concordlib.executors import key_stores, render_profile
 rd = pathlib.Path(sys.argv[1]) / "units" / "profile"
@@ -118,6 +118,11 @@ off = render_profile(sys.argv[2], rd, {}).read_text()
 keys = str((pathlib.Path(os.environ["HOME"]) / ".config/concord-keys").resolve())
 assert "(deny network-outbound)\n(allow network-outbound (remote ip \"localhost:43210\"))" in on and keys in on, on
 assert "(deny network-outbound)" not in off and "(allow network*)" in off and keys not in off and "{{EGRESS}}" not in off, off
+above = pathlib.Path(sys.argv[2]).resolve().parent
+line = f'(deny file-read* (subpath "{above}"))'
+held = render_profile(sys.argv[2], rd, {}, (above,)).read_text()
+owner = render_profile(sys.argv[2], rd, {"opencode.sandbox_deny": str(above)}).read_text()
+assert line not in held and line in owner, (held, owner)
 PY
 unit "U.7 pi.egress = proxy where the profile does not apply (a switch, no sandbox-exec, a nested sandbox) is refused before launch, never run with open egress; pi.egress = open runs unsandboxed there as before" "$T" "$R" <<'PY'
 import os, pathlib, sys, types
