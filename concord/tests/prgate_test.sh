@@ -691,7 +691,9 @@ opus 222 medium concord:reviewer-opus55 "$T/clean.txt"
 both "REVIEWED: the report shows the headline and drops the run's gap line" "REVIEWED at medium" "none 0 0"
 git -C "$C" push -q origin "main:refs/heads/other222"; prjson 222 other222
 both "retargeted, the head and the merge base unchanged: UNREVIEWED, and the gap line is back" ": UNREVIEWED" "gap 0 0"
-prjson 222 base222; st 222; has "REVIEWED at medium" || setup_failed "PR 222 is not REVIEWED again" "$T/out.txt"
+git -C "$C" push -qf origin "t222^:refs/heads/base222"; prjson 222 base222
+both "the base branch took the PR's first commit (another merge base): UNREVIEWED, and the gap line stands" ": UNREVIEWED" "gap 0 0"
+git -C "$C" push -qf origin "main:refs/heads/base222"; st 222; has "REVIEWED at medium" || setup_failed "PR 222 is not REVIEWED again" "$T/out.txt"
 tail -1 "$LOG22" > "$T/j22.json"; AT22=$(mj "$T/j22.json" 'm["at"]')
 $DP --review-pr 222 --packet --tier medium --repo "$C" > "$T/out.txt" 2>&1; LATE22=$(pkt); [ -n "$LATE22" ] || setup_failed "a packet of the open PR 222" "$T/out.txt"
 prjson 222 base222 ', "state": "CLOSED"'
