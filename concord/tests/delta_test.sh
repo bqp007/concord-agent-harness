@@ -49,8 +49,9 @@ grep -qx -- '-g = 1' "$PK" && grep -qx -- '-g2 = 2' "$PK" \
   && ok "the delta packet shows the lines a deleted file lost (the reviewer sees what was removed)" || bad "deleted file's lines missing from the delta packet"
 full 7; $DP --review-pr 7 --delta --packet --repo "$R" > "$T/out.txt" 2>&1; RC=$?
 [ "$RC$(pkt)" = 2 ] && ok "--delta with nothing changed since the reviewed head: exit 2, no packet" || { bad "no-change delta rc=$RC"; tail -2 "$T/out.txt"; }
-pushpr 7 a.py 'x = 6'; $DP --review-pr 7 --delta --packet --files a.py --repo "$R" > "$T/out.txt" 2>&1; RC=$?
-[ "$RC$(pkt)" = 2 ] && ok "--delta with a file filter: exit 2, no packet (a delta covers every changed file)" || { bad "--delta with a filter rc=$RC"; tail -2 "$T/out.txt"; }
+pushpr 7 a.py 'x = 6'; RCS=""
+for flt in "--files a.py" "--exclude c.py"; do $DP --review-pr 7 --delta --packet $flt --repo "$R" > "$T/out.txt" 2>&1; RCS="$RCS$?$(pkt) "; done
+[ "$RCS" = "2 2 " ] && ok "--delta with --files or --exclude: exit 2, no packet (a delta covers every changed file)" || { bad "--delta with a filter: $RCS"; tail -2 "$T/out.txt"; }
 newpr 7 a.py 'x = 9'; C0=$(calls); flash 7 fake/m --delta; RC=$?
 [ "$RC $(( $(calls) - C0 ))" = "2 0" ] && ok "--delta on a rebuilt branch (no reviewed ancestor): exit 2, no model call" || { bad "rebuilt delta rc=$RC"; tail -2 "$T/out.txt"; }
 fi
@@ -163,11 +164,13 @@ for name, before in (("h1.py", ""), ("h2.py", "\f"), ("h3.py", "\r")):
     lines += [f"    v{i} = {i}" for i in range(30)] + ["    return 0", "", "def g():", f"    t = '{before + '@@ -1 +1 @@' if fix else 'old'}'", "    return t", ""]
     open(name, "w", newline="").write("\n".join(lines))
 PY
-newpr 95 "python3 $T/gen_h.py"; full 95; pushpr 95 "python3 $T/gen_h.py fix"
-$DP --review-pr 95 --delta --packet --repo "$R" > "$T/out.txt" 2>&1; PK=$(pkt); [ -n "$PK" ] || setup_failed "the delta packet of PR 95" "$T/out.txt"
+newpr 95 "python3 $T/gen_h.py"; answer "$T/f.txt" "$(finding HIGH h1.py 2)"; full 95 "$T/f.txt"
+pushpr 95 "python3 $T/gen_h.py fix"; delta 95 medium "$(yes F1)" "$(by H1=F1)"
 [ "$(mj "$(dirname "$PK")/meta.json" '" ".join(v["file"] for v in m["hunks"].values())')" = "h1.py h1.py h2.py h2.py h3.py h3.py" ] \
   && ok "a changed line that holds 'diff --git a/x b/x' or '@@ -1 +1 @@', alone, after a form feed or after a lone CR, does not split the fix block: both hunks of each file are numbered" \
   || bad "hunks: $(mj "$(dirname "$PK")/meta.json" 'm["hunks"]' | head -c 400)"
+[ "$(entry), $G, $(cov h1.py)" = "(['F1'], []), 1 UNREVIEWED, needs medium" ] \
+  && ok "an answer that explains one of a file's two hunks leaves the file uncovered (UNREVIEWED, exit 1)" || { bad "H1-only answer: $(entry), $G, $(cov h1.py)"; tail -3 "$T/out.txt"; }
 fi
 
 if sel L; then

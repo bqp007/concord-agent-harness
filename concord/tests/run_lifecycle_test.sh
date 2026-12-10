@@ -73,14 +73,14 @@ fi
 if sel C; then echo "== C. --abort and a SIGTERM stop a live executor before its lock is released"
 newrepo c1 "$(phase 1 'Acceptance:\n- `grep -q late a.py`')"
 bgrun "$T/c1.pid"
-if waitfor "$T/c1.pid"; then CPID=$(cat "$T/c1.pid"); C1=$(ls -t "$RUNS" | grep -- '-p1$' | head -1)
+if waitfor "$T/c1.pid"; then CPID=$(cat "$T/c1.pid"); C1=$(ls -t "$RUNS" | grep -E -- '-p1(-[0-9]+)?$' | head -1)
   $DP --abort last --repo "$R" > "$T/out.txt" 2>&1; RC=$?; ALIVE=$(alive "$CPID" && echo yes || echo no); wait $DPID 2> /dev/null
   [ $RC -eq 0 ] && [ "$ALIVE" = no ] && ! holds "$C1" && [ -f "$RUNS/$C1/aborted" ] \
     && ok "C --abort of a live executor run stops the executor, then releases its lock and marks the run aborted" \
     || { bad "C --abort left the executor running: rc=$RC alive=$ALIVE"; cat "$T/out.txt"; }
 else bad "C setup: the executor did not start"; cat "$T/out.txt"; fi
 bgrun "$T/c2.pid"
-if waitfor "$T/c2.pid"; then CPID=$(cat "$T/c2.pid"); C2=$(ls -t "$RUNS" | grep -- '-p1$' | grep -vx "${C1:-}" | head -1)
+if waitfor "$T/c2.pid"; then CPID=$(cat "$T/c2.pid"); C2=$(ls -t "$RUNS" | grep -E -- '-p1(-[0-9]+)?$' | grep -vx "${C1:-}" | head -1)
   kill -TERM $DPID; wait $DPID 2> /dev/null; sleep 0.5
   ! alive "$CPID" && ! holds "$C2" \
     && ok "C a SIGTERM to the dispatcher stops and reaps its executor and releases the lock" \
@@ -95,7 +95,7 @@ run 1 --no-baseline; D1=$(rid); $DP --abort "$D1" --repo "$R" > "$T/out.txt" 2>&
   && ok "D --abort RUN of a reported run is refused (exit 2) and marks nothing, as --abort last skips it" \
   || { bad "D --abort of a reported run: rc=$RC aborted=$([ -e "$RUNS/$D1/aborted" ] && echo yes || echo no)"; cat "$T/out.txt"; }
 bgrun "$T/d2.pid"
-if waitfor "$T/d2.pid"; then D2=$(ls -t "$RUNS" | grep -- '-p1$' | grep -vx "$D1" | head -1); kill -KILL $DPID; wait $DPID 2> /dev/null
+if waitfor "$T/d2.pid"; then D2=$(ls -t "$RUNS" | grep -E -- '-p1(-[0-9]+)?$' | grep -vx "$D1" | head -1); kill -KILL $DPID; wait $DPID 2> /dev/null
   $DP --end "$D2" --repo "$R" > "$T/out.txt" 2>&1; RC=$?
   [ $RC -eq 2 ] && [ ! -e "$RUNS/$D2/report.md" ] && has "$D2" \
     && ok "D --end of an executor run whose dispatcher died is refused (exit 2) before any report is written" \
