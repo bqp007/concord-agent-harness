@@ -487,7 +487,7 @@ window.CONCORD_MAP = {
    "title": "findings ledger"
   },
   "lint": {
-   "detail": "A read-only pre-flight of a phase that makes no model call: ACCEPTANCE CONFLICT lines for a check that fails on correct work, and PLAN LINT lines for a missing or unfenced ## Ticket and a default with no Source:. It writes the plan's approval-relevant text to a plan read named by its hash and prints PLAN-READ: <path>.",
+   "detail": "A read-only pre-flight of a phase that makes no model call: ACCEPTANCE CONFLICT lines for a check that fails on correct work, and PLAN LINT lines for a missing or unfenced ## Ticket, a default with no Source:. It writes the plan's approval-relevant text to a plan read named by its hash and prints PLAN-READ: <path>.",
    "facts": [
     [
      "Command",
@@ -1099,6 +1099,41 @@ window.CONCORD_MAP = {
    "sub": "Every run, every repo",
    "title": "runs.jsonl"
   },
+  "tester": {
+   "detail": "Writes the tests of a Concord plan's Expect phase (`Executor: tester`) - end-to-end tests from the ticket and boundary tests from the parts' Interfaces - before any part is built, without seeing the plan's reasoning or any implementation. Give it the approved plan path and the phase number.",
+   "facts": [
+    [
+     "Reads",
+     "The approved plan's ticket record and each part's Interfaces: and Files:, never its design."
+    ],
+    [
+     "Writes",
+     "The end-to-end and boundary tests in its phase's Files:, each failing on the current code."
+    ],
+    [
+     "Never",
+     "Reads the plan's reasoning or an implementation, or writes a file its phase does not list."
+    ],
+    [
+     "Model",
+     "sonnet effort high"
+    ],
+    [
+     "Tools",
+     "Read, Edit, Write, Bash, Grep, Glob"
+    ],
+    [
+     "Preloads",
+     "concord:lean-testing"
+    ]
+   ],
+   "id": "tester",
+   "kind": "writer",
+   "name": "tester",
+   "source": "adapters/claude-code/agents/tester.md",
+   "sub": "Writes the plan's tests",
+   "title": "tester"
+  },
   "ticket": {
    "detail": "You start a ticket in Claude Code with /concord:run and a mode. In execute mode the planning session writes every phase; in delegate mode, the default, each phase goes to the executor the approved plan assigns. To continue a plan from where its records stand, name it with --plan.",
    "facts": [
@@ -1487,6 +1522,12 @@ window.CONCORD_MAP = {
      "from": "begin-end",
      "kind": "calls",
      "route": "h",
+     "to": "tester"
+    },
+    {
+     "from": "begin-end",
+     "kind": "calls",
+     "route": "h",
      "to": "implementer"
     },
     {
@@ -1545,6 +1586,7 @@ window.CONCORD_MAP = {
     {
      "ids": [
       "planning-session",
+      "tester",
       "implementer",
       "implementer-opus48",
       "executor",
@@ -1624,32 +1666,37 @@ window.CONCORD_MAP = {
     {
      "id": "planning-session",
      "x": 672,
-     "y": 60
+     "y": 14
+    },
+    {
+     "id": "tester",
+     "x": 672,
+     "y": 86
     },
     {
      "id": "implementer",
      "x": 672,
-     "y": 132
+     "y": 158
     },
     {
      "id": "implementer-opus48",
      "x": 672,
-     "y": 204
+     "y": 230
     },
     {
      "id": "executor",
      "x": 672,
-     "y": 276
+     "y": 302
     },
     {
      "id": "exit-7",
      "x": 672,
-     "y": 348
+     "y": 374
     },
     {
      "id": "report-file",
      "x": 672,
-     "y": 420
+     "y": 446
     }
    ],
    "title": "Command: /concord:run"
