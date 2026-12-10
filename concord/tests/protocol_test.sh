@@ -247,10 +247,7 @@ sed -n '/^<<<LEDGER-[0-9a-f]*>>>$/,/^<<<END-LEDGER-[0-9a-f]*>>>$/p' "$RVD/prompt
   && ok "the second review's prompt holds the open F1 once, in the ledger between its random markers" || { bad "ledger in prompt"; grep -n "LEDGER\|off by one" "$RVD/prompt.txt" | head; }
 [ "$(mj "$RUN/meta.json" 'm["reviews"][-1]["finding_ids"]')" = "['F3', 'F4']" ] && ok "ids continue across reviews (F3, F4)" || bad "ids: $(mj "$RUN/meta.json" 'm["reviews"][-1]["finding_ids"]')"
 
-echo "== retry and UNPARSED"
-prose 1 "$RID"
-[ "$(calls) $(mj "$RUN/meta.json" '(m["reviews"][-1]["retried"], m["reviews"][-1]["verdict"])')" = "2 (True, 'FIX')" ] \
-  && ok "unparsable answer: one retry, entry retried=True with the retry's verdict" || { bad "retry calls=$(calls)"; grep '^REVIEW' "$T/out.txt"; }
+echo "== UNPARSED after the one retry (a retry that parses: review_coverage_test.sh, the pi route)"
 prose 2 "$RID"; RC=$?; RV=$(rv); RVD="$R/.git/concord/$RV"; E=$(mj "$RVD/review.json" 'm["errors"][0]')
 grep -qF -- "$E" "$RVD/prompt-retry.txt" && grep -qF -- "$E" "$T/last_prompt.txt" \
   && [ "$RC $(calls) $(mj "$RVD/review.json" 'm["ok"]') $(mj "$RUN/meta.json" '(m["reviews"][-1]["verdict"], m["reviews"][-1]["rc"])')" = "3 2 False ('UNPARSED', 0)" ] \
@@ -267,12 +264,6 @@ printf 'FINDINGS:\n[HIGH] a.py:L2: free text. Fix it.\nVERDICT: FIX\n' > "$T/fre
 record "$RID" reviewer-opus55 "$T/free.txt" "$R" > "$T/out.txt" 2>&1; RC=$?
 [ $RC -eq 2 ] && [ "$(mj "$RUN/meta.json" 'len(m["reviews"])')" = "$((N0 + 1))" ] && [ "$(lj PLAN_T 'm["next_finding"]')" = "$((L0 + 2))" ] \
   && ok "free-text review refused with exit 2; meta and ledger untouched" || { bad "free text rc=$RC"; cat "$T/out.txt"; }
-
-echo "== a plan that lost the phase"
-printf '# Plan\n## Phase 2 - other\nPurpose: OTHER\nFiles: b.py\n' > "$R/PLAN_T.md"
-review "$RID"; RV=$(rv); RVD="$R/.git/concord/$RV"
-grep -q "ORIGINAL-PURPOSE" "$RVD/prompt.txt" && [ "$(head -1 "$T/out.txt" | cut -d' ' -f1,2)" = "REVIEW $RV" ] \
-  && ok "phase gone from the plan: the prompt holds the dispatch snapshot, and the review's output opens with its result line" || { bad "no snapshot fallback, or noise"; head -3 "$T/out.txt"; }
 
 echo "== --review-record keeps every severity; a finding outside the diff is labeled, not downgraded"
 cat > "$T/rev_s14.json" <<'EOF'

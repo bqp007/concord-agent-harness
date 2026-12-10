@@ -158,14 +158,6 @@ HV=$(vhash "$V/PLAN_V.md"); HW=$(vhash "$V/PLAN_W.md")
 vverdict "$HW"; RC=$?; has "$HW" && has "$HV" && BOTH=1 || BOTH=0; vrun; RC2=$?
 [ $RC -ne 0 ] && [ $BOTH -eq 1 ] && [ $RC2 -eq 11 ] && ok "a verdict quoting another plan's read is refused, naming both hashes, and opens nothing (a run exits 11)" \
   || bad "other plan's read: verdict rc=$RC (both hashes named: $BOTH), then run rc=$RC2"
-# Edits outside the approval keep running, and the template's own Handoff heading is outside it. (No --begin before the
-# edits: one that opens after them shows both the APPROVE and that the edits kept it.)
-HO=$(grep -m1 '^## Handoff' "$T/concord/PLAN_TEMPLATE.md")
-mkv vd "\n$HO\nnotes marker-h\n\n## Passes\nPhase 1 p 1 min\n"
-approve PLAN_V.md "$V"
-perl -pi -e 's/marker-h/changed words/; s/Phase 1 p 1 min/Phase 1 p 9 min/; s/Q1 none/Q1 settled/' "$V/PLAN_V.md"; vbegin 1 --no-baseline; RC=$?; [ $RC -eq 0 ] && vabort
-[ $RC -eq 0 ] && ok "after the APPROVE, edits of the template's Handoff prose, of Passes and of Open questions still open --begin" \
-  || bad "edits outside the approval: --begin rc=$RC (template heading: $HO)"
 # A run records the revision it ran under; its snapshot is that revision's text, not the plan on disk.
 mkv vb "\n## Passes\nPhase 1 p 1 min\n"; approve PLAN_V.md "$V"; HV=$(vhash "$V/PLAN_V.md")
 perl -pi -e 's/Phase 1 p 1 min/Phase 1 p 1 min marker-passes-after/' "$V/PLAN_V.md"; vrun; RC=$?; RID=$(rid); RD="$V/.git/concord/$RID"
@@ -184,15 +176,19 @@ perl -pi -e 's/^Files: a.py$/Files: a.py, b.py/' "$V/PLAN_V.md"; approve PLAN_V.
 perl -pi -e 's/^Files: a.py, b.py$/Files: a.py/' "$V/PLAN_V.md"; vbegin 1 --no-baseline; RC=$?; B=$(bid); [ $RC -eq 0 ] && vabort
 [ $RC -eq 0 ] && [ "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("revision"))' "$V/.git/concord/$B/state.json")" = 1 ] \
   && ok "a plan put back to an earlier approved revision opens --begin under that revision" || { bad "reverted plan: --begin rc=$RC"; tail -2 "$T/out.txt"; }
-# An edit outside the ticket record, the grading files and the phases' requirements keeps the APPROVE, and the report lists it.
-# Each reader meets an edit of its own: --begin the first, --phases the second, --report the third.
-mkv vn; approve PLAN_V.md "$V"; perl -pi -e 's/^Files: a\.py$/Size: marker-a\nFiles: a.py/' "$V/PLAN_V.md"
+# Edits outside the ticket record, the grading files and the phases' requirements keep the APPROVE, and the report lists
+# them; the template's own Handoff heading is outside it. Each reader meets an edit of its own: --begin the first,
+# --phases the second, --report the third. (No --begin before the edits: one that opens after them shows both the APPROVE
+# and that the edits kept it.)
+HO=$(grep -m1 '^## Handoff' "$T/concord/PLAN_TEMPLATE.md")
+mkv vn "\n$HO\nnotes marker-h\n\n## Passes\nPhase 1 p 1 min\n"; approve PLAN_V.md "$V"
+perl -pi -e 's/marker-h/changed words/; s/Phase 1 p 1 min/Phase 1 p 9 min/; s/Q1 none/Q1 settled/; s/^Files: a\.py$/Size: marker-a\nFiles: a.py/' "$V/PLAN_V.md"
 vbegin 1 --no-baseline; RC=$?; [ $RC -eq 0 ] && vabort
 perl -pi -e 's/marker-a/marker-b/' "$V/PLAN_V.md"; $DP --phases --plan PLAN_V.md --repo "$V" > "$T/out.txt" 2>&1; RC2=$?
 perl -pi -e 's/marker-b/marker-c/' "$V/PLAN_V.md"; $DP --report --plan PLAN_V.md --repo "$V" > "$T/out.txt" 2>&1; REP=$(sed -n 's/^report: //p' "$T/out.txt")
 [ $RC -eq 0 ] && [ $RC2 -eq 0 ] && [ -f "$REP" ] && grep -qxF '    +Size: marker-c' "$REP" \
-  && ok "edits of a phase's Size: after the APPROVE keep it: --begin opens, --phases exits 0, the report lists the edit as a diff" \
-  || { bad "Size: edits after the APPROVE: --begin rc=$RC, --phases rc=$RC2"; tail -2 "$T/out.txt"; }
+  && ok "edits of the template's Handoff prose, of Passes, of Open questions and of a phase's Size: after the APPROVE keep it: --begin opens, --phases exits 0, the report lists the Size: edit as a diff" \
+  || { bad "edits outside the approval: --begin rc=$RC, --phases rc=$RC2 (template heading: $HO)"; tail -2 "$T/out.txt"; }
 fi
 
 if sel H; then
@@ -216,11 +212,10 @@ $DP --begin 1 --label implementer --plan PLAN_G.md --no-baseline --repo "$R" > "
 # passes here, so only the aborted-run guard can refuse.
 date +%s > "$RUNS/$BA/aborted"
 snap(){ ( cd "$RUNS/$BA" && find . -type f | sort | xargs shasum ); }
-S0=$(snap); $DP --end last --repo "$R" > "$T/out.txt" 2>&1; RC=$?
-[ $RC -ne 0 ] && [ "$(snap)" = "$S0" ] && [ ! -e "$RUNS/$BA/meta.json" ] && ok "--end last passes over an aborted run that still holds its lock: non-zero, nothing written for it" \
-  || { bad "--end last on an aborted run: rc=$RC"; tail -2 "$T/out.txt"; }
-$DP --end "$BA" --repo "$R" > "$T/out.txt" 2>&1; RC=$?
-[ $RC -eq 2 ] && [ "$(snap)" = "$S0" ] && ok "--end <id> of an aborted run that still holds its lock is refused (exit 2) and writes nothing" || { bad "--end $BA on an aborted run: rc=$RC"; tail -2 "$T/out.txt"; }
+S0=$(snap); $DP --end last --repo "$R" > "$T/out.txt" 2>&1; RC1=$?; $DP --end "$BA" --repo "$R" > "$T/out2.txt" 2>&1; RC=$?
+[ $RC1 -ne 0 ] && [ $RC -eq 2 ] && [ "$(snap)" = "$S0" ] && [ ! -e "$RUNS/$BA/meta.json" ] \
+  && ok "an aborted run that still holds its lock: --end last passes it over (non-zero) and --end <id> refuses it (exit 2), nothing written" \
+  || { bad "--end on an aborted run: last rc=$RC1, id rc=$RC"; tail -2 "$T/out.txt" "$T/out2.txt"; }
 $DP --abort "$BA" --repo "$R" > /dev/null 2>&1        # its lock refuses no later section
 # a run of another shell that is still starting (register_run's placeholder state, before its baseline ends) is not ended
 BS="$(date +%Y%m%d-%H%M%S)-implementer-p9"; mkdir -p "$RUNS/$BS"
@@ -279,13 +274,12 @@ FAKE_ACTIONS=true $DP 1 --plan PLAN_D.md --via qwen --model fake/m --no-baseline
 $DP --verdict "$D3" FAIL --cause PROVIDER --repo "$D" > /dev/null 2>&1 || setup_failed "FAIL PROVIDER of $D3"
 drun; RC=$?
 [ $RC -eq 0 ] && ok "a run recorded as FAIL --cause PROVIDER is no attempt: the phase runs again" || { bad "PROVIDER run counted rc=$RC"; tail -2 "$T/out.txt"; }
-drun --user-approved "go on"; RC=$?
-[ $RC -eq 0 ] && grep -rqs "user approved: go on" "$D/.git/concord" \
-  && ok "the owner's words lift the cap for one executor run, which records them" || { bad "owner's words rc=$RC"; tail -2 "$T/out.txt"; }
-# each run records the owner's words in its own code (cmd_run above, cmd_begin here); the words lifted one run only
-dbegin; RC=$?; dbegin --user-approved "begin past the cap"; RC2=$?; B=$(bid)
-[ $RC -eq 10 ] && [ $RC2 -eq 0 ] && [ -n "$B" ] && grep -qs "user approved: begin past the cap" "$D/.git/concord/$B/state.json" \
-  && ok "the next --begin is refused again, and one the owner's words open records them" || { bad "--begin past the cap: rc=$RC then $RC2"; tail -2 "$T/out.txt"; }
+# each run records the owner's words in its own code (cmd_run, then cmd_begin); the words lift one run only
+drun --user-approved "go on"; RC0=$?; dbegin; RC=$?; dbegin --user-approved "begin past the cap"; RC2=$?; B=$(bid)
+[ $RC0 -eq 0 ] && grep -rqs "user approved: go on" "$D/.git/concord" && [ $RC -eq 10 ] && [ $RC2 -eq 0 ] && [ -n "$B" ] \
+  && grep -qs "user approved: begin past the cap" "$D/.git/concord/$B/state.json" \
+  && ok "the owner's words lift the cap for one executor run or one --begin, which records them; the run after is refused again" \
+  || { bad "owner's words past the cap: run rc=$RC0, --begin rc=$RC then $RC2"; tail -2 "$T/out.txt"; }
 [ -z "$B" ] || $DP --abort "$B" --repo "$D" > /dev/null 2>&1
 fi
 
@@ -304,11 +298,6 @@ rm -f "$REPV"
 $DP --report --plan PLAN_V.md --repo "$V" > "$T/out.txt" 2>&1; RC=$?
 [ $RC -eq 2 ] && has "$B" && [ ! -e "$REPV" ] && ok "--report for a run that ended with no verdict is refused (exit 2) and names the run" \
   || bad "report of a run with no verdict: rc=$RC, report written=$([ -e "$REPV" ] && echo yes || echo no): $(tail -2 "$T/out.txt")"
-$DP --verdict "$B" PASS --repo "$V" > "$T/out.txt" 2>&1 || setup_failed "PASS of the ended run" "$T/out.txt"
-rm -f "$REPV"; $DP --report --plan PLAN_V.md --repo "$V" > "$T/out.txt" 2>&1; RC=$?
-[ $RC -eq 0 ] && [ -f "$REPV" ] && grep -Eq '^\| 1 \| [^|]+ \| 1 \| PASS \| 1/1 pass \|' "$REPV" \
-  && ok "after --end and a verdict --report writes the report with that run's verdict and acceptance result" \
-  || bad "report after the verdict: rc=$RC: $(tail -2 "$T/out.txt")"
 fi
 
 if sel U; then

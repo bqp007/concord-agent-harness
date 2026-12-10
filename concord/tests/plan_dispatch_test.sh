@@ -55,37 +55,35 @@ lint 2; cp "$T/out.txt" "$T/out2.txt"; lint 1; $DP --models > "$T/models.txt" 2>
 cp "$T/models.keep" "$T/concord/models.conf"
 
 echo "== an acceptance check that requires an unchanged copy of a file a phase changes"
-# conflicts FILES1 CHECK2 [PHASE] [CHECK1]: a fresh repository with a tracked tests/t.py and a two-phase plan (phase 1
-# changes FILES1 and runs CHECK1, phase 2 changes a.py and runs CHECK2); --lint PHASE (default 2); its ACCEPTANCE
-# CONFLICT lines. The ticket's changes stay uncommitted, so `git diff --quiet HEAD -- tests/` fails on correct work
-# once phase 1 has changed the tracked tests/t.py (django-12708, django-12713, sphinx-7590 in the benchmark).
-conflicts(){ newrepo ''
-  mkdir -p "$R/tests" && printf 'pass\n' > "$R/tests/t.py" && git -C "$R" add -A && git -C "$R" commit -qm t || setup_failed "tests/t.py"
-  printf '# Plan\n## Phase 1 - tests\nExecutor: planner\nFiles: %s\nAcceptance:\n- `%s`\n## Phase 2 - fix\nFiles: a.py\nAcceptance:\n- `%s` (characterization)\n' \
-    "$1" "${4:-true}" "$2" > "$R/PLAN_T.md"
-  lint "${3:-2}"; sed -n 's/^ACCEPTANCE CONFLICT: //p' "$T/out.txt"; }
-C1=$(conflicts tests/t.py 'git diff --quiet HEAD -- tests/'); RC=$?
-C2=$(conflicts 'tests/, tests/test_new.py' 'git diff --quiet HEAD -- tests/')
-C3=$(conflicts tests/t.py 'git diff --quiet HEAD -- tests/other/ b.py')
+# A repository with a tracked tests/t.py and a two-phase plan: phase 1 changes FILES1 and runs CHECK1, phase 2 changes a.py
+# and runs CHECK2. The ticket's changes stay uncommitted, so `git diff --quiet HEAD -- tests/` fails on correct work once
+# phase 1 has changed the tracked tests/t.py (django-12708, django-12713, sphinx-7590 in the benchmark).
+newrepo ''; mkdir -p "$R/tests" && printf 'pass\n' > "$R/tests/t.py" && git -C "$R" add -A && git -C "$R" commit -qm t || setup_failed "tests/t.py"
+unit "acceptance conflicts: the phase's own Files, a whole-tree check, a check against the index and one inside an && chain count; a folder or new file in Files:, other paths, a negated, guarded, index-only or other-revision check, pathspec magic, a plain git diff and a file only a later phase changes do not" "$R" <<'PY'
+from concordlib.gates import acceptance_conflicts
+def hits(files1, check2, phase=2, check1="true"):
+    plan = (f"# Plan\n## Phase 1 - tests\nExecutor: planner\nFiles: {files1}\nAcceptance:\n- `{check1}`\n"
+            f"## Phase 2 - fix\nFiles: a.py\nAcceptance:\n- `{check2}` (characterization)\n")
+    return [h for _cmd, found in acceptance_conflicts(sys.argv[1], plan).get(phase, []) for h in found]
+t1, a2 = [("tests/t.py", 1)], [("a.py", 2)]
+rows = [("tests/, tests/test_new.py", "git diff --quiet HEAD -- tests/", []),
+        ("tests/t.py", "git diff --quiet HEAD -- tests/other/ b.py", []),
+        ("tests/test_new.py", "git diff --exit-code HEAD -- a.py", a2),
+        ("tests/test_new.py", "git diff --quiet HEAD", a2),
+        ("tests/t.py", "git diff --quiet -- tests", t1),
+        ("tests/t.py", "test -f a.py && git diff --quiet HEAD -- tests/ && echo same", t1)]
+rows += [("tests/t.py", chk, []) for chk in (
+    "! git diff --quiet HEAD -- tests/", "git diff --quiet HEAD~1 -- tests/", "git diff --quiet HEAD -- tests/ || true",
+    "git diff --quiet HEAD -- tests/ && echo same || echo changed", "git diff --cached --quiet -- tests/",
+    'git diff --quiet HEAD -- ":(exclude)tests/t.py"', "git diff HEAD -- tests/")]
+wrong = [(f, c, got) for f, c, want in rows if (got := hits(f, c)) != want]
+assert not wrong, wrong
+assert hits("tests/test_new.py", "true", 1, "git diff --quiet HEAD -- a.py") == [], "a file only a later phase changes"
+PY
+printf '# Plan\n## Phase 1 - tests\nExecutor: planner\nFiles: tests/t.py\nAcceptance:\n- `true`\n## Phase 2 - fix\nFiles: a.py\nAcceptance:\n- `git diff --quiet HEAD -- tests/` (characterization)\n' > "$R/PLAN_T.md"
+lint 2; C1=$(sed -n 's/^ACCEPTANCE CONFLICT: //p' "$T/out.txt")
 [ "$(printf '%s\n' "$C1" | wc -l | tr -d ' ')" = 1 ] && case "$C1" in "phase 2: \`git diff --quiet HEAD -- tests/\`"*"tests/t.py (phase 1)"*) true;; *) false;; esac \
-  && [ -z "$C2" ] && [ -z "$C3" ] \
-  && ok "--lint names a check needing tests/ unchanged after phase 1 changes the tracked tests/t.py; not one where phase 1 only adds files or the check covers other paths" \
-  || bad "conflict lines: tracked '$C1', new files only '$C2', other paths '$C3'"
-C4=$(conflicts tests/test_new.py 'git diff --exit-code HEAD -- a.py')
-C5=$(conflicts tests/test_new.py 'git diff --quiet HEAD')
-C6=$(conflicts tests/t.py 'git diff --quiet -- tests')
-C7=$(conflicts tests/t.py 'test -f a.py && git diff --quiet HEAD -- tests/ && echo same')
-case "$C4|$C5|$C6|$C7" in *"a.py (phase 2)"*"|"*"a.py (phase 2)"*"|"*"tests/t.py (phase 1)"*"|"*"tests/t.py (phase 1)"*) ok "the phase's own Files count, a whole-tree check, a check against the index and a check inside an && chain too";;
-  *) bad "own phase '$C4', whole tree '$C5', index '$C6', && chain '$C7'";; esac
-N=""; for chk in '! git diff --quiet HEAD -- tests/' 'git diff --quiet HEAD~1 -- tests/' 'git diff --quiet HEAD -- tests/ || true' \
-  'git diff --quiet HEAD -- tests/ && echo same || echo changed' \
-  'git diff --cached --quiet -- tests/' 'git diff --quiet HEAD -- ":(exclude)tests/t.py"' 'git diff HEAD -- tests/'; do
-  N="$N$(conflicts tests/t.py "$chk")"; done
-L1=$(conflicts tests/test_new.py true 1 'git diff --quiet HEAD -- a.py')
-[ -z "$N" ] && [ -z "$L1" ] \
-  && ok "no conflict for a negated, guarded, index-only or other-revision check, pathspec magic, a plain git diff, or a file only a later phase changes" \
-  || bad "false conflicts: '$N' (phase 1 before phase 2 changes a.py: '$L1')"
-conflicts tests/t.py 'git diff --quiet HEAD -- tests/' > /dev/null; $DP --lint 1 --plan PLAN_T.md --repo "$R" > "$T/lint1.txt" 2>&1
+  && ok "--lint names a check needing tests/ unchanged after phase 1 changes the tracked tests/t.py" || bad "conflict line: '$C1'"
 printf 'VERDICT: APPROVE\nPLAN-HASH: %s\n' "$(vhash "$R/PLAN_T.md")" > "$T/v.txt"
 $DP --plan-verdict "$T/v.txt" --plan PLAN_T.md --repo "$R" > "$T/out.txt" 2>&1; R1=$?
 $DP --begin 1 --label planner --plan PLAN_T.md --repo "$R" > "$T/out2.txt" 2>&1; R2=$?
@@ -144,9 +142,7 @@ I1=$(ls -i "$PR" | awk '{print $1}'); $DP --lint 1 --plan PLAN_T.md --repo "$R" 
 rm -f "$PR"; $DP --begin 1 --label implementer --plan PLAN_T.md --repo "$R" > "$T/out.txt" 2>&1; RC=$?
 [ $RC -eq 11 ] && has "$HV" && ok "an approved revision whose plan read is gone opens nothing (--begin exit 11, naming the read)" \
   || { bad "missing plan read: --begin rc=$RC"; tail -2 "$T/out.txt"; [ $RC -eq 0 ] && $DP --abort last --repo "$R" > /dev/null 2>&1; }
-newrepo '# Plan\n## Phase 1 - a\nFiles: a.py\nAcceptance:\n- `grep -q y a.py`\n'
-approve PLAN_T.md "$R"; HV=$(vhash "$R/PLAN_T.md")
-printf '## Phase 3 - unapproved\nFiles: b.py\nAcceptance:\n- `true`\n' >> "$R/PLAN_T.md"; rm -f "$R/.git/concord/plan-reads/$HV.md"
+printf '## Phase 3 - unapproved\nFiles: b.py\nAcceptance:\n- `true`\n' >> "$R/PLAN_T.md"
 $DP --phases --plan PLAN_T.md --repo "$R" > "$T/out.txt" 2>&1
 ! has "phase 3" && ok "a revision whose plan read is gone never takes the unapproved text on disk (--phases lists no phase 3)" \
   || { bad "--phases read the unapproved text"; cat "$T/out.txt"; }

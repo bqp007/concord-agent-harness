@@ -243,6 +243,15 @@ $WT join TJ 1 --repo "$WJ" > "$T/jq.txt" 2>&1; RQ=$?; $WT join TJ 1 --repo "$WJ"
   && ok "an open run in the destination: join refuses (exit 2), with or without --ungraded, nothing applied, the fork kept, the run named" \
   || { bad "join into a destination with an open run rc=$RQ/$RQ2 run=$OD"; cat "$T/jb2.txt" "$T/jq.txt" "$T/jq2.txt"; }
 $DP --abort "$OD" --repo "$WJ" > /dev/null 2>&1
+printf 'extra = 1\n' > "$FJ/extra.py"
+$WT join TJ 1 --repo "$WJ" > "$T/jr.txt" 2>&1; RR=$?
+[ $RR -ne 0 ] && [ -d "$FJ" ] && [ "$(cat "$WJ/a.py")" = "$A0" ] && [ ! -e "$WJ/extra.py" ] && grep -qF "extra.py" "$T/jr.txt" \
+  && grep -qF "concord.py --grade $RJ" "$T/jr.txt" && grep -qF -- "--ungraded" "$T/jr.txt" \
+  && ok "a fork whose files changed after its PASS: join refuses with nothing applied, the fork kept, naming the file, --grade and --ungraded" \
+  || { bad "changed-fork join rc=$RR"; cat "$T/jr.txt"; }
+$WT join TJ 1 --repo "$WJ" --force > "$T/jf.txt" 2>&1; RF=$?
+[ $RF -ne 0 ] && [ -d "$FJ" ] && ok "--force drops join blockers only: it does not override the grading check" || { bad "--force overrode the grading check rc=$RF"; cat "$T/jf.txt"; }
+rm -f "$FJ/extra.py"
 $WT join TJ 1 --repo "$WJ" > "$T/jg.txt" 2>&1; RG=$?
 CAND=$(python3 -I -c "import json,sys; print(json.load(open(sys.argv[1]))['verdict_candidate'])" "$M/.git/concord/$RJ/meta.json")
 JT=$(cd "$WJ" && cp "$(git rev-parse --path-format=absolute --git-path index)" "$T/jidx" && GIT_INDEX_FILE="$T/jidx" git add -A && GIT_INDEX_FILE="$T/jidx" git rm --cached -q --ignore-unmatch -- 'PLAN_*.md' && GIT_INDEX_FILE="$T/jidx" git write-tree)
@@ -255,15 +264,6 @@ $WT fork TJ 1 --repo "$WJ" > /dev/null 2>&1; $WT join TJ 1 --repo "$WJ" > "$T/jn
   && ok "a fork made again at a joined fork's path counts only its own runs (none here), not the old fork's PASS: refused and kept, naming --ungraded" \
   || { bad "re-made fork join rc=$RN"; cat "$T/jn.txt"; }
 git -C "$M" worktree remove --force "$FJ"; git -C "$WJ" checkout -q -- a.py
-gradefork 2 'echo y >> a.py'; printf 'extra = 1\n' > "$FJ/extra.py"
-$WT join TJ 2 --repo "$WJ" > "$T/jr.txt" 2>&1; RR=$?
-[ $RR -ne 0 ] && [ -d "$FJ" ] && [ "$(cat "$WJ/a.py")" = "$A0" ] && [ ! -e "$WJ/extra.py" ] && grep -qF "extra.py" "$T/jr.txt" \
-  && grep -qF "concord.py --grade $RJ" "$T/jr.txt" && grep -qF -- "--ungraded" "$T/jr.txt" \
-  && ok "a fork whose files changed after its PASS: join refuses with nothing applied, the fork kept, naming the file, --grade and --ungraded" \
-  || { bad "changed-fork join rc=$RR"; cat "$T/jr.txt"; }
-$WT join TJ 2 --repo "$WJ" --force > "$T/jf.txt" 2>&1; RF=$?
-[ $RF -ne 0 ] && [ -d "$FJ" ] && ok "--force drops join blockers only: it does not override the grading check" || { bad "--force overrode the grading check rc=$RF"; cat "$T/jf.txt"; }
-git -C "$M" worktree remove --force "$FJ"
 # a fork with an open run is not joined, with or without --ungraded
 $WT fork TJ 3 --repo "$WJ" > /dev/null 2>&1; FJ="$M/.claude/worktrees/TJ-p3"      # PLAN_J.md: approved by fork 1
 $DP --begin 1 --label implementer --plan PLAN_J.md --repo "$FJ" > "$T/jb.txt" 2>&1

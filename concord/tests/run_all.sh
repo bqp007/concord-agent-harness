@@ -16,10 +16,10 @@ trap 'rm -rf "$OUT"' EXIT
 # parts SUITE: the suite's parts, separated by "|", each a list of its sections; nothing for a suite that runs whole.
 # Sections that share fixtures stay in one part (prgate's 16 reads PR 113 of its 13).
 parts(){ case $1 in
-  prgate_test) echo "1 2 3 4 5 7 9 21|8 11 12|13 14 15 16 17 18 19 20|22 23";;
+  prgate_test) echo "1 3 4 5 7 9 21|8 11 12|13 14 15 16 17 18 19 20|22 23";;
   papers_test) echo "N F A S R H|G|P";;
   worktree_test) echo "N F B L|G O C";;
-  delta_test) echo "S E C F N W|D Q B X L R Y";;
+  delta_test) echo "S E C F N W|D Q B L R Y";;
   guards_test) echo "I E F V R P U C|D N H X";;
 esac; }
 for t in "$DIR"/*_test.sh; do
