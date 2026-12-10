@@ -4,7 +4,7 @@
 # --reviewer and --begin --label, the attempt cap and the report's wait for the plan's runs. No network: fake qwen executor.
 #   I  a run id names a run folder and nothing else; a plan is a readable UTF-8 file; one command per call
 #   E  who may edit the plan while a run is open
-#   F  Follow-through:, and a test the Test plan names still grades the run
+#   F  Follow-through:, and a test a tester phase lists still grades the run
 #   V  the plan-verifier's read, and the text its approval binds to
 #   R  a plan read approves one plan; approved revisions bind a run
 #   H  an open --begin run holds its files
@@ -98,9 +98,9 @@ replan "$(rid)" && [ $R1 -eq 0 ] \
 fi
 
 if sel F; then
-echo "== Follow-through: the side-effect files a phase may change; a test the Test plan names still grades the run"
+echo "== Follow-through: the side-effect files a phase may change; a test a tester phase lists still grades the run"
 FT="$T/fta"; mkdir -p "$FT/tests" && ( cd "$FT" && git init -q; printf 'x = 1\n' > a.py; printf 'k = 1\n' > b.py; printf 'grep -q y a.py\n' > tests/t.sh; git add -A && git commit -qm init
-  printf '# Plan\n## Test plan\n| Behavior | Existing tests | Action | Home |\n|---|---|---|---|\n| a holds y | none | add | tests/t.sh |\n\n## Phase 1 - change a\nExecutor: deepseek-flash\nRisk: low\nFiles: a.py\nFollow-through: docs/**, tests/**\nAcceptance:\n- `sh tests/t.sh`\n' > PLAN_F.md ) || setup_failed "the repository"
+  printf '# Plan\n## Phase 1 - change a\nExecutor: deepseek-flash\nRisk: low\nFiles: a.py\nFollow-through: docs/**, tests/**\nAcceptance:\n- `sh tests/t.sh`\n\n## Phase 9 - Expect\nExecutor: tester\nFiles: tests/t.sh\n' > PLAN_F.md ) || setup_failed "the repository"
 approve PLAN_F.md "$FT"
 frun(){ FAKE_ACTIONS="$1" $DP 1 --plan PLAN_F.md --via qwen --model fake/m --no-baseline --repo "$FT" > "$T/out.txt" 2>&1; }
 frun "echo y >> a.py; mkdir -p docs; echo new > docs/a.md"
@@ -109,7 +109,7 @@ line "changed in scope:" "docs/a.md" && line "follow-through:" "docs/a.md" \
 frun "echo y >> a.py; echo true > tests/t.sh"
 line "OUT OF SCOPE (source):" "tests/t.sh" && $DP --verdict "$(rid)" PASS --repo "$FT" > "$T/v.txt" 2>&1; RC=$?
 line "OUT OF SCOPE (source):" "tests/t.sh" && [ $RC -eq 7 ] && grep -qF "tests/t.sh" "$T/v.txt" \
-  && ok "a Test plan file that Follow-through: covers stays a grading file: the executor's edit of it is out of scope and PASS is refused (exit 7)" \
+  && ok "a tester phase's file that Follow-through: covers stays a grading file: the executor's edit of it is out of scope and PASS is refused (exit 7)" \
   || { bad "a graded test is writable: PASS rc=$RC"; grep -E '^(changed|OUT)' "$T/out.txt"; cat "$T/v.txt"; }
 fi
 
@@ -138,14 +138,14 @@ perl -pi -e 's/grep -q 2 b.py/grep -q 7 b.py/' "$V/PLAN_V.md"; vbegin 2; RC2=$?;
 mkv v8; approve PLAN_V.md "$V"; printf '\nedited after the APPROVE\n' >> "$V/PLAN_V.md"
 vbegin 1 --user-approved "go on after the edit"; RC=$?; [ $RC -eq 0 ] && vabort
 [ $RC -eq 11 ] && ok "no owner words open the verifier gate: --begin --user-approved on a plan edited after its APPROVE exits 11" || bad "--user-approved on an edited plan: rc=$RC"
-mkv v9 '\n## Settled\n- q: answer-1\n\n## Test plan\n| Behavior | Action | Home |\n|---|---|---|\n| a | ADD | t1.sh |\n'
+mkv v9 '\n## Settled\n- q: answer-1\n\n## Phase 9 - Expect\nExecutor: tester\nFiles: t1.sh\n'
 perl -pi -e 's/^(- `grep -q 2 a\.py`)$/$1\n- `true`/' "$V/PLAN_V.md"; approve PLAN_V.md "$V"; HV=$(vhash "$V/PLAN_V.md"); cp "$V/PLAN_V.md" "$T/v9.md"; RCS=""
 # The fourth edit only ends the Acceptance list early (a blank line), so the run would grade one command fewer.
 for edit in 's/^Files: a\.py$/Files: a.py, b.py/' 's/answer-1/answer-2/' 's/t1\.sh/t2.sh/' 's/^(- `grep -q 2 a\.py`)$/$1\n/'; do
   perl -pi -e "$edit" "$V/PLAN_V.md"; vbegin 1 --no-baseline; RC=$?; [ $RC -eq 0 ] && vabort; RCS="$RCS $RC"; cp "$T/v9.md" "$V/PLAN_V.md"
 done
 perl -pi -e 's/^Files: a\.py$/Files: a.py, b.py/' "$V/PLAN_V.md" "$V/.git/concord/plan-reads/$HV.md"; vbegin 1 --no-baseline; RC=$?; [ $RC -eq 0 ] && vabort
-[ "$RCS $RC" = " 11 11 11 11 11" ] && ok "after the APPROVE, an edit of a Files: line, an owner's answer in ## Settled, a Test plan row or the end of an Acceptance list needs a new one, also when the plan read is edited alike (--begin exits 11)" \
+[ "$RCS $RC" = " 11 11 11 11 11" ] && ok "after the APPROVE, an edit of a Files: line, an owner's answer in ## Settled, a tester phase's Files: or the end of an Acceptance list needs a new one, also when the plan read is edited alike (--begin exits 11)" \
   || bad "edits inside the approval key: --begin rc$RCS $RC"
 fi
 
@@ -184,15 +184,15 @@ perl -pi -e 's/^Files: a.py$/Files: a.py, b.py/' "$V/PLAN_V.md"; approve PLAN_V.
 perl -pi -e 's/^Files: a.py, b.py$/Files: a.py/' "$V/PLAN_V.md"; vbegin 1 --no-baseline; RC=$?; B=$(bid); [ $RC -eq 0 ] && vabort
 [ $RC -eq 0 ] && [ "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("revision"))' "$V/.git/concord/$B/state.json")" = 1 ] \
   && ok "a plan put back to an earlier approved revision opens --begin under that revision" || { bad "reverted plan: --begin rc=$RC"; tail -2 "$T/out.txt"; }
-# An edit outside the ticket record, the Test plan and the phases' requirements keeps the APPROVE, and the report lists it.
+# An edit outside the ticket record, the grading files and the phases' requirements keeps the APPROVE, and the report lists it.
 # Each reader meets an edit of its own: --begin the first, --phases the second, --report the third.
-mkv vn; approve PLAN_V.md "$V"; perl -pi -e 's/^Files: a\.py$/Notes:\n- a.py:1-1 - marker-a\nFiles: a.py/' "$V/PLAN_V.md"
+mkv vn; approve PLAN_V.md "$V"; perl -pi -e 's/^Files: a\.py$/Size: marker-a\nFiles: a.py/' "$V/PLAN_V.md"
 vbegin 1 --no-baseline; RC=$?; [ $RC -eq 0 ] && vabort
 perl -pi -e 's/marker-a/marker-b/' "$V/PLAN_V.md"; $DP --phases --plan PLAN_V.md --repo "$V" > "$T/out.txt" 2>&1; RC2=$?
 perl -pi -e 's/marker-b/marker-c/' "$V/PLAN_V.md"; $DP --report --plan PLAN_V.md --repo "$V" > "$T/out.txt" 2>&1; REP=$(sed -n 's/^report: //p' "$T/out.txt")
-[ $RC -eq 0 ] && [ $RC2 -eq 0 ] && [ -f "$REP" ] && grep -qxF '    +- a.py:1-1 - marker-c' "$REP" \
-  && ok "edits of a phase's Notes: after the APPROVE keep it: --begin opens, --phases exits 0, the report lists the edit as a diff" \
-  || { bad "Notes: edits after the APPROVE: --begin rc=$RC, --phases rc=$RC2"; tail -2 "$T/out.txt"; }
+[ $RC -eq 0 ] && [ $RC2 -eq 0 ] && [ -f "$REP" ] && grep -qxF '    +Size: marker-c' "$REP" \
+  && ok "edits of a phase's Size: after the APPROVE keep it: --begin opens, --phases exits 0, the report lists the edit as a diff" \
+  || { bad "Size: edits after the APPROVE: --begin rc=$RC, --phases rc=$RC2"; tail -2 "$T/out.txt"; }
 fi
 
 if sel H; then

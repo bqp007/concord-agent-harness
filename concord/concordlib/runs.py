@@ -13,8 +13,8 @@ from types import SimpleNamespace
 
 from .plan import (acceptance_tails, approval_text, clean_executor_name, current_revision, default_entries,
                    parse_acceptance, parse_acceptance_marked, parse_backticked, parse_executor, parse_files,
-                   parse_notes_pointers, parse_scope, parse_word, plan_rows, plan_section, row_action, row_source,
-                   test_plan_files, text_hash, ticket_outside_fence, ticket_record)
+                   parse_scope, parse_word, plan_section,
+                   grading_files, text_hash, ticket_outside_fence, ticket_record)
 from .records import read_json
 from .rules import RESOURCE_RC, acceptance_problems, baseline_all_green, baseline_failing, failing_test
 from .base import (CONF, HERE, NOTES_DIR, conf_flag, die, extract_phase, file_hash, file_identity, file_mode,
@@ -31,7 +31,7 @@ from .checks import CHECK_TIMEOUT_S, characterize, index_append, post_run_checks
 from .store import (acquire_lock, find_run, latest_run, load_drift, lock_file, lock_guard, lock_shared,
                     new_run_dir, phase_attempts, phase_changes, record_child, release_lock, run_registering,
                     stop_executor, write_holders, write_meta, write_state)
-from .gates import (acceptance_conflicts, conflict_lines, notes_pointer_text, plan_gates, record_base,
+from .gates import (acceptance_conflicts, conflict_lines, plan_gates, record_base,
                     record_found_notes, repo_cases, repo_notes, ticket_notes, write_plan_read)
 from .review import prose_line
 
@@ -44,11 +44,11 @@ ATTEMPT_CAP = 3          # attempts of a phase since its last PASS (counts_towar
 
 
 def acceptance_list(repo, plan_text, files):
-    """The acceptance files of a run: the plan's Test plan Home paths minus the paths the phase's Files: lists (a
-    file the phase may change does not grade it), the file inside the checkout that such a Home links to (the Home
-    grades with its bytes), and the repository notes' `Cases:` file, which stays even when Files: lists it (only the
+    """The acceptance files of a run: the tester phases' Files: minus the paths the phase's Files: lists (a file the
+    phase may change does not grade it), the file inside the checkout that such a file links to (it grades with the
+    target's bytes), and the repository notes' `Cases:` file, which stays even when Files: lists it (only the
     session changes it, the KB step)."""
-    out = [p for p in test_plan_files(plan_text) if not in_scope(p, files)]   # membership; lock overlap is wider
+    out = [p for p in grading_files(plan_text) if not in_scope(p, files)]   # membership; lock overlap is wider
     root = Path(repo).resolve()
     for p in list(out):
         target = (root / p).resolve()
@@ -610,18 +610,11 @@ def build_task(repo, plan_rel, phase, phase_text, extra, revision=None, snapshot
                  "answers (`## Ticket`, `## Settled`) bind first, then public interfaces, real callers and pre-change "
                  "tests, then the plan, which sets the scope and the order; a `## Defaults taken` entry is a planner "
                  "default, which carries no owner authority unless its `Source:` cites the owner or evidence. When a "
-                 "binding decision of your phase (`Interfaces:`, `Decisions:`, `Steps:`) contradicts the ticket or "
+                 "binding decision of your phase (`Interfaces:`) or a tester's test contradicts the ticket or "
                  "that evidence, stop before you implement it and report STATUS: BLOCKED, naming the decision and the "
                  "evidence under QUESTIONS (contract rule 4).\n"
                  f"<<<TICKET-{tok}>>>\n{record}\n<<<END-TICKET-{tok}>>>\n")
     task += f"\nExecute Phase {phase} of the plan, and only Phase {phase}.\n\n{phase_text}\n"
-    pointers = parse_notes_pointers(phase_text)
-    if pointers:
-        task += "\nPlanner notes (the current code at each pointer):\n"
-        for spec, line in pointers:
-            code = notes_pointer_text(repo, spec)
-            task += f"\n--- {line}\n"
-            task += (code + "\n") if code else f"(not found: {spec})\n"
     if extra:
         task += f"\nFeedback from the previous attempt:\n{extra}\n"
     task += f"\n{prose_line()}\n"
@@ -793,10 +786,6 @@ def cmd_lint(args):
         if not re.search(r"\bSource:", entry):
             print("PLAN LINT: a `## Defaults taken` entry names no `Source:` (owner, evidence with its citation, or "
                   f"planner default): {entry}")
-    for row in plan_rows(approved):
-        if row_action(row) not in ("", "KEEP") and not row_source(row):
-            print(f'PLAN LINT: Test plan row "{row.get("behavior", "")}" ({row_action(row)}) names no Source: the '
-                  "ticket, an owner decision, a public interface, a real caller or an existing test")
     read, _h = write_plan_read(runs_root(repo), text)
     print(f"PLAN-READ: {read}")
     return 0

@@ -1,6 +1,5 @@
 """The checks before a run: acceptance conflicts, the repository and ticket notes, the plan read and the approved
 revision."""
-import ast
 import fnmatch
 import hashlib
 import os
@@ -19,7 +18,7 @@ from .store import drift_update, load_drift
 
 
 NOTES_CAP_CHARS = 4000
-POINTER_CAP_CHARS = 60_000      # code inlined per Notes: pointer (D4)
+POINTER_CAP_CHARS = 60_000      # text inlined per quoted file (ticket notes, plan, design)
 
 
 DIFF_CONTROL = {"&&", "||", "|", ";", "&", "(", ")", "|&", ";;"}
@@ -171,75 +170,6 @@ def ticket_notes(repo, plan_rel):
     return text
 
 
-def pointer_definition(path, text, lines, name):
-    """The lines of `name` in a source file: Python via ast; otherwise from the line defining `name` to the next
-    line at its indentation or less. [] when nothing defines it."""
-    if path.suffix.lower() == ".py":
-        try:
-            tree = ast.parse(text)
-        except (SyntaxError, ValueError):
-            tree = None
-        if tree is not None:
-            for node in ast.walk(tree):
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name == name:
-                    end = getattr(node, "end_lineno", None) or node.lineno
-                    return lines[node.lineno - 1:end]
-            return []
-    escaped = re.escape(name)
-    head = re.compile(r"^\s*(?:(?:export|pub(?:\([^)]*\))?|static|async|default|unsafe|extern)\s+)*(?:(?:def|class|function|func|fn|sub|proc|method|"
-                      r"interface|struct|enum|type)\s+(?:\([^)]*\)\s*)?\*?" + escaped + r"\b|(?:const|var|let)\s+"
-                      + escaped + r"\s*[=:])")
-    other = re.compile(r"^\s*(?:[\w$.\[\]<>*&:]+\s+)*`?" + escaped + r"`?\s*[\(=:]")
-    called = re.compile(r"\b" + escaped + r"\s*[\(=:]")
-    keyword = [i for i, line in enumerate(lines) if head.match(line) and called.search(line)]
-    loose = [i for i, line in enumerate(lines) if called.search(line) and (other.match(line) or line.lstrip().startswith(name))
-             and not re.match(r"\s*(?:return|if|elif|while|for|await|yield|throw|raise|else)\b", line)]
-    for i in (keyword or loose)[:1]:
-        line = lines[i]
-        indent = len(line) - len(line.lstrip())
-        end = i + 1
-        while end < len(lines):
-            nxt = lines[end]
-            if nxt.strip() and len(nxt) - len(nxt.lstrip()) <= indent:
-                break
-            end += 1
-        return lines[i:end]
-    return []
-
-
-def notes_pointer_text(repo, spec):
-    """The current code a Notes pointer names, or '' when it resolves to nothing (`path:name` / `path:a-b`)."""
-    path_text, sep, target = spec.rpartition(":")
-    if not sep or not path_text or not target:
-        return ""
-    rng = re.fullmatch(r"(\d+)-(\d+)", target)
-    try:
-        path = (Path(repo) / path_text).resolve()
-        path.relative_to(Path(repo).resolve())
-    except (OSError, ValueError):
-        return ""
-    if not path.is_file():
-        return ""
-    try:
-        text = path.read_text(errors="replace")
-    except (OSError, ValueError):
-        return ""
-    lines = text.splitlines()
-    if rng:
-        a, b = int(rng.group(1)), int(rng.group(2))
-        if a < 1 or b < a or a > len(lines):
-            return ""
-        body = lines[a - 1:b]
-    else:
-        body = pointer_definition(path, text, lines, target)
-    code = "\n".join(body).strip("\n")
-    if not code.strip():
-        return ""
-    if len(code) > POINTER_CAP_CHARS:
-        code = code[:POINTER_CAP_CHARS] + f"\n[pointer truncated at {POINTER_CAP_CHARS} characters]"
-    return code
-
-
 def record_found_notes(repo, plan_rel, log_path):
     """Append this run's `FOUND:` lines (ANSI stripped) to the plan's notes file, once each. Returns lines added."""
     if not plan_rel or not Path(log_path).is_file():
@@ -330,7 +260,7 @@ def keep_approval(repo, plan_rel, text):
     """Record the plan text as a revision of its own that keeps the APPROVE of the ticket's newest approved revision,
     when no revision holds the text but it has that revision's approval key (plan.approval_key), read from that
     revision's plan read while the read still holds what its APPROVE covered: an edit outside the ticket record, the
-    Test plan and the phases' requirements needs no new verdict. The new revision gets its plan read,
+    grading files and the phases' requirements needs no new verdict. The new revision gets its plan read,
     becomes the newest approved one and names in `kept` the verified revision that the report diffs it against. The
     readers of the plan's approval (the run gate, --phases and --report) call it first."""
     root = runs_root(repo, make=False)
@@ -431,7 +361,7 @@ def cmd_plan_verdict(args):
             entry["revisions"].append(rev)
         entry["last_approved"] = rev["n"]
     print(f"plan verdict APPROVE recorded: revision {rev['n']} of ticket {tid[:8]} ({plan_rel}); plan read {read} "
-          "(a later edit of the ticket record, the Test plan or a phase's requirements needs a new verdict)")
+          "(a later edit of the ticket record, the grading files or a phase's requirements needs a new verdict)")
     return 0
 
 

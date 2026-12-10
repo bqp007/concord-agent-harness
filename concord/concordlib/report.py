@@ -419,8 +419,8 @@ def edits_section(root, entry):
 
 
 def cmd_report(args):
-    """--report: write <runs root>/reports/REPORT_<ticket>-<ticket id>.md from recorded data (phases, the plan's Test
-    plan, test lines, the routes, reviews, open items, time, concurrency). The phases and the Test plan come from the
+    """--report: write <runs root>/reports/REPORT_<ticket>-<ticket id>.md from recorded data (phases, test lines,
+    the routes, reviews, open items, time, concurrency). The phases come from the
     ticket's current approved revision (the one the plan on disk holds, else the newest); the open questions (outside
     the approval) from the plan on disk."""
     repo = repo_root(args.repo or os.getcwd())
@@ -444,7 +444,6 @@ def cmd_report(args):
     lines += ["## Overrides", ""] + report_overrides(repo, root, runs, changed, accounts) + [""]
     lines += edits_section(root, entry)
     lines += phases_section(root, approved, runs, changed) + coverage_section(judged, accounts)
-    lines += ["", "## Test plan", ""] + (plan_section(approved, "Test plan", fences=True) or ["none in the plan"])
     lines += test_lines_section(repo, entry.get("base") or "HEAD", plan_rel, approved)
     lines += routes_section(root, tid, plan_rel)
 

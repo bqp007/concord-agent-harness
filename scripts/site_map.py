@@ -137,9 +137,8 @@ NODES = [
          never="Has the planner check its own plan, or lets owner words stand in for a new verdict after an edit."),
     dict(id="lean-testing", kind="skill", title="lean-testing", sub="The check that catches",
          file=f"{ADAPTER}/skills/lean-testing/SKILL.md",
-         reads="principles.md, before a Test plan, a failing test, a test review or a consolidation pass.",
-         writes="One line per behavior or test; in a Concord plan, the Test plan rows (KEEP, EXTEND, MERGE, "
-                "REPLACE, DELETE or ADD).",
+         reads="principles.md, before a plan's tests, a failing test, a test review or a consolidation pass.",
+         writes="One line per behavior or test.",
          never="Lets an implementer edit tests, or removes a test without naming the one that keeps its coverage."),
     dict(id="review-change", kind="skill", title="review-change", sub="Findings on any change",
          file=f"{ADAPTER}/skills/review-change/SKILL.md",
@@ -154,6 +153,11 @@ NODES = [
          reads="The plan read named by its hash, and the code the plan touches.",
          writes="One VERDICT block: APPROVE or REVISE, with CUT, MERGE and FIX items, CONFLICTS and PLAN_GAPS.",
          never="Runs commands, edits files, or raises again an item the planner rejected with an owner decision."),
+    dict(id="tester", kind="writer", title="tester", sub="Writes the plan's tests",
+         file=f"{ADAPTER}/agents/tester.md",
+         reads="The approved plan's ticket record and each part's Interfaces: and Files:, never its design.",
+         writes="The end-to-end and boundary tests in its phase's Files:, each failing on the current code.",
+         never="Reads the plan's reasoning or an implementation, or writes a file its phase does not list."),
     dict(id="implementer", kind="writer", title="implementer", sub="Writes one phase",
          file=f"{ADAPTER}/agents/implementer.md",
          reads="CONTRACT.md, then the approved plan revision its task names, never the plan file on disk.",
@@ -253,7 +257,7 @@ NODES = [
          source="concord/concord.py", flags=["--report"], cmd=["--report"],
          detail="Writes the test report once every run of the plan has a verdict. It opens with the overrides "
                 "(forced PASS, PASS with no acceptance command, skipped red runs, owner words and their use, "
-                "waivers, files reviewed below their risk), then each phase with who wrote it, the plan revision, the graded candidate and its review, the Test plan, "
+                "waivers, files reviewed below their risk), then each phase with who wrote it, the plan revision, the graded candidate and its review, "
                 "each PR finding's outcome, the open items and the time from the first run's start to the last run's "
                 "end. It is a status export, not a check that every phase passed.",
          never="Writes while a run of the plan is open or has no verdict (exit 2)."),
@@ -261,7 +265,7 @@ NODES = [
          source="concord/concord.py", flags=["--lint"], cmd=["--lint"],
          detail="A read-only pre-flight of a phase that makes no model call: ACCEPTANCE CONFLICT lines for a check "
                 "that fails on correct work, and PLAN LINT lines for a missing or unfenced ## Ticket, a default "
-                "with no Source: and a Test plan row with no Source. It writes the plan's approval-relevant text "
+                "with no Source:. It writes the plan's approval-relevant text "
                 "to a plan read named by its hash and prints PLAN-READ: <path>."),
     dict(id="plan-verdict", kind="step", title="--plan-verdict", sub="Records the APPROVE",
          source="concord/concord.py", flags=["--plan-verdict"], cmd=["--plan-verdict"],
@@ -329,9 +333,9 @@ NODES = [
     # --- files and records ---------------------------------------------------------------------------------------
     dict(id="plan-file", kind="file", title="PLAN_<ticket>.md", sub="The plan you approve",
          source="concord/PLAN_TEMPLATE.md",
-         detail="One page at the repository root, kept out of git: Done when, Design, Test plan, open questions "
-                "and, per phase, Executor:, Risk:, Files:, Follow-through:, Purpose: and the acceptance "
-                "commands. The verifier's APPROVE binds to its approval-relevant text: an edit outside the prose "
+         detail="One page at the repository root, kept out of git: Done when, Design, open questions, an "
+                "Expect phase for the tester, one phase per part (Executor:, Risk:, Files:, Follow-through:, "
+                "Purpose:, Interfaces: and the acceptance commands) and a Join phase. The verifier's APPROVE binds to its approval-relevant text: an edit outside the prose "
                 "of ## Open questions, ## Handoff and ## Passes needs a new verdict."),
     dict(id="plan-read", kind="file", title="plan read", sub="plan-reads/<hash>.md",
          source="concord/concord.py",
@@ -361,7 +365,7 @@ NODES = [
     dict(id="report-file", kind="file", title="test report", sub="REPORT_<ticket>-<id>.md",
          source="concord/concord.py",
          detail="The report --report writes in the runs root, for your acceptance test: overrides first, then the "
-                "phases, the Test plan, the reviews and each finding's outcome, the open items and the time the "
+                "phases, the reviews and each finding's outcome, the open items and the time the "
                 "runs took."),
     dict(id="repo-notes", kind="file", title="repo notes", sub="repo-notes/<repo>.md",
          source="concord/repo-notes/README.md",
@@ -493,7 +497,8 @@ AUTO_VIEWS = {
         right=[("It runs, in order", [("wt", "runs"), ("begin-end", "runs"),
                                       ("executor-run", "runs"), ("check", "runs"), ("report", "runs")])],
         far=("Who writes, what is kept, what refuses",
-             [("begin-end", "planning-session", "names"), ("begin-end", "implementer", "names"),
+             [("begin-end", "planning-session", "names"), ("begin-end", "tester", "names"),
+              ("begin-end", "implementer", "names"),
               ("begin-end", "implementer-opus48", "names"), ("executor-run", "executor", "names"),
               ("check", "exit-7", "runs"),
               ("report", "report-file", "writes")])),
@@ -525,7 +530,7 @@ AUTO_VIEWS = {
     "lean-testing": dict(
         left=[("Loaded by", [("run", "by"), ("plan", "by"), ("plan-verifier", "by")]),
               ("It reads", [("principles", "reads")])],
-        right=[("It feeds the Test plan of", [("plan-file", "writes")])]),
+        right=[("It guides the tests of", [("plan-file", "writes")])]),
     "review-change": dict(
         left=[("Loaded by", [("run", "by")]), ("It reads", [("review-md", "reads"), ("gate-md", "reads")])],
         right=[("It names", [("reviewer-opus55", "names")]), ("It runs", [("review", "runs"), ("pr-status", "runs")])],

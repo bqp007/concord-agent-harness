@@ -333,10 +333,10 @@ die_open(){ FAKE_ACTIONS="$3; : > '$T/$2'; sleep 30" $DP 1 --plan PLAN_T.md --vi
     case $d in *-p1|*-p1-[0-9]*) [ -f "$1/.git/concord/$d/report.md" ] || { DIED=$d; break; } ;; esac; done
   local grp; grp=$(mj "$1/.git/concord/$DIED/launch.json" 'm["harness_group"]')
   kill -KILL "$pid"; wait "$pid" 2> /dev/null; kill -KILL -- "-$grp" 2> /dev/null; }
-# 11. An attempt dies after it rewrote check.sh, the grading script its acceptance runs (a Test plan Home), outside its Files, so that it passes;
+# 11. An attempt dies after it rewrote check.sh, the grading script its acceptance runs (a tester phase's file), outside its Files, so that it passes;
 #     --abort records the change as observed at recovery. The retry runs (a red run that passes only warns), and its
 #     PASS is refused: a grading file differs from the phase base outside the phase's write scope.
-PB12="$T/pb12"; phrepo "$PB12" '# Plan\n## Test plan\n| Behavior | Existing tests | Action | Home |\n|---|---|---|---|\n| a | check | KEEP | check.sh |\n## Phase 1 - x\nExecutor: deepseek-flash\nFiles: a.py\nAcceptance:\n- `sh check.sh`\n' a.py 'x = 1\n' check.sh 'grep -q y a.py\n'
+PB12="$T/pb12"; phrepo "$PB12" '# Plan\n## Phase 1 - x\nExecutor: deepseek-flash\nFiles: a.py\nAcceptance:\n- `sh check.sh`\n\n## Phase 9 - Expect\nExecutor: tester\nFiles: check.sh\n' a.py 'x = 1\n' check.sh 'grep -q y a.py\n'
 die_open "$PB12" m1.edited "printf 'exit 0\n' > check.sh"; M1=$DIED
 $DP --abort "$M1" --repo "$PB12" > "$T/m1a.txt" 2>&1 || setup_failed "--abort" "$T/m1a.txt"
 FAKE_ACTIONS=true $DP 1 --plan PLAN_T.md --via qwen --model fake/m --repo "$PB12" > "$T/m2.txt" 2>&1; R12=$?
