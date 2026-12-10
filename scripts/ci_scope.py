@@ -42,8 +42,8 @@ MODULE_SUITES = {
 # A change to one of these feeds most suites: base, records, store, tree, the run state and the verdict rules.
 SHARED_MODULES = {"base", "records", "store", "tree", "plan", "gates", "runs", "rules"}
 
-# run_all.sh splits these suites into parts (run_all.sh:18-25), so a change to one of their files runs all.
-SPLIT_SUITES = {"prgate", "papers", "worktree", "delta", "guards"}
+# run_all.sh splits these suites into parts (run_all.sh:18-27), so a change to one of their files runs all.
+SPLIT_SUITES = {"prgate", "papers", "worktree", "delta", "guards", "review_coverage", "run_lifecycle"}
 
 
 def suite_command(name):

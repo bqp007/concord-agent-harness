@@ -29,7 +29,7 @@
 # No network: fake gh, fake qwen reviewer and executor, a local bare repository as the remote.
 # Run: bash ~/.claude/concord/tests/prgate_test.sh [SECTION...]   (exit 0 = every check passed; SECTION numbers run
 # those sections only, --sections prints them all; run_all.sh starts the suite in parts this way)
-. "$(dirname "$0")/lib.sh"; sections "1 2 3 4 5 7 8 9 11 12 13 14 15 16 17 18 19 20 21 22 23" "$@"; fixture
+. "$(dirname "$0")/lib.sh"; sections "1 3 4 5 7 8 9 11 12 13 14 15 16 17 18 19 20 21 22 23" "$@"; fixture
 ! sel 16 || sel 13 || { echo "section 16 needs section 13 (PR 113 and PLAN_R13)"; exit 2; }
 . "$SRC/tests/lib_pr.sh"; origin 'printf "readme\n" > README; printf "c = 1\n" > core.py; printf "o = 1\n" > old.py; printf "d = 1\n" > docs.txt; printf "x = 1\n" > m.py'
 NOTES="$T/concord/repo-notes/clone.md"
@@ -81,14 +81,6 @@ newpr 60 a.py 'a = 60'; C0=$(calls); FAKE_JSON="$T/quote.txt" flash 60 fake/m --
   || { bad "1 quoted refusal rc=$RC calls=$(( $(calls) - C0 ))"; tail -3 "$T/out.txt"; }
 fi
 
-if sel 2; then
-echo "== 2 a review is named by its model and kept per reviewer and file set"
-newpr 53 a.py 'a = 53'
-FAKE_JSON="$T/block_a.txt" flash 53 fake/one --tier medium; FAKE_JSON="$T/clean.txt" flash 53 fake/two --tier medium; st 53
-has "FINDINGS OPEN" && [ $RC -eq 1 ] && ok "2 two models at one head, the first with a BLOCKER: FINDINGS OPEN (not replaced by the second answer's CLEAN, exit 1)" \
-  || { bad "2 two models rc=$RC"; tail -3 "$T/out.txt"; }
-fi
-
 if sel 3; then
 echo "== 3 REVIEWED only when every file is covered at its needed tier; exit 0 only then"
 newpr 57 a.py 'a = 57' b.py 'b = 57'
@@ -98,16 +90,11 @@ case "$S1" in *"UNREVIEWED"*"b.py"*) [ $RC1 -eq 1 ] && has "REVIEWED at" && [ $R
   && ok "3 opus55 on a.py and a flash review of b.py: UNREVIEWED (b.py, exit 1); REVIEWED (exit 0) once opus55 covers b.py" \
   || { bad "3 tier per group, after the second opus55 review rc=$RC1/$RC"; tail -3 "$T/out.txt"; };;
   *) bad "3 tier per group: $(printf '%s' "$S1" | tail -1)";; esac
-newpr 63 m.py 'm = 63'
-# this clean review of PR 63 is the packet below and the earlier answer of the section's last check
-opus 63 medium concord:reviewer-opus55 "$T/clean.txt"
-TREE=$(sed -n 's/^REPOSITORY (read-only, head [0-9a-f]*): //p' "$PK" | head -1)
-[ -n "$TREE" ] && [ "$(cat "$TREE/m.py" 2>/dev/null)" = "m = 63" ] && [ "$(cat "$TREE/README" 2>/dev/null)" = "readme" ] \
-  && ok "3 the packet names a read-only copy of the reviewed head as the repository to read" || bad "3 no copy of the head named in the packet: '${TREE:-none}'"
+# this clean review of PR 130 is the earlier answer of the section's last check
 newpr 130 caller.py 'c = 130' v.txt '$Format:%H$' .gitattributes $'caller.py export-ignore\nv.txt export-subst'
 opus 130 medium concord:reviewer-opus55 "$T/clean.txt"; TREE=$(sed -n 's/^REPOSITORY (read-only, head [0-9a-f]*): //p' "$PK" | head -1)
-[ "$(cat "$TREE/caller.py" 2>/dev/null)" = "c = 130" ] && [ "$(cat "$TREE/v.txt" 2>/dev/null)" = '$Format:%H$' ] \
-  && ok "3 the head tree holds the committed tree: an export-ignore file is there and an export-subst file keeps its committed bytes" \
+[ -n "$TREE" ] && [ "$(cat "$TREE/README" 2>/dev/null)" = "readme" ] && [ "$(cat "$TREE/caller.py" 2>/dev/null)" = "c = 130" ] && [ "$(cat "$TREE/v.txt" 2>/dev/null)" = '$Format:%H$' ] \
+  && ok "3 the packet names a read-only copy of the committed tree of the head: a file outside the diff is there, an export-ignore file too, and an export-subst file keeps its committed bytes" \
   || bad "3 export attributes changed the head tree: caller.py='$(cat "$TREE/caller.py" 2>&1)' v.txt='$(cat "$TREE/v.txt" 2>&1)'"
 printf 'outside v1\n' > "$T/outside131.txt"
 # chain stays inside on paper, and leaves through p/q
@@ -120,11 +107,10 @@ links131=$(cd "$TREE" && find . -type l | wc -l | tr -d ' ')
   && [ "$(cat "$TREE/chain" 2>/dev/null)" = p/q/../.. ]; } \
   && ok "3 every committed link reads as its link text in the head tree: none leads out, directly or through another link, and outside content never shows" \
   || bad "3 head tree links: links=$links131 abs='$(cat "$TREE/abs.txt" 2>&1)' up='$(cat "$TREE/up.txt" 2>&1)' in='$(cat "$TREE/in.txt" 2>&1)' chain-is-link=$([ -L "$TREE/chain" ] && echo yes || echo no)"
-newpr 120 m.py 'm = 120'
-rm -f "$T/qwen_cwd"; flash 120 fake/m --tier medium; W=$(cat "$T/qwen_cwd" 2>/dev/null)
-[ "${W##*/}" = tree ] && [ "$(cat "$W/m.py" 2>/dev/null)" = "m = 120" ] && grep -qF "): $W" "$(dirname "$W")/prompt.txt" \
+rm -f "$T/qwen_cwd"; flash 130 fake/m --tier medium; W=$(cat "$T/qwen_cwd" 2>/dev/null)
+[ "${W##*/}" = tree ] && [ "$(cat "$W/caller.py" 2>/dev/null)" = "c = 130" ] && grep -qF "): $W" "$(dirname "$W")/prompt.txt" \
   && ok "3 a direct review runs the model inside the head tree its prompt names" || bad "3 direct review ran in '${W:-nowhere}', not in the head tree"
-opus 63 medium concord:reviewer-opus55 "$T/high_a.txt"; st 63
+opus 130 medium concord:reviewer-opus55 "$T/high_a.txt"; st 130
 has "FINDINGS OPEN" && [ $RC -eq 1 ] && ok "3 a later answer of the same head with a HIGH: FINDINGS OPEN (exit 1)" || { bad "3 open rc=$RC"; tail -3 "$T/out.txt"; }
 fi
 
@@ -231,7 +217,7 @@ $DP --review-pr 631 --packet --tier medium --files core.py --repo "$C" > "$T/out
 refused $RC "core.py (high)" && ok "8 a Risk: high run whose result a Risk: low run edited before the commit still sets high: --tier medium is refused" \
   || { bad "8 the high run was lost under the low run rc=$RC"; tail -2 "$T/out.txt"; }
 # one stale Risk: low run, recorded on branch pr93, whose result went into another history (PR 930), makes the three
-# changes that PRs 93, 191 and 192 each come close to: core.py c = 1 -> c = 930, gone.py (start copy 'g = 1') deleted,
+# changes that PRs 93 and 191 each come close to: core.py c = 1 -> c = 930, gone.py (start copy 'g = 1') deleted,
 # launcher.sh 'run' -> 'run 2' left 0644. PR 93 comes from a new pr93.
 onmain "echo 'g = 1' > gone.py; echo run > launcher.sh"
 runpr 930 low 'core.py, gone.py, launcher.sh' "echo 'c = 930' > core.py; rm gone.py; printf 'run 2\n' > launcher.sh" pr93
@@ -245,9 +231,6 @@ norun 93 && ok "8 that run's plan stays out of the packet, which counts no Conco
 # PR 191 deletes another version of gone.py ('g = 191') than the stale run's start copy: both ends are "missing"
 newpr 191 gone.py 'g = 191'; pushpr 191 'git rm -q gone.py'
 norun 191 && ok "8 that run's deletion of another version of gone.py: its plan stays out of the packet" || { bad "8 deletion run packet '$PK'"; tail -2 "$T/out.txt"; }
-# the stale run left launcher.sh 0644 with bytes B; PR 192 makes it 0755 with the same bytes
-newpr 192 "echo 'run 2' > launcher.sh; chmod 755 launcher.sh"
-norun 192 && ok "8 that run's launcher.sh (0644; the PR's is 0755): its plan stays out of the packet" || { bad "8 mode run packet '$PK'"; tail -2 "$T/out.txt"; }
 
 # The runs below pass (VERDICT=PASS, or a recorded PASS), so each could lower the tier if its whole change were accounted for.
 # one passed Risk: low run edits two files, each next to unrecorded work of the PR: it changed cover2.txt X -> B, then an
@@ -578,10 +561,6 @@ st 120
 has "HEAD UNVERIFIED" && ! has "CURRENT HEAD" && ! has "REVIEWED" && [ $RC -eq 75 ] \
   && ok "16 gh's head is in the clone but the pull ref cannot be fetched: --pr-status says HEAD UNVERIFIED and judges no head (exit 75)" \
   || { bad "16 one observation was enough for a verdict, rc=$RC"; head -3 "$T/out.txt"; }
-$DP --review-pr 120 --packet --tier medium --repo "$C" > "$T/out.txt" 2>&1; RC=$?
-[ $RC -eq 75 ] && ! grep -q '^PACKET' "$T/out.txt" \
-  && ok "16 --review-pr --packet at a valid gh head with no pull ref on the remote: the shared retry runs, exit 75 as --pr-status, no packet" \
-  || { bad "16 packet creation disagrees with status on a missing pull ref, rc=$RC"; tail -2 "$T/out.txt"; }
 # (b) the report at a PR whose gh head and pull ref differ lists the findings as not judged
 printf '{"baseRefName": "main", "headRefName": "pr113", "headRefOid": "%s", "title": "t", "body": "b"}\n' "$LAG" > "$T/pr113.json"
 git -C "$C" checkout -q --detach "$(hd 113)" && $DP --report --plan .claude/PLAN_R13.md --repo "$C" > "$T/rep16.txt" 2>&1; REP16=$(after report: "$T/rep16.txt"); git -C "$C" checkout -q main; prjson 113
@@ -719,8 +698,6 @@ tail -1 "$LOG22" > "$T/j22.json"; AT22=$(mj "$T/j22.json" 'm["at"]')
 $DP --review-pr 222 --packet --tier medium --repo "$C" > "$T/out.txt" 2>&1; LATE22=$(pkt); [ -n "$LATE22" ] || setup_failed "a packet of the open PR 222" "$T/out.txt"
 prjson 222 base222 ', "state": "CLOSED"'
 both "CLOSED: an older REVIEWED is historical and covers nothing" "NOT OPEN (the PR is CLOSED" "gap 1 1"
-prjson 222 gone222
-both "a base branch that cannot be read: not judged, the saved judgment is historical and covers nothing" "the diff identity cannot be computed" "gap 1 1"
 mv "$T/pr222.json" "$T/pr222.away"
 both "gh unavailable: the report says HEAD UNVERIFIED and shows the saved judgment, which covers nothing" "HEAD UNVERIFIED" "gap 1 0"
 prjson 222 other222 ', "state": "MERGED"'

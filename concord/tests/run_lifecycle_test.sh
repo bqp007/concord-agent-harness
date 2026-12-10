@@ -40,13 +40,12 @@ sys.exit(0 if any(x.get("run") == sys.argv[2] for x in h) else 1)' "$R/.git/conc
 conf
 
 if sel A; then echo "== A. a PASS with no acceptance command, and a session PASS with no change, are listed under Overrides"
-newrepo a1 "$(phase 1 '')"
-begin 1; A1=$(bid); printf 'x = 2\n' > "$R/a.py"; $DP --end "$A1" --repo "$R" > /dev/null 2>&1; verdict "$A1" PASS; RC=$?; report
-[ $RC -eq 0 ] && over "$A1" "no acceptance command" \
+newrepo a "$(phase 1 '')\n$(phase 2 'Acceptance:\n- `true`')"
+begin 1; A1=$(bid); printf 'x = 2\n' > "$R/a.py"; $DP --end "$A1" --repo "$R" > /dev/null 2>&1; verdict "$A1" PASS; RC1=$?
+begin 2; A2=$(bid); $DP --end "$A2" --repo "$R" > /dev/null 2>&1; verdict "$A2" PASS; RC=$?; report
+[ $RC1 -eq 0 ] && over "$A1" "no acceptance command" \
   && ok "A PASS of a phase with no acceptance command is recorded (exit 0) and listed under Overrides" \
-  || { bad "A no acceptance: verdict rc=$RC"; overrides; }
-newrepo a2 "$(phase 1 'Acceptance:\n- `true`')"
-begin 1; A2=$(bid); $DP --end "$A2" --repo "$R" > /dev/null 2>&1; verdict "$A2" PASS; RC=$?; report
+  || { bad "A no acceptance: verdict rc=$RC1"; overrides; }
 [ $RC -eq 0 ] && over "$A2" "no change" \
   && ok "A a session PASS whose candidate is its start tree is recorded and listed under Overrides" \
   || { bad "A no change: verdict rc=$RC"; overrides; }
@@ -74,15 +73,14 @@ fi
 if sel C; then echo "== C. --abort and a SIGTERM stop a live executor before its lock is released"
 newrepo c1 "$(phase 1 'Acceptance:\n- `grep -q late a.py`')"
 bgrun "$T/c1.pid"
-if waitfor "$T/c1.pid"; then CPID=$(cat "$T/c1.pid"); C1=$(ls -t "$RUNS" | grep -- '-p1$' | head -1)
+if waitfor "$T/c1.pid"; then CPID=$(cat "$T/c1.pid"); C1=$(ls -t "$RUNS" | grep -E -- '-p1(-[0-9]+)?$' | head -1)
   $DP --abort last --repo "$R" > "$T/out.txt" 2>&1; RC=$?; ALIVE=$(alive "$CPID" && echo yes || echo no); wait $DPID 2> /dev/null
   [ $RC -eq 0 ] && [ "$ALIVE" = no ] && ! holds "$C1" && [ -f "$RUNS/$C1/aborted" ] \
     && ok "C --abort of a live executor run stops the executor, then releases its lock and marks the run aborted" \
     || { bad "C --abort left the executor running: rc=$RC alive=$ALIVE"; cat "$T/out.txt"; }
 else bad "C setup: the executor did not start"; cat "$T/out.txt"; fi
-newrepo c2 "$(phase 1 'Acceptance:\n- `grep -q late a.py`')"
 bgrun "$T/c2.pid"
-if waitfor "$T/c2.pid"; then CPID=$(cat "$T/c2.pid"); C2=$(ls -t "$RUNS" | grep -- '-p1$' | head -1)
+if waitfor "$T/c2.pid"; then CPID=$(cat "$T/c2.pid"); C2=$(ls -t "$RUNS" | grep -E -- '-p1(-[0-9]+)?$' | grep -vx "${C1:-}" | head -1)
   kill -TERM $DPID; wait $DPID 2> /dev/null; sleep 0.5
   ! alive "$CPID" && ! holds "$C2" \
     && ok "C a SIGTERM to the dispatcher stops and reaps its executor and releases the lock" \
@@ -91,29 +89,26 @@ else bad "C setup: the executor did not start"; fi
 fi
 
 if sel D; then echo "== D. explicit run ids pass the run-selection rules; --end checks the run before it writes"
-newrepo d1 "$(phase 1 'Acceptance:\n- `grep -q r a.py`')"
+newrepo d "$(phase 1 'Acceptance:\n- `grep -q r a.py`')"
 run 1 --no-baseline; D1=$(rid); $DP --abort "$D1" --repo "$R" > "$T/out.txt" 2>&1; RC=$?
 [ $RC -eq 2 ] && [ ! -e "$RUNS/$D1/aborted" ] && has "$D1" \
   && ok "D --abort RUN of a reported run is refused (exit 2) and marks nothing, as --abort last skips it" \
   || { bad "D --abort of a reported run: rc=$RC aborted=$([ -e "$RUNS/$D1/aborted" ] && echo yes || echo no)"; cat "$T/out.txt"; }
-newrepo d2 "$(phase 1 'Acceptance:\n- `grep -q late a.py`')"
 bgrun "$T/d2.pid"
-if waitfor "$T/d2.pid"; then D2=$(ls -t "$RUNS" | grep -- '-p1$' | head -1); kill -KILL $DPID; wait $DPID 2> /dev/null
+if waitfor "$T/d2.pid"; then D2=$(ls -t "$RUNS" | grep -E -- '-p1(-[0-9]+)?$' | grep -vx "$D1" | head -1); kill -KILL $DPID; wait $DPID 2> /dev/null
   $DP --end "$D2" --repo "$R" > "$T/out.txt" 2>&1; RC=$?
   [ $RC -eq 2 ] && [ ! -e "$RUNS/$D2/report.md" ] && has "$D2" \
     && ok "D --end of an executor run whose dispatcher died is refused (exit 2) before any report is written" \
     || { bad "D --end of an executor run: rc=$RC report=$([ -e "$RUNS/$D2/report.md" ] && echo yes || echo no)"; cat "$T/out.txt"; }
-  $DP --abort "$D2" --repo "$R" > /dev/null 2>&1
+  $DP --abort "$D2" --repo "$R" > /dev/null 2>&1; kill -9 "$(cat "$T/d2.pid")" 2> /dev/null
 else bad "D setup: the executor did not start"; fi
-newrepo d3 "$(phase 1 'Acceptance:\n- `grep -q 2 a.py`')"
 git -C "$R" worktree add -q "$T/d3w" -b other > /dev/null 2>&1 || setup_failed "worktree"
 begin 1; D3=$(bid); printf 'x = 2\n' > "$R/a.py"; $DP --end "$D3" --repo "$T/d3w" > "$T/out.txt" 2>&1; RC=$?
 [ $RC -eq 2 ] && [ ! -e "$RUNS/$D3/report.md" ] && holds "$D3" && has "$D3" \
   && ok "D --end from another checkout of the repository is refused (exit 2): no report, the run keeps its lock" \
   || { bad "D --end from another checkout: rc=$RC"; cat "$T/out.txt"; }
-newrepo d4 "$(phase 1 'Acceptance:\n- `grep -q 2 a.py`')"
-begin 1; D4=$(bid); printf 'x = 2\n' > "$R/a.py"; rm -f "$R/.git/concord.lock"; $DP --end "$D4" --repo "$R" > "$T/out.txt" 2>&1; RC=$?
-[ $RC -eq 2 ] && [ ! -e "$RUNS/$D4/report.md" ] && has "$D4" \
+rm -f "$R/.git/concord.lock"; $DP --end "$D3" --repo "$R" > "$T/out.txt" 2>&1; RC=$?
+[ $RC -eq 2 ] && [ ! -e "$RUNS/$D3/report.md" ] && has "$D3" \
   && ok "D --end of a session run whose lock holder is gone is refused (exit 2) before any report is written" \
   || { bad "D --end without its holder: rc=$RC"; cat "$T/out.txt"; }
 fi
@@ -213,18 +208,15 @@ print([r.get("frontier_tokens_mode") for r in rows if r.get("run_id") == sys.arg
 fi
 
 if sel L; then echo "== L. skipped red runs are Overrides; counts follow the expected result"
-newrepo l1 "$(phase 1 'Acceptance:\n- `grep -q r a.py`' 'Baseline: skip\n')"
-run 1; L1=$(rid); verdict "$L1" FAIL --cause EXECUTOR; report
+newrepo l "$(phase 1 'Acceptance:\n- `python3 red.py` (fails until phase 2)' 'Baseline: skip\n')\n$(phase 2 'Acceptance:\n- `grep -q r a.py`' 'Baseline: skip\n')\n$(phase 3 'Acceptance:\n- `grep -q r a.py`')"
+printf 'import sys\nsys.exit(1)\n' > "$R/red.py"; ( cd "$R" && git add red.py && git commit -qm red ) || setup_failed "red"
+run 1; L4=$(rid); cp "$T/out.txt" "$T/l4.txt"; verdict "$L4" PASS --note "red.py fails until phase 2"
+run 2; L1=$(rid); verdict "$L1" FAIL --cause EXECUTOR
+conf "baseline = no"; run 3; L2=$(rid); verdict "$L2" FAIL --cause EXECUTOR; report; conf
 over "$L1" "Baseline: skip" \
   && ok "L a phase with Baseline: skip is listed under Overrides" || { bad "L Baseline: skip"; overrides; }
-conf "baseline = no"
-newrepo l2 "$(phase 1 'Acceptance:\n- `grep -q r a.py`')"
-run 1; L2=$(rid); verdict "$L2" FAIL --cause EXECUTOR; report; conf
 over "$L2" "baseline = no" \
   && ok "L baseline = no in executors.conf is listed under Overrides" || { bad "L baseline = no"; overrides; }
-newrepo l4 "$(phase 1 'Acceptance:\n- `python3 red.py` (fails until phase 2)' 'Baseline: skip\n')"
-printf 'import sys\nsys.exit(1)\n' > "$R/red.py"; ( cd "$R" && git add red.py && git commit -qm red ) || setup_failed "red"
-run 1; L4=$(rid); cp "$T/out.txt" "$T/l4.txt"; verdict "$L4" PASS --note "red.py fails until phase 2"; report
 grep -qF "acceptance after run: 1/1 as expected" "$T/l4.txt" && row 1 | grep -qE '^\| 1 \| [^|]+ \| 1 \| PASS \| 1/1 as expected \|' \
   && ok "L an expected-red command that fails as expected counts as an expected result in the run report and the test report" \
   || { bad "L expected-red count"; grep -i "after run" "$T/l4.txt"; row 1; }

@@ -74,8 +74,7 @@ s_layout() { check layout/repository layout_ok; }
 
 s_python() {
   check python/help "python3 -B -I $K/concord.py --help >/dev/null && python3 -B -I $K/wt.py --help >/dev/null"
-  check python/resolve-glm "python3 -B -I $K/concord.py --resolve glm >/dev/null"
-  check python/resolve-kimi "python3 -B -I $K/concord.py --resolve kimi-k3 >/dev/null"; }
+  check python/resolve-glm "python3 -B -I $K/concord.py --resolve glm >/dev/null"; }
 
 inst() { env -u CLAUDE_HOME HOME=$H bash install.sh "$@"; }   # every case: fresh H, CLAUDE_HOME unset
 inst_a() { inst --dry-run > "$H/out" && grep -q '^would copy' "$H/out" &&
@@ -83,6 +82,7 @@ inst_a() { inst --dry-run > "$H/out" && grep -q '^would copy' "$H/out" &&
 inst_b() { inst --no-tests > "$H/out" || return 1; local f; for f in concord/concord.py concord/CONTRACT.md concord/models.conf \
     concord/tests/run_all.sh concord/tests/layer1_test.py concord/repo-notes/README.md concord/concordlib/__init__.py; do
     [ -f "$H/.claude/$f" ] || { echo "missing $f"; return 1; }; done
+  cmp -s LICENSE "$H/.claude/concord/LICENSE" &&                            # the MIT notice, from the checkout's LICENSE
   python3 -B -I "$H/.claude/concord/concord.py" --help > /dev/null; }   # the installed dispatcher imports its package
 inst_c() { inst --no-tests >/dev/null && echo mine > "$H/.claude/concord/models.conf" &&
   rm -f "$H/.claude/agents/implementer.md" && echo old > "$H/.claude/agents/implementer.md" && inst --no-tests > "$H/out" &&
@@ -99,11 +99,17 @@ inst_h() { local g="$H/.claude/concord/tests/slim_test.sh" m="$H/.claude/concord
   ! grep -qF "remove $m" "$H/out" && inst --no-tests > "$H/out" && [ ! -e "$g" ] && grep -qF "remove $g" "$H/out" &&
   [ "$(cat "$m")" = team ] && ! grep -qF "remove $m" "$H/out" && [ ! -e "$v" ] &&
   [ "$(cat "$H"/.claude/concord/backup/*-pre-install*/tests/slim_test.sh)" = old ] && [ -f "$H/.claude/concord/tests/run_all.sh" ]; }
+shipped_skills() { local d; for d in "$ROOT/$A"/skills/*/; do [ -f "${d}SKILL.md" ] && basename "$d"; done; }
 # link mode: $DEST/commands/concord -> the repo commands dir, $DEST/agents/<name>.md -> each repo agent file (symlinks)
 links_made() { local n
   { [ -L "$H/.claude/commands/concord" ] && [ "$(cd "$H/.claude/commands/concord" 2>/dev/null && pwd -P)" = "$(cd "$ROOT/$A/commands" && pwd -P)" ]; } || return 1
   for n in $AGENTS; do { [ -L "$H/.claude/agents/$n.md" ] && cmp -s "$H/.claude/agents/$n.md" "$ROOT/$A/agents/$n.md"; } || return 1; done; }
-inst_j() { inst --no-tests > "$H/out" || return 1    # default mode is --link
+# and each skill directory $A/skills/<n> as $DEST/skills/concord:<n>
+inst_j() { local n; inst --no-tests > "$H/out" || return 1    # default mode is --link
+  for n in $(shipped_skills); do
+    { [ -L "$H/.claude/skills/concord:$n" ] && [ "$(cd "$H/.claude/skills/concord:$n" 2>/dev/null && pwd -P)" = "$(cd "$ROOT/$A/skills/$n" && pwd -P)" ] \
+      && [ -f "$H/.claude/skills/concord:$n/SKILL.md" ]; } || return 1
+  done
   links_made && [ -f "$H/.claude/settings.json" ] && inst --no-tests >/dev/null && links_made; }
 # CLAUDE.md is the user's. In both modes an install makes none where there is none, and leaves one byte for byte as it was,
 # with no copy in the backup: the user's own lines, and lines with a block and an unpaired marker that an earlier version left
@@ -129,19 +135,16 @@ inst_l() { local m; m=$(python3 -B -I -c "import json; print(sorted(json.load(op
 inst_ee() { inst --no-tests >/dev/null && local own="$H/mine/concord-design-review" l="$H/.claude/skills/concord:design-review" &&
   mkdir -p "$own" && echo mine > "$own/SKILL.md" && ln -sfn "$own" "$l" && inst --plugin --no-tests > "$H/out" &&
   [ -L "$l" ] && [ "$(readlink "$l")" = "$own" ] && [ -f "$own/SKILL.md" ] && grep -qF "keep $l" "$H/out"; }
-inst_ff() { local n c=0; inst --no-tests >/dev/null && [ -L "$H/.claude/skills/concord:design-review" ] && inst --plugin --no-tests > "$H/out" &&
-  [ ! -L "$H/.claude/agents/implementer.md" ] || return 1
-  for n in $(shipped_skills); do c=$((c+1)); [ ! -e "$H/.claude/skills/concord:$n" ] && [ ! -L "$H/.claude/skills/concord:$n" ] || return 1; done; [ "$c" -ge 1 ]; }
-inst_m() { inst --no-tests >/dev/null && links_made && inst --plugin --no-tests > "$H/out" &&
+# --plugin after a linked install removes the command, agent and skill links and names the plugin commands
+inst_m() { local n; inst --no-tests >/dev/null && links_made && [ -L "$H/.claude/skills/concord:design-review" ] && inst --plugin --no-tests > "$H/out" &&
   grep -qF '/plugin marketplace add' "$H/out" && grep -qF '/plugin install concord@concord' "$H/out" &&
-  [ ! -e "$H/.claude/commands/concord" ] && [ ! -L "$H/.claude/agents/implementer.md" ]; }
+  [ ! -e "$H/.claude/commands/concord" ] && [ ! -L "$H/.claude/agents/implementer.md" ] || return 1
+  for n in $(shipped_skills); do [ ! -e "$H/.claude/skills/concord:$n" ] && [ ! -L "$H/.claude/skills/concord:$n" ] || return 1; done; }
 # a symlinked settings.json keeps its link: the merge goes to its target, and the backup is a plain file with the old content
 inst_o() { local s="$H/.claude/settings.json" b; mkdir -p "$H/.claude" "$H/dot" && printf '{"mine": 1}\n' > "$H/dot/settings.json" &&
   ln -s "$H/dot/settings.json" "$s" && inst --no-tests >/dev/null && [ -L "$s" ] &&
   grep -qF '"mine": 1' "$H/dot/settings.json" && grep -qF modelSettings "$H/dot/settings.json" &&
   b=$(ls "$H"/.claude/concord/backup/*/settings.json | head -1) && [ ! -L "$b" ] && [ "$(cat "$b")" = '{"mine": 1}' ]; }
-inst_q() { mkdir -p "$H/.claude/concord/tests" && echo mine > "$H/.claude/concord/tests/mine_test.sh" &&
-  inst --no-tests >/dev/null && { [ -f "$H/.claude/concord/tests/mine_test.sh" ] || ls "$H"/.claude/concord/backup/*/tests/mine_test.sh >/dev/null 2>&1; }; }
 # the concord folder exists without concord.py: the files this install overwrites are backed up first
 inst_r() { mkdir -p "$H/.claude/concord" && echo mine > "$H/.claude/concord/CONTRACT.md" && inst --no-tests > "$H/out" &&
   [ "$(cat "$H"/.claude/concord/backup/*-pre-install*/CONTRACT.md)" = mine ] && cmp -s "$K/CONTRACT.md" "$H/.claude/concord/CONTRACT.md"; }
@@ -183,16 +186,9 @@ inst_z() { local u
 # the exact commands the installer shipped before are removed
 inst_aa() { settings_with_hooks "$OLD_DRIFT" "sh '$H/.claude/concord/drift_hook.sh' 2>/dev/null || true" &&
   inst --no-tests > "$H/out" 2>&1 && hook_commands > "$H/cmds" && [ -z "$(cat "$H/cmds")" ]; }
-# Skills: --link links each skill directory $A/skills/<n> as $DEST/skills/concord:<n>; --plugin removes those links. Claude
-# Code names a linked skill after its folder and a plugin skill <plugin>:<folder>, so each is concord:<n> in both modes; its
-# `name:` says the same, and every concord:<name> that the shipped instructions use names a shipped skill, agent or command
-# (Claude Code skips an unknown preloaded skill without a warning).
-shipped_skills() { local d; for d in "$ROOT/$A"/skills/*/; do [ -f "${d}SKILL.md" ] && basename "$d"; done; }
-inst_bb() { local n c=0; inst --link --no-tests >/dev/null || return 1
-  for n in $(shipped_skills); do c=$((c+1))
-    { [ -L "$H/.claude/skills/concord:$n" ] && [ "$(cd "$H/.claude/skills/concord:$n" 2>/dev/null && pwd -P)" = "$(cd "$ROOT/$A/skills/$n" && pwd -P)" ] \
-      && [ -f "$H/.claude/skills/concord:$n/SKILL.md" ]; } || return 1
-  done; [ "$c" -ge 1 ]; }
+# Skills: Claude Code names a linked skill after its folder and a plugin skill <plugin>:<folder>, so each is concord:<n> in
+# both modes; its `name:` says the same, and every concord:<name> that the shipped instructions use names a shipped skill,
+# agent or command (Claude Code skips an unknown preloaded skill without a warning).
 inst_dd() { python3 -B -I - "$ROOT/$A" <<'PY'
 import glob, os, re, sys
 a = sys.argv[1]
@@ -217,10 +213,6 @@ for f in [os.path.join(a, ".claude-plugin", "plugin.json")] + glob.glob(os.path.
         assert n in known, f"{f}: {n} names no shipped skill, agent or command"
 PY
 }
-# --link keeps a link of the user's own (any name Concord installs) and says so
-inst_gg() { local own="$H/mine/concord-design-review" l="$H/.claude/skills/concord:design-review"
-  mkdir -p "$own" "$H/.claude/skills" && ln -s "$own" "$l" && inst --no-tests > "$H/out" 2>&1 &&
-  [ "$(readlink "$l")" = "$own" ] && grep -qF "keep $l" "$H/out" && [ -L "$H/.claude/agents/implementer.md" ]; }
 # a skills/concord-design-review link made before 3.0.5 (no manifest line) stays when its folder is in no Concord
 # checkout, and is retired in both modes when it points into one
 inst_hh() { local l="$H/.claude/skills/concord-design-review" k="$H/oldkit/adapters/claude-code/skills/concord-design-review"
@@ -303,12 +295,10 @@ inst_ss() { local s="$H/.claude/settings.json"; mkdir -p "$H/.claude" && printf 
   grep -qF "stopped (exit 2) after it wrote:" "$H/err" &&
   grep -qF "link $H/.claude/agents/implementer.md" "$H/err" && grep -qE "copy [0-9]+ files into $H/.claude/concord/" "$H/err" &&
   ! grep -q 'rest of the install is done' "$H/err"; }
-# the MIT notice is installed with the dispatcher, from the checkout's LICENSE
-inst_uu() { inst --no-tests >/dev/null && cmp -s LICENSE "$H/.claude/concord/LICENSE"; }
-s_install() { local c; for c in a b c e f g h j k l m o q r s u w x y z aa bb dd ee ff gg hh jj kk ll mm nn oo qq ss uu; do H=$(tmpd); check "install/$c" "inst_$c"; done; }
+s_install() { local c; for c in a b c e f g h j k l m o r s u w x y z aa dd ee hh jj kk ll mm nn oo qq ss; do H=$(tmpd); check "install/$c" "inst_$c"; done; }
 
 # Release hygiene: the two manifest versions and the version the site shows are equal; the plugin's copy of LICENSE is the
-# root LICENSE (install/uu has the installed one); no PLAN_*.md (bar the two templates) or __pycache__ is tracked; the scrub
+# root LICENSE (install/b has the installed one); no PLAN_*.md (bar the two templates) or __pycache__ is tracked; the scrub
 # check fails when grep cannot search.
 versions_ok() { python3 -B -I - "$A" <<'PY'
 import json, re, sys

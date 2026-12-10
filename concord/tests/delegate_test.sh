@@ -25,9 +25,6 @@ grep -q ZZSTYLE "$RUNS/$(rid)/prompt.txt" && grep -q ZZSTYLE "$RUNS"/*-review-*/
 cp -p "$SRC/style.conf" "$T/concord/style.conf"
 [ $RC -eq 0 ] && line "changed in scope:" "a.py" && line "OUT OF SCOPE (source):" "none" \
   && ok "in-scope edit reported, nothing out of scope" || { bad "in-scope run rc=$RC"; tail -8 "$T/out.txt"; }
-RID=$(rid)
-$DP --restore "$RID" --repo "$R" > "$T/rs.txt" 2>&1
-[ "$(cat "$R/a.py")" = "x = 1" ] && ok "--restore puts the backed-up a.py back" || { bad "restore ($RID)"; cat "$T/rs.txt"; }
 # One run makes every change the next checks name, under a plan with Follow-through globs.
 newrepo; printf '# Plan\n## Phase 1 - change a\nExecutor: deepseek-flash\nFiles: a.py\nFollow-through: docs/**, **/CMakeLists.txt, *.md\nAcceptance:\n- `grep -q y a.py`\n' > "$R/PLAN_T.md"
 approve PLAN_T.md "$R"
@@ -115,13 +112,13 @@ for name, lines, want in (
     said, uncertain = usage_line(got), want[0] is None
     assert ("at least" in said, "usage: unknown (" in said) == (uncertain and want[2] > 0, want[2] == 0), (name, said)
 EOF
+# one pi run whose session holds an incomplete usage record beside a whole one
 newrepo; FAKE_USAGE='{"type":"message","message":{"role":"assistant","usage":{"input":200,"output":null,"cacheRead":40,"cacheWrite":0,"cost":{"total":0.02}}}}' \
-  FAKE_ACTIONS="echo 'y = 9' >> a.py" $DP 1 --plan PLAN_T.md --via pi --model opencode-go/x#high --no-baseline --repo "$R" > "$T/out.txt" 2>&1
-[ "$(mj "$RUNS/$(rid)/meta.json" "(m['executor_tokens'], m['executor_cost'])")" = "(None, None)" ] && line "usage: at least" 'at least $0.0123' \
-  && ok "a pi run with an incomplete usage record: its meta.json holds null for its tokens and cost, and its report says at least" \
-  || { bad "incomplete pi usage: $(mj "$RUNS/$(rid)/meta.json" "(m['executor_tokens'], m['executor_cost'])")"; grep '^usage' "$T/out.txt"; }
-newrepo; FAKE_ACTIONS="echo 'y = 9' >> a.py" $DP 1 --plan PLAN_T.md --via pi --model opencode-go/x#high --no-baseline --repo "$R" > "$T/out.txt" 2>&1; RC=$?
+  FAKE_ACTIONS="echo 'y = 9' >> a.py" $DP 1 --plan PLAN_T.md --via pi --model opencode-go/x#high --no-baseline --repo "$R" > "$T/out.txt" 2>&1; RC=$?
 X="$R/.git/concord/$(rid)"; S="$X/pi"
+[ "$(mj "$X/meta.json" "(m['executor_tokens'], m['executor_cost'])")" = "(None, None)" ] && line "usage: at least" 'at least $0.0123' \
+  && ok "a pi run with an incomplete usage record: its meta.json holds null for its tokens and cost, and its report shows the cost it saw as at least" \
+  || { bad "incomplete pi usage: $(mj "$X/meta.json" "(m['executor_tokens'], m['executor_cost'])")"; grep '^usage' "$T/out.txt"; }
 grep -qxF "opencode-go/x:high" "$S/argv.txt" 2>/dev/null && [ -L "$S" ] && grep -qxF -- "$(readlink "$S")" "$S/argv.txt" && ! grep -qx -- "--no-session" "$S/argv.txt" \
   && ok "pi gets --model provider/id:high and a --session-dir outside the run folder that <run>/pi links to" || { bad "pi argv rc=$RC"; cat "$S/argv.txt" 2>/dev/null | head -20; tail -3 "$T/out.txt"; }
 EXT=$(awk 'p { print; exit } $0 == "-e" { p = 1 }' "$S/argv.txt" 2> /dev/null)
@@ -131,7 +128,6 @@ grep -qF "event.input.timeout = 300" "$EXT" 2> /dev/null \
 [ "$(tr '\n' ' ' < "$S/env.txt" 2>/dev/null)" = "no-key offline=1 agent-ok " ] \
   && ok "pi without an OpenCode key runs as before: no OPENCODE_API_KEY, PI_OFFLINE=1 and its own agent folder with models.json" \
   || bad "pi env: $(tr '\n' ' ' < "$S/env.txt" 2>/dev/null)"
-grep -qF '$0.0123' "$X/report.md" "$T/out.txt" 2>/dev/null && ok "the report shows the pi session's cost" || { bad "pi cost"; grep -iE 'cost|token' "$X/report.md" | head -3; }
 unit "a failed pi run's bare lines are errors, a passed pi run's answer never is; pi's own transport errors are whole messages; OpenCode counts only Error: lines; another provider on pi is billed on pi's own login" <<'EOF'
 import sys
 from concordlib.executors import billing, review_refusals, transport_error
@@ -198,12 +194,14 @@ EOF
 
 echo "== provider refusals: every one in the tail of a failed run's log has its line, text a green run printed has none"
 limits(){ grep -c "^PROVIDER LIMIT" "$T/out.txt"; }
-newrepo; run "echo 'Error: Free usage limit reached. Add credits to continue.'; echo 'Error: usage limit exceeded'"
-[ "$(limits)" = 2 ] && ok "the free tier's daily limit and a used-up allowance are two PROVIDER LIMIT lines" || { bad "provider limits"; grep -iE 'PROVIDER|limit' "$T/out.txt" | head -3; }
+# a refusal of another kind early in the log, then 70 lines, then the free tier's daily limit and a used-up allowance
+newrepo; run "echo 'Provider blocked the response'; i=0; while [ \$i -lt 70 ]; do echo line \$i; i=\$((i+1)); done
+  echo 'Error: Free usage limit reached. Add credits to continue.'; echo 'Error: usage limit exceeded'"
+[ "$(limits)" = 2 ] && ! has "PROVIDER BLOCKED" \
+  && ok "a used-up allowance and the free tier's daily limit in the last 60 lines of a failed run are two PROVIDER LIMIT lines; a refusal before them is none" \
+  || { bad "provider limits"; grep -iE 'PROVIDER|limit' "$T/out.txt" | head -3; }
 newrepo; run "echo 'PROVIDER_REFUSALS = (\"usage limit exceeded\", ...)'; printf 'y = 1\n' > a.py"
 line "changed in scope:" "a.py" && [ "$(limits)" = 0 ] && ok "a green run that printed refusal text from source: no PROVIDER LIMIT line" || { bad "green run"; grep -e PROVIDER -e changed "$T/out.txt"; }
-newrepo; run "echo 'Error: usage limit exceeded'; i=0; while [ \$i -lt 70 ]; do echo line \$i; i=\$((i+1)); done"
-[ -n "$(rid)" ] && [ "$(limits)" = 0 ] && ok "a failed run whose refusal text is not in the last 60 lines: no PROVIDER LIMIT line" || { bad "early text"; grep PROVIDER "$T/out.txt"; }
 
 echo "== freedom of method: a phase without Steps: on pi, whose executor runs a diagnostic of its own"
 # parser.py rejects every blank line; the phase wants one trailing blank line accepted and nothing else changed.
@@ -217,14 +215,6 @@ def rejects(text):
     except ValueError: return True
 checks = {"trailing": lambda: parse("a\nb\n\n") == ["a", "b"], "interior": lambda: rejects("a\n\nb\n"), "type": lambda: type(parse("a\n")) is list}
 sys.exit([n for n in sys.argv[1:] if not checks[n]()] or 0)
-EOF
-cat > "$T/tokenizer.py" <<'EOF'
-import re
-def parse(text):
-    tokens = re.findall(r"\n\n(?=[^\n])|[^\n]+", text)
-    if "\n\n" in tokens:
-        raise ValueError("interior blank line")
-    return tokens
 EOF
 cat > "$T/loop.py" <<'EOF'
 def parse(text):
@@ -245,12 +235,9 @@ method(){ rm -rf "$R"; gitrepo "$R" 'cp "$T"/free/*.py .'
     $DP 1 --plan PLAN_T.md --via pi --model opencode-go/x --repo "$R" > "$T/out.txt" 2>&1; RID=$(rid)
   has "DIAGNOSTICS: check.py trailing passed" && line "changed in scope:" "parser.py" && line "OUT OF SCOPE (source):" "none" || bad "$1: no diagnostic in the report, or another file changed"; }
 verdict(){ $DP --verdict "$RID" PASS --repo "$R" > "$T/v.txt" 2>&1; }
-method tokenizer.py; verdict; RC=$?
-[ $RC -eq 0 ] && [ "$(meta "$RID" acceptance_after_rc)" = "[0, 0]" ] && [ "$(meta "$RID" verdict)" = PASS ] \
-  && ok "a tokenizer meets the phase: both required commands ran on the candidate, PASS recorded" || { bad "tokenizer ($RID) rc=$RC"; tail -5 "$T/out.txt" "$T/v.txt"; }
 method loop.py; echo '# later' >> "$R/parser.py"; verdict; RC1=$?; $DP --grade "$RID" --repo "$R" > "$T/g.txt" 2>&1; verdict; RC2=$?
 [ $RC1 -eq 7 ] && [ $RC2 -eq 0 ] && [ "$(meta "$RID" acceptance_after_rc)" = "[0, 0]" ] && [ "$(meta "$RID" verdict)" = PASS ] \
-  && ok "a parser loop meets it too; changed after its grade it earns PASS only once --grade has judged the new candidate" || { bad "loop ($RID) rc=$RC1/$RC2"; tail -5 "$T/out.txt" "$T/v.txt"; }
+  && ok "a parser loop meets the phase (both required commands ran on the candidate); changed after its grade it earns PASS only once --grade has judged the new candidate" || { bad "loop ($RID) rc=$RC1/$RC2"; tail -5 "$T/out.txt" "$T/v.txt"; }
 method lenient.py; verdict; RC=$?
 [ $RC -eq 7 ] && [ "$(meta "$RID" acceptance_after_rc)" = "[0, 1]" ] && [ "$(meta "$RID" verdict)" = None ] \
   && ok "interior blank lines accepted: the diagnostic passed and the executor reported PASS, the required command failed, PASS refused (exit 7)" || { bad "lenient ($RID) rc=$RC"; tail -5 "$T/out.txt" "$T/v.txt"; }

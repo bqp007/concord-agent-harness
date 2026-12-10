@@ -5,10 +5,6 @@
 # Run: bash ~/.claude/concord/tests/cpptools_test.sh [SECTION ...]   (default all; exit 0 = every selected check passed)
 . "$(dirname "$0")/lib.sh"; sections "8 2" "$@"; fixture
 mtime(){ python3 -I -c 'import os,sys; print(os.stat(sys.argv[1]).st_mtime_ns)' "$1"; }
-# newrepo PLAN_BODY: a.py, tests/test_a.py (passes) and PLAN_T.md whose phase 1 text is PLAN_BODY (printf format)
-newrepo(){ rm -rf "$R"; gitrepo "$R" 'mkdir tests; printf "x = 1\n" > a.py; printf "assert True\n" > tests/test_a.py'
-  printf "# Plan\n## Phase 1 - change a\nExecutor: deepseek-flash\n$1" > "$R/PLAN_T.md"; approve PLAN_T.md "$R"; }
-run(){ FAKE_ACTIONS="$1" $DP 1 --plan PLAN_T.md --via qwen --model fake/m --repo "$R" > "$T/out.txt" 2>&1; }
 if sel 8; then
 echo "== 8 --repo takes a directory"
 I=0; for r in no-such-checkout "$(python3 -I -c 'print("a" * 300)')"; do
@@ -57,8 +53,7 @@ cat > tests/calc_print.cpp <<'X'
 int main() { std::printf("%d\n", clamp_add(2, 3)); return 0; }
 X
 printf 'build/\n.claude/\n' > .gitignore
-git add -A && git commit -qm init
-mkdir -p build/gen && for i in $(seq -w 0 599); do echo "$i" > "build/gen/f$i.txt"; done )
+git add -A && git commit -qm init )
 cat > "$T/calc_impl.cpp" <<'X'
 #include "calc.h"
 int clamp_add(int a, int b) {
@@ -74,12 +69,6 @@ Risk: low
 Files: src/calc.cpp
 Acceptance:
 - `cmake -S . -B build -DBUILD_TESTING=ON > /dev/null && cmake --build build -j4 > /dev/null && ctest --test-dir build -R '^calc_test$'`
-## Phase 2 - a session run that holds the checkout lock
-Executor: deepseek-flash
-Risk: low
-Files: src/calc.h
-Acceptance:
-- `true`
 P
 approve PLAN_C.md "$C"
 # Like a real executor, the fake one builds after its edit (the red run built in a grading copy, not here); the touch

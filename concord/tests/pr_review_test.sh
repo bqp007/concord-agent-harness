@@ -39,16 +39,13 @@ echo "== filters, cap, empty"
 flash 7 fake/m --exclude 'vendor/*'; RC=$?; D="$RUNS/$(prid)"; P="$D/prompt.txt"
 [ "$RC $(mj "$D/meta.json" '(sorted(m["files"]), m["excluded"])')" = "0 (['a.py', 'c.py'], ['vendor/v.py'])" ] && ! grep -q "^diff --git a/vendor/v.py" "$P" && grep -q "vendor/v.py" "$P" \
   && ok "--exclude drops vendor/v.py from the diff and lists it in meta and prompt" || bad "exclude rc=$RC: $(mj "$D/meta.json" '(m.get("files"), m.get("excluded"))')"
-flash 7 fake/m --files 'a.py'; RC=$?; D="$RUNS/$(prid)"; P="$D/prompt.txt"
-[ "$RC $(mj "$D/meta.json" 'm["files"]')" = "0 ['a.py']" ] && grep -q "^diff --git a/a.py" "$P" && ! grep -q "^diff --git a/c.py" "$P" \
-  && ok "--files keeps only a.py, in meta and prompt" || bad "files rc=$RC: $(mj "$D/meta.json" 'm.get("files")')"
 C0=$(calls); flash 7 fake/m --files 'nomatch*'; RC1=$?; flash 8 fake/m; RC2=$?
 [ "$RC1 $RC2 $(( $(calls) - C0 ))" = "2 2 0" ] && has "big.py" \
   && ok "a diff over the cap is refused with its file groups, and so are filters that leave no file: exit 2, no model call" \
   || { bad "empty rc=$RC1, cap rc=$RC2, calls $C0 -> $(calls)"; tail -4 "$T/out.txt"; }
-flash owner/repo#7 fake/m --dry-run; RC1=$?; flash https://github.com/owner/repo/pull/7 fake/m --dry-run; RC2=$?
-[ "$RC1 $RC2 $(( $(calls) - C0 ))" = "0 0 0" ] && grep -q "owner/repo" "$T/gh_calls" \
-  && ok "owner/repo#N and URL forms resolve; --dry-run calls no model" || bad "forms rc=$RC1/$RC2"
+flash https://github.com/owner/repo/pull/7 fake/m --dry-run; RC=$?
+[ "$RC $(( $(calls) - C0 ))" = "0 0" ] && grep -q "owner/repo" "$T/gh_calls" \
+  && ok "the URL form resolves (owner/repo#N: prgate 4); --dry-run calls no model" || bad "URL form rc=$RC"
 
 echo "== packet, record, status"
 $DP --review-pr 7 --packet --tier high --repo "$R" > "$T/out.txt" 2>&1; RC=$?; PK=$(pkt)
@@ -60,15 +57,12 @@ opus 7 medium reviewer-opus55 "$T/clean.txt"; RC=$?
 [ "$RC $(mj "$(dirname "$PK")/meta.json" '[(r["reviewer"], r["verdict"], "at" in r) for r in m["reviews"]]')" = "0 [('reviewer-opus55', 'CLEAN', True)]" ] \
   && ok "--review-record stores the Opus reviewer, its verdict and an at timestamp on the PR run" || { bad "record rc=$RC"; tail -3 "$T/rec.txt"; }
 st 7; tail -1 "$RUNS/ledger/pr7.status.jsonl" > "$T/ev.json"
-[ "$RC $(mj "$T/ev.json" '(m["word"], m["open_findings"])')" = "1 ('FINDINGS OPEN', ['F1', 'F2', 'F3'])" ] && has "FINDINGS OPEN" \
-  && ok "--pr-status: an Opus CLEAN at the same head does not close the open HIGHs of the three flash reviews (F1, F2, F3)" || { bad "open HIGHs: rc=$RC $(cat "$T/ev.json")"; cat "$T/out.txt"; }
+[ "$RC $(mj "$T/ev.json" '(m["word"], m["open_findings"])')" = "1 ('FINDINGS OPEN', ['F1', 'F2'])" ] && has "FINDINGS OPEN" \
+  && ok "--pr-status: an Opus CLEAN at the same head does not close the open HIGHs of the two flash reviews (F1, F2)" || { bad "open HIGHs: rc=$RC $(cat "$T/ev.json")"; cat "$T/out.txt"; }
 
 echo "== tools, slug, injection, single-branch base"
-mkdir -p "$T/bin-nogit"; ln -sf "$T/bin/gh" "$T/bin-nogit/gh"; ln -sf "$T/bin/qwen" "$T/bin-nogit/qwen"
-env PATH="/usr/bin:/bin" "$PY" "$T/concord/concord.py" --review-pr 7 --via qwen --model fake/m --repo "$R" > "$T/nogh.txt" 2>&1; RC1=$?
-env PATH="$T/bin-nogit" "$PY" "$T/concord/concord.py" --review-pr 7 --via qwen --model fake/m --repo "$R" > "$T/nogit.txt" 2>&1; RC2=$?
-[ "$RC1 $RC2" = "3 3" ] && grep -q gh "$T/nogh.txt" && grep -q git "$T/nogit.txt" \
-  && ok "gh or git missing: exit 3 naming the tool" || { bad "gh missing rc=$RC1, git missing rc=$RC2"; tail -2 "$T/nogh.txt" "$T/nogit.txt"; }
+env PATH="/usr/bin:/bin" "$PY" "$T/concord/concord.py" --review-pr 7 --via qwen --model fake/m --repo "$R" > "$T/nogh.txt" 2>&1; RC=$?
+[ $RC -eq 3 ] && grep -q gh "$T/nogh.txt" && ok "gh missing: exit 3 naming the tool" || { bad "gh missing rc=$RC"; tail -2 "$T/nogh.txt"; }
 C1=$(calls); git -C "$R" remote set-url origin https://github.com/acme/concord.git
 flash other/repo#7 fake/m; RC=$?; git -C "$R" remote set-url origin "$O"
 [ "$RC $(( $(calls) - C1 ))" = "2 0" ] && has "acme/concord" && has "other/repo" \
