@@ -151,7 +151,7 @@ NODES = [
     dict(id="plan-verifier", kind="judge", title="plan-verifier", sub="Challenges the plan",
          file=f"{ADAPTER}/agents/plan-verifier.md",
          reads="The plan read named by its hash, and the code the plan touches.",
-         writes="One VERDICT block: APPROVE or REVISE, with CUT, MERGE and FIX items, CONFLICTS and PLAN_GAPS.",
+         writes="One VERDICT block of at most 15 lines: APPROVE or REVISE, with FIX items, notes and CONFLICTS.",
          never="Runs commands, edits files, or raises again an item the planner rejected with an owner decision."),
     dict(id="tester", kind="writer", title="tester", sub="Writes the plan's tests",
          file=f"{ADAPTER}/agents/tester.md",
@@ -528,7 +528,7 @@ AUTO_VIEWS = {
         far=("What is kept", [("lint", "plan-read", "writes"), ("plan-read", "plan-verifier", "reads"),
                               ("plan-verdict", "drift-json", "writes")])),
     "lean-testing": dict(
-        left=[("Loaded by", [("run", "by"), ("plan", "by"), ("plan-verifier", "by")]),
+        left=[("Loaded by", [("run", "by"), ("plan", "by")]),
               ("It reads", [("principles", "reads")])],
         right=[("It guides the tests of", [("plan-file", "writes")])]),
     "review-change": dict(

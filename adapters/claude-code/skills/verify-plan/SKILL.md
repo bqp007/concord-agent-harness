@@ -1,12 +1,12 @@
 ---
 name: concord:verify-plan
-description: Have a fresh verifier challenge a plan against the actual repository - which claims and assumptions fail, which acceptance checks would pass broken code, which risk labels are too low, and what to cut or fix. Use it whenever a plan should be verified, checked or challenged before it is approved or run; for a Concord PLAN_<ticket>.md it records the verdict that the dispatcher's run gate requires, bound to the exact text the verifier read.
+description: Have a fresh verifier judge a plan as a technical lead - whether it should be a direct change, whether it is lean and parallel enough, whether its boundaries are exact, and which claims it rests on fail. Use it whenever a plan should be verified, checked or challenged before it is approved or run; for a Concord PLAN_<ticket>.md it records the verdict that the dispatcher's run gate requires, bound to the exact text the verifier read.
 argument-hint: <plan file>
 ---
 
 # Verify a plan
 
-The planner does not check its own plan. Spawn the `plan-verifier` agent, by the name the session's agent list gives it (the plugin puts its own prefix before it), from a fresh context, on the model the planning session does not use (`fable` or `opus`), with the plan and the facts that the plan does not state. It reads the code the plan touches and answers with one VERDICT block.
+The planner does not check its own plan. Spawn the `plan-verifier` agent, by the name the session's agent list gives it (the plugin puts its own prefix before it), from a fresh context, on the model the planning session does not use (`fable` or `opus`), with the plan and the facts that the plan does not state, the run mode and the executors' models among them. It reads the code the plan touches and answers with one VERDICT block.
 
 A Concord plan (`PLAN_<ticket>.md` in a repository with the dispatcher) is approved for the hash of its approval-relevant text:
 - `concord.py --lint <phase> --plan <PLAN> --repo <dir>` for each phase (no model call); fix what its PLAN LINT lines name; an ACCEPTANCE CONFLICT line blocks the approval until it is fixed. Each lint writes the plan's approval-relevant text to a plan read and prints `PLAN-READ: <path>`: the verifier reads the newest one.
@@ -17,4 +17,6 @@ Any other plan or spec, a split plan included (its `## Split` table has no phase
 
 ## Result
 
-The verdict, then: the claims and assumptions that fail, with the paths read; the acceptance checks that a stub or a wrong change would pass; the risk labels to raise; the owner decisions the plan breaks and the consequential choices it leaves open; the cuts and fixes. For a Concord plan, also the revision that `--plan-verdict` recorded, or why nothing was recorded.
+The verdict, then: whether the route is right, the parts to merge or cut, the order to run in parallel, the boundaries
+to make exact, the claims that fail with the paths read, and the owner decisions the plan breaks. For a Concord plan,
+also the revision that `--plan-verdict` recorded, or why nothing was recorded.
