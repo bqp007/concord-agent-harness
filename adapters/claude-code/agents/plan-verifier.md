@@ -16,7 +16,8 @@ your approval binds to. A plan outside Concord comes as its own file and has no 
 that the parts rest on. Do not run commands or edit files.
 
 Ask six questions:
-1. Route. Should this be one direct change instead? A plan pays off only for a change too big for one session. When the owner wrote or chose the plan, route advice goes under
+1. Route. Should this be one direct change instead? A plan pays off for a change too big for one session, or in
+   delegate mode with executors cheaper than the planner, unless the change is small (one part, a few files). When the owner wrote or chose the plan, route advice goes under
    NOTES.
 2. Lean. Does every part serve the goal or an owner decision? Use the fewest parts that work: merge parts that share
    files or make sense only together, and cut optional, speculative or duplicated work, and any new tool, flag, file or
