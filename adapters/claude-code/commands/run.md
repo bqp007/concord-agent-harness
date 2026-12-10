@@ -54,7 +54,8 @@ Each approved phase in dependency order: `concord.py --begin <phase> --label pla
 Each approved phase on its implementer:
 - `planner`: as in execute.
 - `tester`: `--begin <phase> --label tester`, the `tester` agent (the `approved plan` path that `--begin` prints, phase, feedback), `--end <run-id>`. Give it nothing else: it reads the ticket record and the parts' boundaries itself.
-- Claude subagent (`implementer`, `implementer-opus48`, by the names the session's agent list gives them; the plugin puts its own prefix before them): `--begin <phase> --label <name>`, the agent (plan path, the `approved plan` path that `--begin` prints, phase, feedback), `--end <run-id>`.
+- Claude subagent (`implementer`, `implementer-opus55`, by the names the session's agent list gives them; the plugin puts its own prefix before them): `--begin <phase> --label <name>`, the agent (plan path, the `approved plan` path that `--begin` prints, phase, feedback), `--end <run-id>`.
+- `Executor: opus`: `--begin <phase> --label opus`, then the `implementer-opus55` agent, as for a Claude subagent.
 - OpenCode or pi: `concord.py <model> <phase> --plan <F> [--extra=<feedback>]`, in the background, outside the sandbox; BASELINE WARNING (acceptance already green; the run goes on): a phase `--phases` lists as CHANGED may already meet its revised text, so re-grade it as in execute (check the code against the phase and change what it must); otherwise TEST_DEFECT, or mark it `(characterization)`. No executor is held to `Files:`: the report's out-of-scope lines and the review are the check.
 - Executor phases whose `Files:` and `Follow-through:` are disjoint run in the ticket's worktree at once. A phase that runs beside a planner phase, or shares a file, gets a fork: `python3 ~/.claude/concord/wt.py fork <TICKET> <N>`, run and checked there with `--repo <fork>`; after PASS, `wt.py join <TICKET> <N>` from the checkout that made the fork applies its changes back and removes the fork. Join refuses, and keeps the fork, when the fork holds a file in two versions (staged or committed content that differs from the working file) or ignored files of its own; `--force` joins anyway and lists what it drops. A fork that no run graded joins only with `--ungraded`.
 
@@ -65,7 +66,7 @@ Each approved phase on its implementer:
 
 ## 7. A failed run
 `--verdict <run> FAIL --cause <CAUSE> --note "<why>"`.
-- EXECUTOR: retry the same implementer with `--extra="EVIDENCE: <command + decisive lines> | SUSPECTED: <files> | CHANGE: <what must differ>"`; after two EXECUTOR failures of a phase since its last PASS, its next attempt takes the next model of models.conf `ladder`; a fourth attempt needs the owner's words (§5).
+- EXECUTOR: retry the same implementer with `--extra="EVIDENCE: <command + decisive lines> | SUSPECTED: <files> | CHANGE: <what must differ>"`; in delegate mode, after two EXECUTOR failures of an implementer phase since its last PASS, its next attempt takes the next model of models.conf `ladder` (a model not on the ladder moves to its last entry; the last entry retries itself); a planner or tester phase keeps its role. A fourth attempt needs the owner's words (§5).
 - PLAN_GAP: `--restore <run>`, fix the plan (ask on the owner's calls), verify it again (§3; a changed phase needs the owner's go again, §4), retry.
 - BLOCKED: answer in `## Settled` (ask on the owner's calls; a test the executor doubts goes to the tester), `--restore <run>` if files changed, verify again, re-run with `--extra "ANSWERS: ..."`.
 - TEST_DEFECT: re-run the Expect phase on the tester with `--extra` naming the defect and its evidence; FLAKY: fix the test here.

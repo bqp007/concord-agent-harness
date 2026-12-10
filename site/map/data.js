@@ -416,8 +416,8 @@ window.CONCORD_MAP = {
    "sub": "Writes one phase",
    "title": "implementer"
   },
-  "implementer-opus48": {
-   "detail": "The implementer on Claude Opus 4.8 (Claude subscription), effort high, lean STE prose. Executes exactly one phase of an approved plan under the shared executor contract. Use it when the user names Opus 4.8 for a phase, or as the fallback when the free models and the Go allowance are all out. Give it the plan path, the approved plan revision, the phase number, and any feedback from a previous attempt.",
+  "implementer-opus55": {
+   "detail": "The implementer on Claude Opus 5.5 (Claude subscription), effort high, lean STE prose. Executes exactly one phase of an approved plan under the shared executor contract. Use it when the user names Opus 5.5 for a phase, or as the fallback when the free models and the Go allowance are all out. Give it the plan path, the approved plan revision, the phase number, and any feedback from a previous attempt.",
    "facts": [
     [
      "Reads",
@@ -433,19 +433,19 @@ window.CONCORD_MAP = {
     ],
     [
      "Model",
-     "claude-opus-4-8 effort high"
+     "claude-opus-5-5 effort high"
     ],
     [
      "Tools",
      "Read, Edit, Write, Bash, Grep, Glob"
     ]
    ],
-   "id": "implementer-opus48",
+   "id": "implementer-opus55",
    "kind": "writer",
-   "name": "implementer-opus48",
-   "source": "adapters/claude-code/agents/implementer-opus48.md",
-   "sub": "The Opus 4.8 fallback",
-   "title": "implementer-opus48"
+   "name": "implementer-opus55",
+   "source": "adapters/claude-code/agents/implementer-opus55.md",
+   "sub": "The Opus 5.5 fallback",
+   "title": "implementer-opus55"
   },
   "lean-testing": {
    "detail": "Find the smallest check that catches the regression that matters for a behavior, a diff or a set of tests - the existing test to keep or extend, or the missing test and the failure it must expose; \"existing coverage is sufficient\" is a valid answer. Use it whenever you write a plan's tests, add, change, review or consolidate tests, add a regression test for a fix, find a test that duplicates or contradicts another, decide what to do with a test a change turned red, decide whether something needs a test at all, or are about to add a guard or validation check, even when the request only says \"add tests\" or \"make it robust\".",
@@ -1534,7 +1534,7 @@ window.CONCORD_MAP = {
      "from": "begin-end",
      "kind": "calls",
      "route": "h",
-     "to": "implementer-opus48"
+     "to": "implementer-opus55"
     },
     {
      "from": "executor-run",
@@ -1588,7 +1588,7 @@ window.CONCORD_MAP = {
       "planning-session",
       "tester",
       "implementer",
-      "implementer-opus48",
+      "implementer-opus55",
       "executor",
       "exit-7",
       "report-file"
@@ -1679,7 +1679,7 @@ window.CONCORD_MAP = {
      "y": 158
     },
     {
-     "id": "implementer-opus48",
+     "id": "implementer-opus55",
      "x": 672,
      "y": 230
     },

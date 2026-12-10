@@ -39,7 +39,7 @@ command -v python3 >/dev/null 2>&1 && python3 -c 'import sys; sys.exit(sys.versi
 command -v git >/dev/null 2>&1 || err "git required"
 command -v opencode >/dev/null 2>&1 \
   || echo "warning: opencode not on PATH; OpenCode executors will not run until it is installed" >&2
-AGENTS="implementer implementer-opus48 reviewer-opus55 reviewer-delta plan-verifier tester"
+AGENTS="implementer implementer-opus55 reviewer-opus55 reviewer-delta plan-verifier tester"
 SKILLS=""; for d in "$A"/skills/*/; do [ -f "${d}SKILL.md" ] && SKILLS="$SKILLS $(basename "$d")"; done   # every shipped skill directory
 
 # Every write is logged in WROTE as the line it prints (say) or, for the link manifest, silently (wrote). A run that exits
@@ -181,6 +181,13 @@ for f in "$SRC"/concord/models.conf "$SRC"/concord/executors.conf "$SRC"/concord
     "$SRC"/concord/style.conf "$SRC"/concord/repo-notes/README.md; do
   [ -e "$f" ] && put "$f" "$DEST/concord/${f#"$SRC"/concord/}" keep
 done
+# 3.7: the shipped ladder escalates to opus; a kept models.conf with the old shipped line takes the new one
+OLD_LADDER='ladder = deepseek-flash, sonnet            # escalation on repeated EXECUTOR failure, only when the user asks'
+if [ "$DRY" != 1 ] && [ -f "$DEST/concord/models.conf" ] && grep -qxF "$OLD_LADDER" "$DEST/concord/models.conf"; then
+  grep -xF 'ladder = deepseek-flash, opus              # the next model after two EXECUTOR failures of a phase' "$SRC/concord/models.conf" \
+    | awk -v old="$OLD_LADDER" 'NR==FNR { new=$0; next } $0==old { print new; next } { print }' - "$DEST/concord/models.conf" \
+    > "$DEST/concord/models.conf.new" && mv "$DEST/concord/models.conf.new" "$DEST/concord/models.conf" && echo "update ladder in $DEST/concord/models.conf"
+fi
 
 # commands, agents and skills: symlink into the checkout in --link (edits are live; an existing non-link file is kept and
 # reported), remove the links in --plugin that point into this checkout (any other link of the name is kept and reported).

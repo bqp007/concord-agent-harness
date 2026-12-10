@@ -54,7 +54,7 @@ Both install modes give the same names.
 | Former entry points | `/concord:plan-then-delegate <task>`, `/concord:delegate <phases>` (both call `/concord:run delegate`) | the same |
 | Weekly rules review | `/concord:rules-review` | the same |
 | Skills | `/concord:design-review`, `/concord:plan`, `/concord:verify-plan`, `/concord:lean-testing`, `/concord:review-change` | the same, from the links `~/.claude/skills/concord:<name>` |
-| Agents | `concord:implementer`, `concord:implementer-opus48`, `concord:plan-verifier`, `concord:reviewer-opus55`, `concord:reviewer-delta` | the same without the `concord:` prefix (links in `~/.claude/agents`) |
+| Agents | `concord:implementer`, `concord:implementer-opus55`, `concord:plan-verifier`, `concord:reviewer-opus55`, `concord:reviewer-delta` | the same without the `concord:` prefix (links in `~/.claude/agents`) |
 
 A linked skill takes the name of its link, `concord:<name>`, and the plugin gives each skill the same name, so an agent preloads it by that name in either mode. A session spawns an agent by the name its agent list gives it.
 
@@ -76,7 +76,7 @@ Restart Claude Code afterwards; agent files load only at session start. The inst
 
 1. Commands, agents and skills.
    - A marketplace install: `claude plugin uninstall concord@concord`, then `claude plugin marketplace remove concord`.
-   - A linked install: remove each link listed in the first column of `~/.claude/concord/links.tsv` (`commands/concord`, `agents/implementer.md`, `agents/implementer-opus48.md`, `agents/reviewer-opus55.md`, `agents/reviewer-delta.md`, `agents/plan-verifier.md`, and `skills/concord:<name>` for each of the five skills), after checking that each one still points into a Concord checkout.
+   - A linked install: remove each link listed in the first column of `~/.claude/concord/links.tsv` (`commands/concord`, `agents/implementer.md`, `agents/implementer-opus55.md`, `agents/reviewer-opus55.md`, `agents/reviewer-delta.md`, `agents/plan-verifier.md`, and `skills/concord:<name>` for each of the five skills), after checking that each one still points into a Concord checkout.
 2. `CLAUDE.md`. The installer does not touch it. An earlier version wrote a block of rules there, between two HTML comment lines that name concord, one for its begin and one for its end: delete the lines from the first to the second, both included.
 3. `settings.json`. Remove the five `sandbox.excludedCommands` entries (`gh *`, `git push *`, `git fetch *`, `git pull *`, `git clone *`) if the install had `--allow-git-network`, and the `modelSettings` entries for `claude-opus-5-5` and `claude-fable-5-1` unless you set them yourself. The installer does not record which keys it added; `~/.claude/concord/backup/` holds the file as it was before each install.
 4. `~/.claude/concord/`. It holds the dispatcher, your `OWNER.md`, `models.conf`, `executors.conf`, `worktrees.conf`, `style.conf` and `repo-notes/`, the backups, `runs.jsonl` (the index of runs across repositories), `links.tsv` and `LICENSE`. Copy what you want to keep, then remove the folder.

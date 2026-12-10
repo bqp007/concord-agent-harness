@@ -18,7 +18,7 @@ tmpd() { mktemp -d "$TMPROOT/t.XXXXXX"; }
 check() { local name=$1; shift; local out
   if out=$(cd "$ROOT" && eval "$*" 2>&1); then echo "check $name: ok"; pass=$((pass+1))
   else echo "check $name: FAIL $(echo "$out" | tail -1 | cut -c1-120)"; fail=$((fail+1)); fi; }
-AGENTS="implementer implementer-opus48 reviewer-opus55 reviewer-delta plan-verifier"
+AGENTS="implementer implementer-opus55 reviewer-opus55 reviewer-delta plan-verifier"
 COMMANDS="run plan-then-delegate delegate rules-review"
 
 # Every given markdown file exists, and every relative link, reference link and image in it names a file that would be
