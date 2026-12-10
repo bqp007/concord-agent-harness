@@ -14,6 +14,10 @@ REVIEW_SEVERITIES = ("BLOCKER", "HIGH", "MEDIUM", "NOTE")
 REVIEW_STATUSES = ("PASS", "FAIL", "UNCLEAR")
 REVIEW_DISCRIMINATES = ("yes", "no", "unknown")
 REVIEW_OPEN_STATUSES = ("BLOCKER", "HIGH", "MEDIUM")
+# REVIEW.md's matrix: the severity of a reproduced finding follows from its likelihood and its impact.
+LIKELIHOODS = ("common", "plausible", "rare")
+SEVERITY_BY_IMPACT = {"severe": ("BLOCKER", "HIGH", "MEDIUM"), "moderate": ("HIGH", "MEDIUM", "NOTE"),
+                      "minor": ("MEDIUM", "NOTE", "NOTE")}
 
 # The findings that hold the PR gate until a later review resolves them: the status, the packets' open list, the answers
 # that resolve and the report read this one set. A MEDIUM or a NOTE is recorded and reported, and holds nothing; a delta
@@ -98,11 +102,15 @@ def clean_finding(k, f, errors):
     if not isinstance(repro, dict):
         errors.append(f"finding {k}: repro must be an object")
         repro = {}
+    judged = {key: _coerce_str(f.get(key, "")).strip().lower() for key in ("likelihood", "impact")}
+    for key, allowed in (("likelihood", LIKELIHOODS), ("impact", tuple(SEVERITY_BY_IMPACT))):
+        if judged[key] and judged[key] not in allowed:
+            errors.append(f"finding {k}: {key} must be one of {', '.join(allowed)}")
     path = _coerce_str(path).strip()
     return {"severity": _coerce_str(sev).upper(), "path": path[2:] if path.startswith("./") else path,
             "line": line, "line_end": line_end, "problem": problem, "fix": _coerce_str(f.get("fix", "")),
             "repro": {key: _coerce_str(repro.get(key, "")) for key in ("input", "expected", "actual")},
-            "clause": _coerce_str(f.get("clause", "")), "test": _coerce_str(f.get("test", "")), "auto": []}
+            "clause": _coerce_str(f.get("clause", "")), "test": _coerce_str(f.get("test", "")), "auto": [], **judged}
 
 
 def clean_clause(k, c, errors):
@@ -180,16 +188,22 @@ def has_repro(f):
 
 
 def normalize_findings(findings):
-    """D4: a BLOCKER/HIGH/MEDIUM without a complete reproduction becomes a NOTE with an auto label. NOTE findings
-    are left untouched. Order is preserved; the input dicts are copied, not mutated."""
+    """D4: a BLOCKER/HIGH/MEDIUM without a complete reproduction becomes a NOTE with an auto label. One with a
+    reproduction, a likelihood and an impact takes the severity of REVIEW.md's matrix, labelled when that changes it.
+    NOTE findings are left untouched. Order is preserved; the input dicts are copied, not mutated."""
     out = []
     for f in findings or []:
         f = dict(f)
         auto = list(f.get("auto") or [])
         sev = f.get("severity")
+        likelihood, impact = f.get("likelihood"), f.get("impact")
         if sev in REVIEW_OPEN_STATUSES and not has_repro(f):
             f["severity"] = "NOTE"
             auto.append(_NO_REPRO_LABEL + str(sev))
+        elif sev in REVIEW_OPEN_STATUSES and likelihood in LIKELIHOODS and impact in SEVERITY_BY_IMPACT:
+            f["severity"] = SEVERITY_BY_IMPACT[impact][LIKELIHOODS.index(likelihood)]
+            if f["severity"] != sev:
+                auto.append(f"{likelihood} and {impact}, was {sev}")
         f["auto"] = auto
         out.append(f)
     return out
