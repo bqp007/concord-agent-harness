@@ -63,8 +63,8 @@ result on a side path) or minor (a wrong message, test hygiene or cosmetics). Th
 BLOCKER = common and severe; HIGH = common and moderate, or plausible and severe; MEDIUM = common and minor, plausible
 and moderate, or rare and severe (reported, and it never changes the verdict); NOTE = the rest, a question, or anything
 without a reproduction. Findings on test files are only: a test that cannot fail (give the wrong implementation it
-accepts), a test that fails under a change the spec allows (give the change), or a nondeterministic test; each is common
-and moderate.
+accepts), a test that fails under a change the spec allows (give the change), or a nondeterministic test; each is test
+hygiene, minor impact.
 
 Write all prose in lean STE: short active sentences with articles, one instruction per sentence, no filler, hedging or praise. Clarity comes first; brevity never removes context.
 
