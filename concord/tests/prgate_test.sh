@@ -703,7 +703,7 @@ both(){ local rep head cov gap=none n0 got
   n0=$(cat "$LOG22" 2> /dev/null | wc -l)
   $DP --report --plan .claude/PLAN_222.md --repo "$C" > "$T/rep22.txt" 2>&1; rep=$(after report: "$T/rep22.txt"); [ -f "$rep" ] || rep=/dev/null
   [ "$(cat "$LOG22" 2> /dev/null | wc -l)" = "$n0" ] || bad "22 $1: the report saved a status record"
-  cov=$(sed -n '/^## Review coverage/,/^## Test plan/p' "$rep"); ! grep -qF -- "$GAP22" "$rep" || gap=gap
+  cov=$(sed -n '/^## Review coverage/,/^## Test lines/p' "$rep"); ! grep -qF -- "$GAP22" "$rep" || gap=gap
   st 222; head=$(grep -E '^(CURRENT )?HEAD ' "$T/out.txt"); [ -n "$head" ] || head=$2       # without gh the status ends before one
   got="$(printf '%s\n' "$cov" | grep -cF -- "$head") $gap $(printf '%s\n' "$cov" | historical) $(historical < "$T/out.txt")"
   case "$head" in *"$2"*) [ "$got" != "1 $3" ] || { ok "22 $1"; return; };; esac
@@ -751,7 +751,7 @@ account(){ local n=$1 run=$2 gap=$3 name=$4 rep line got w miss=""; shift 4
   $DP --report --plan ".claude/PLAN_$n.md" --repo "$C" > "$T/rep23.txt" 2>&1; rep=$(after report: "$T/rep23.txt")
   [ -f "$rep" ] || setup_failed "the report of ticket $n" "$T/rep23.txt"
   got=$(sed -n '/^## Overrides/,/^## Phases/p' "$rep" | sed -n "s/^- phase [0-9]* (run $run) //p")
-  line=$(sed -n '/^## Review coverage/,/^## Test plan/p' "$rep" | grep -F "(run $run): ")
+  line=$(sed -n '/^## Review coverage/,/^## Test lines/p' "$rep" | grep -F "(run $run): ")
   for w in "$@"; do case "$line" in *"$w"*) ;; *) miss="$miss, $w";; esac; done
   [ "$got" = "$gap" ] && [ -z "$miss" ] && ok "23 $name" || bad "23 $name: the gap line is '$got', want '$gap'; the account '$line' lacks '${miss#, }'"; }
 ticket 231 f231.py "echo 'f = 231' > f231.py"; R23=$RUNID; reviewed 231

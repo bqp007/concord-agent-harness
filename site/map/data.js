@@ -448,7 +448,7 @@ window.CONCORD_MAP = {
    "title": "implementer-opus48"
   },
   "lean-testing": {
-   "detail": "Find the smallest check that catches the regression that matters for a behavior, a diff or a set of tests - the existing test to keep or extend, or the missing test and the failure it must expose; \"existing coverage is sufficient\" is a valid answer. Use it whenever you write a Test plan, add, change, review or consolidate tests, add a regression test for a fix, find a test that duplicates or contradicts another, decide what to do with a test a change turned red, decide whether something needs a test at all, or are about to add a guard or validation check, even when the request only says \"add tests\" or \"make it robust\".",
+   "detail": "Find the smallest check that catches the regression that matters for a behavior, a diff or a set of tests - the existing test to keep or extend, or the missing test and the failure it must expose; \"existing coverage is sufficient\" is a valid answer. Use it whenever you write a plan's tests, add, change, review or consolidate tests, add a regression test for a fix, find a test that duplicates or contradicts another, decide what to do with a test a change turned red, decide whether something needs a test at all, or are about to add a guard or validation check, even when the request only says \"add tests\" or \"make it robust\".",
    "facts": [
     [
      "You type",
@@ -457,11 +457,11 @@ window.CONCORD_MAP = {
     ],
     [
      "Reads",
-     "principles.md, before a Test plan, a failing test, a test review or a consolidation pass."
+     "principles.md, before a plan's tests, a failing test, a test review or a consolidation pass."
     ],
     [
      "Writes",
-     "One line per behavior or test; in a Concord plan, the Test plan rows (KEEP, EXTEND, MERGE, REPLACE, DELETE or ADD)."
+     "One line per behavior or test."
     ],
     [
      "Never",
@@ -487,7 +487,7 @@ window.CONCORD_MAP = {
    "title": "findings ledger"
   },
   "lint": {
-   "detail": "A read-only pre-flight of a phase that makes no model call: ACCEPTANCE CONFLICT lines for a check that fails on correct work, and PLAN LINT lines for a missing or unfenced ## Ticket, a default with no Source: and a Test plan row with no Source. It writes the plan's approval-relevant text to a plan read named by its hash and prints PLAN-READ: <path>.",
+   "detail": "A read-only pre-flight of a phase that makes no model call: ACCEPTANCE CONFLICT lines for a check that fails on correct work, and PLAN LINT lines for a missing or unfenced ## Ticket, a default with no Source:. It writes the plan's approval-relevant text to a plan read named by its hash and prints PLAN-READ: <path>.",
    "facts": [
     [
      "Command",
@@ -569,7 +569,7 @@ window.CONCORD_MAP = {
    "title": "OWNER.md"
   },
   "plan": {
-   "detail": "Draft an editable PLAN_<ticket>.md for a code change - scope, design, Test plan, phases with their dependencies, file scope, and acceptance checks that tell the intended change from broken code - and return the draft. Use it when someone asks for a plan or wants a task scoped before code is written, and as the planning step of /concord:run; the draft can be edited, verified with /concord:verify-plan, or passed to /concord:run execute or /concord:run delegate.",
+   "detail": "Draft an editable PLAN_<ticket>.md for a code change - scope, the parts with their boundaries and order, a tester phase, file scope, and acceptance checks that tell the intended change from broken code - and return the draft. Use it when someone asks for a plan or wants a task scoped before code is written, and as the planning step of /concord:run; the draft can be edited, verified with /concord:verify-plan, or passed to /concord:run execute or /concord:run delegate.",
    "facts": [
     [
      "You type",
@@ -598,7 +598,7 @@ window.CONCORD_MAP = {
    "view": "plan"
   },
   "plan-file": {
-   "detail": "One page at the repository root, kept out of git: Done when, Design, Test plan, open questions and, per phase, Executor:, Risk:, Files:, Follow-through:, Purpose: and the acceptance commands. The verifier's APPROVE binds to its approval-relevant text: an edit outside the prose of ## Open questions, ## Handoff and ## Passes needs a new verdict.",
+   "detail": "One page at the repository root, kept out of git: Done when, Design, open questions, an Expect phase for the tester, one phase per part (Executor:, Risk:, Files:, Follow-through:, Purpose:, Interfaces: and the acceptance commands) and a Join phase. The verifier's APPROVE binds to its approval-relevant text: an edit outside the prose of ## Open questions, ## Handoff and ## Passes needs a new verdict.",
    "facts": [],
    "id": "plan-file",
    "kind": "file",
@@ -798,7 +798,7 @@ window.CONCORD_MAP = {
    "title": "repo notes"
   },
   "report": {
-   "detail": "Writes the test report once every run of the plan has a verdict. It opens with the overrides (forced PASS, PASS with no acceptance command, skipped red runs, owner words and their use, waivers, files reviewed below their risk), then each phase with who wrote it, the plan revision, the graded candidate and its review, the Test plan, each PR finding's outcome, the open items and the time from the first run's start to the last run's end. It is a status export, not a check that every phase passed.",
+   "detail": "Writes the test report once every run of the plan has a verdict. It opens with the overrides (forced PASS, PASS with no acceptance command, skipped red runs, owner words and their use, waivers, files reviewed below their risk), then each phase with who wrote it, the plan revision, the graded candidate and its review, each PR finding's outcome, the open items and the time from the first run's start to the last run's end. It is a status export, not a check that every phase passed.",
    "facts": [
     [
      "Command",
@@ -828,7 +828,7 @@ window.CONCORD_MAP = {
    "title": "report"
   },
   "report-file": {
-   "detail": "The report --report writes in the runs root, for your acceptance test: overrides first, then the phases, the Test plan, the reviews and each finding's outcome, the open items and the time the runs took.",
+   "detail": "The report --report writes in the runs root, for your acceptance test: overrides first, then the phases, the reviews and each finding's outcome, the open items and the time the runs took.",
    "facts": [],
    "id": "report-file",
    "kind": "file",
@@ -1098,6 +1098,41 @@ window.CONCORD_MAP = {
    "source": "concord/concord.py",
    "sub": "Every run, every repo",
    "title": "runs.jsonl"
+  },
+  "tester": {
+   "detail": "Writes the tests of a Concord plan's Expect phase (`Executor: tester`) - end-to-end tests from the ticket and boundary tests from the parts' Interfaces - before any part is built, without seeing the plan's reasoning or any implementation. Give it the approved plan path and the phase number.",
+   "facts": [
+    [
+     "Reads",
+     "The approved plan's ticket record and each part's Interfaces: and Files:, never its design."
+    ],
+    [
+     "Writes",
+     "The end-to-end and boundary tests in its phase's Files:, each failing on the current code."
+    ],
+    [
+     "Never",
+     "Reads the plan's reasoning or an implementation, or writes a file its phase does not list."
+    ],
+    [
+     "Model",
+     "sonnet effort high"
+    ],
+    [
+     "Tools",
+     "Read, Edit, Write, Bash, Grep, Glob"
+    ],
+    [
+     "Preloads",
+     "concord:lean-testing"
+    ]
+   ],
+   "id": "tester",
+   "kind": "writer",
+   "name": "tester",
+   "source": "adapters/claude-code/agents/tester.md",
+   "sub": "Writes the plan's tests",
+   "title": "tester"
   },
   "ticket": {
    "detail": "You start a ticket in Claude Code with /concord:run and a mode. In execute mode the planning session writes every phase; in delegate mode, the default, each phase goes to the executor the approved plan assigns. To continue a plan from where its records stand, name it with --plan.",
@@ -1487,6 +1522,12 @@ window.CONCORD_MAP = {
      "from": "begin-end",
      "kind": "calls",
      "route": "h",
+     "to": "tester"
+    },
+    {
+     "from": "begin-end",
+     "kind": "calls",
+     "route": "h",
      "to": "implementer"
     },
     {
@@ -1545,6 +1586,7 @@ window.CONCORD_MAP = {
     {
      "ids": [
       "planning-session",
+      "tester",
       "implementer",
       "implementer-opus48",
       "executor",
@@ -1624,32 +1666,37 @@ window.CONCORD_MAP = {
     {
      "id": "planning-session",
      "x": 672,
-     "y": 60
+     "y": 14
+    },
+    {
+     "id": "tester",
+     "x": 672,
+     "y": 86
     },
     {
      "id": "implementer",
      "x": 672,
-     "y": 132
+     "y": 158
     },
     {
      "id": "implementer-opus48",
      "x": 672,
-     "y": 204
+     "y": 230
     },
     {
      "id": "executor",
      "x": 672,
-     "y": 276
+     "y": 302
     },
     {
      "id": "exit-7",
      "x": 672,
-     "y": 348
+     "y": 374
     },
     {
      "id": "report-file",
      "x": 672,
-     "y": 420
+     "y": 446
     }
    ],
    "title": "Command: /concord:run"
@@ -2269,7 +2316,7 @@ window.CONCORD_MAP = {
      "ids": [
       "plan-file"
      ],
-     "label": "It feeds the Test plan of"
+     "label": "It guides the tests of"
     }
    ],
    "id": "lean-testing",

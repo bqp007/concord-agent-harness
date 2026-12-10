@@ -19,55 +19,56 @@ Ship: <PR to <branch>, or no PR and why>
 - Q1 <a question that no phase depends on, or "none">
 
 ## Design
-- <the change by workflow stage, one line each>
-
-## Test plan
-| Behavior | Existing tests | Action | Home | Source |
-|---|---|---|---|---|
-| <one touched behavior> | <test names, or none> | <KEEP, EXTEND, MERGE, REPLACE, DELETE or ADD> | <test file> | <the ticket, an owner decision, a public interface, a real caller or an existing test; none for KEEP> |
+- <the parts, and where and how they meet, one line each>
 
 ## Conflicts between sources
 - <spec, code, Figma or cases that disagree, or "none">
 
-## Phase 1 - Failing tests for <behaviour>
-Executor: planner
+## Phase 1 - Expect
+Executor: tester
 Risk: low
-Files: tests/test_module.py
+Files: tests/test_feature.py, tests/test_parse_boundary.py
 Baseline: skip
-Purpose: failing tests that tell the intended behaviour from the current one and the obvious wrong fix.
+Purpose: end-to-end tests from the ticket and boundary tests from the parts' `Interfaces:`, each failing on the
+current code.
 Acceptance:
-- `pytest tests/test_module.py -q` (fails until Phase 2)
+- `pytest tests/test_parse_boundary.py -q` (fails until Phase 2)
+- `pytest tests/test_feature.py -q` (fails until Phase 4)
 
-## Phase 2 - <short name>
+## Phase 2 - <part A>
 Executor: free-deepseek-flash
 Risk: medium
-After: 1 (<the reason it waits>)
-Files: path/to/module.py
-Follow-through: docs/module.md
-Purpose: <the observable behaviour this phase delivers>
-Steps:
-1. <an operation that must happen, or must happen in this order, with the reason>
-Notes:
-- path/to/caller.py:main - the only caller
-- path/to/module.py:40-60 - the old parser
+After: 1 (its boundary tests)
+Files: path/to/parse.py, tests/test_parse.py
+Purpose: <the observable behaviour this part delivers>
 Interfaces:
-- `def parse(raw: str) -> Result` (new): raises `ValueError` on empty input
-Decisions: <choices not to revisit>
+- `def parse(raw: str) -> Result` (new; Phase 3 calls it): raises `ValueError` on empty input
 Acceptance:
-- `pytest tests/test_module.py -q`
-- `pytest tests/test_existing.py -q` (characterization)
-- `git diff --quiet HEAD -- include/` (characterization: no phase changes include/)
+- `pytest tests/test_parse_boundary.py tests/test_parse.py -q`
 Out of scope: <tempting edits>
+
+## Phase 3 - <part B>
+(as Phase 2)
+
+## Phase 4 - Join
+Executor: planner
+After: 2, 3 (the parts it joins)
+Purpose: the parts together pass the end-to-end tests.
+Acceptance:
+- `pytest tests/test_feature.py -q`
 
 ## Handoff
 (if another session runs it)
 - <settled decisions, what the investigation learned>
 
 <!--
-- The verifier's APPROVE binds the ticket record, the Test plan and each phase's text but its `Executor:`, `After:`
-  and `Notes:`. Anything else may change after it (the design, the conflicts between sources, the open questions, the
-  handoff, those three fields): the report lists each such edit as a diff against the approved text. An edit of what
-  the APPROVE binds needs a new verdict.
+- Flow: the planner splits the work into parts and states only their boundaries and their order; the tester writes
+  the tests; each executor builds one part with a free hand on the method; the join runs the end-to-end tests.
+- The verifier's APPROVE binds the ticket record, the grading files and each phase's text but its `Executor:`,
+  `Size:` and `After:`. Anything else may change after it (the design, the conflicts between sources, the open
+  questions, the handoff, those fields, except an `Executor:` edit that moves a phase to or from the tester): the
+  report lists each such edit as a diff against the approved text. An edit of what the APPROVE binds needs a new
+  verdict.
 - The ticket record (`## Ticket`, `## Settled`, `## Defaults taken`) is approved text: the executor, the verifier and
   the reviewers read it from the approved revision, whole. `## Ticket` holds the ticket verbatim in a code fence, so
   that its own headings stay in it: a ticket outside a fence ends at its first `## ` heading, which every plan reader
@@ -79,6 +80,18 @@ Out of scope: <tempting edits>
   text, which none of them reads: a choice that a phase depends on goes in `## Defaults taken`. `--lint` prints a
   PLAN LINT line for a plan with no `## Ticket`, for a ticket outside a fence and for a default with no `Source:`.
   No one after the planner sees the owner's original, so the planner's copy is the ticket that binds.
+- Expect: one phase with `Executor: tester`, run by the tester agent, which reads only the ticket record and the
+  parts' `Interfaces:`. Its `Files:` are the grading files: every other executor phase that changes one is rejected
+  and cannot pass (exit 7). End-to-end tests check what the ticket states; boundary tests check each `Interfaces:`
+  entry. New cases per behaviour by the phase's Risk: low 1, medium 2, high 4 (the `concord:lean-testing` budget).
+  A test that accepts any answer checks nothing: when two outputs are allowed, test the property both must have.
+- Parts: one phase each, about 5 files and one purpose. `Interfaces:` names only the part's boundary: what its
+  neighbours call or receive, exactly. Its internals, their unit tests (in its own `Files:`) and its method are the
+  executor's. A part runs its boundary tests and its own tests, never the end-to-end tests.
+- Join: a planner phase after the last part, with no `Files:`, whose acceptance is the end-to-end tests. A failure
+  goes back to the part whose boundary test should have caught it, as a test defect to the tester, or to the planner
+  when the split was wrong.
+- A ticket with one part needs no join: its phase runs the end-to-end tests.
 - `After:` names only a real wait, with its reason. `After:` and `Executor:` are scheduling advice: no run checks that
   the phases it waits for passed or that its executor is the one named.
 - Risk (default medium) picks the review: low = approve-only flash, medium = the reviewer-opus55 agent, high = the
@@ -93,21 +106,11 @@ Out of scope: <tempting edits>
 - Follow-through: patterns for the files that change only because the phase's change requires it and carry no
   behavior of their own: docs that describe the changed code, build source lists, generated notes. They join the
   write scope and the lock, and the run's report lists the ones changed (`follow-through:`). Never
-  tests, fixtures, grading files or the `Cases:` file: a Test plan Home file stays a grading file whatever a pattern
+  tests, fixtures, grading files or the `Cases:` file: a tester's file stays a grading file whatever a pattern
   covers.
-- `Purpose:` says the observable behaviour, `Interfaces:` and `Decisions:` the binding constraints, `Notes:` guidance.
-  Nothing checks `Interfaces:`: it guides the implementer and the reviewer. The method is the executor's, whichever model runs the phase: a plan
-  states the requirements, and the order work must take with its reason, never a method of its own. `Steps:` is
-  optional and binds executor and reviewer: write it only for operations that must happen, or must happen in that
-  order, each with its reason. The `Steps:` of an approved plan stay required, in their order. A `Decisions:` clause
-  that fixes an internal method needs a cited source (the ticket, a public interface, a real caller or a pre-change
-  test); a planner default goes in `Notes:` as a hint.
 - Split: a ticket whose parts can land and be reviewed apart gets a `## Split` table instead of phases,
   `| Child | Done when | Files | Interface it gives the others | After |`, one row per child ticket. It is verified
   and approved once; each child then gets its own plan and run (`/concord:run`, "A large ticket").
-- Notes: the dispatcher inlines each pointer's current code into the executor's task, resolving functions by name, as
-  line numbers drift between runs. That code, the repository notes and any `--extra` feedback are read at each run
-  and are not part of the approved plan's hash.
 - Acceptance: one command per list line, or the inline value after `Acceptance:`; inline code on a continuation line
   or inside a parenthesised note is prose. Commands run under `/bin/sh -c` without pipefail. A command marked
   `(fails until …)` must fail as a test until then: a non-zero exit other than a timeout (124), a command that
@@ -121,15 +124,8 @@ Out of scope: <tempting edits>
   needs paths unchanged (`git diff --quiet HEAD -- <paths>`) names only paths that no phase up to its own changes;
   one that covers a tracked file of such a phase's `Files:` fails on correct work: `--lint` prints an ACCEPTANCE
   CONFLICT line for it and `--plan-verdict` records no APPROVE.
-- Test plan: the rows and actions follow the `concord:lean-testing` skill, within its budget of new cases per behaviour
-  (low 1, medium 2, high 4 by the phase's Risk). Home names the test file: an executor phase that changes a Home file
-  its Files: does not list is rejected and cannot pass (exit 7). Source names the requirement a row's tests check: the ticket, an owner
-  decision, a public interface, a real caller or an existing test; `--lint` prints a PLAN LINT line for a row that is
-  not KEEP and names none. EXTEND keeps every old assertion of its tests; a row that changes an old expectation is
-  REPLACE, and DELETE removes a test. The old-test check (`concord.py --suite --base <start>`, `/concord:run` §8) lists
-  each old test the change broke, and the reviewer checks it against these rows and their Source. A test that accepts
-  any answer checks nothing: when two outputs are allowed, test the property both must have.
+- The old-test check (`concord.py --suite --base <start>`, `/concord:run` §8) lists each old test the change broke,
+  and the reviewer checks each against the ticket.
 - A heading or a `Field:` line inside a closed code fence is example text. A phase with two headings, or a field
   given twice: every command reads the first.
-- One phase: about 5 files and one purpose; Steps, Notes, Interfaces, Decisions, Out of scope only when needed.
 -->

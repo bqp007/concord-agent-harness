@@ -71,7 +71,7 @@ missing; 4 unknown model (--fork-graded: a run in the fork or --dest is open); 5
 refused (an acceptance result missing or not the expected one, a grading file or the plan changed outside the phase's
 write scope, a checkout that no longer holds the graded candidate), or --grade refused (the run's trees are gone); 8 PR review-round cap; 9 provider refusal; 10 attempt cap (three attempts
 of the phase since its last PASS); 11 plan text that no plan-verifier APPROVE covers (an edit outside the ticket
-record, the Test plan and the phases' requirements keeps one), or the approved revision's plan read gone,
+record, the grading files and the phases' requirements keeps one), or the approved revision's plan read gone,
 unreadable or changed after it;
 75 PR head unsettled or unverified (gh's head and the fetched pull ref differ, or one is unreadable; run again); 124
 timeout; 125 resource limit (run watchdog, or free disk below the floor); 130 a delegate run interrupted (its executor

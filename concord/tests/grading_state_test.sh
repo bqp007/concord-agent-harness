@@ -8,14 +8,14 @@
 # Session runs (--begin, --end), no executor, no network.
 # Run: bash ~/.claude/concord/tests/grading_state_test.sh   (exit 0 = all passed).
 # newrepo NAME ACCEPTANCE [FILES] [HOME] [HEAD]: repo $T/NAME (R) with a.py, b.py, c.py (three lines) and README.md
-# committed, and PLAN_A.md: HEAD lines, a Test plan whose Home is HOME (default tests/t.sh) and phase 1 with FILES
-# (default a.py) and ACCEPTANCE
+# committed, and PLAN_A.md: HEAD lines, phase 1 with FILES (default a.py) and ACCEPTANCE, and a tester phase 9 whose
+# Files: is HOME (default tests/t.sh)
 . "$(dirname "$0")/lib.sh"; fixture
 newrepo(){ R="$T/$1"; mkdir -p "$R/tests" && ( cd "$R" && git init -q
   printf 'x = 1\n' > a.py; printf 'y = 1\n' > b.py; printf 'c1\nc2\nc3\n' > c.py; printf 'readme\n' > README.md
   printf 'true\n' > tests/t.sh; printf '.claude/\n' > .gitignore; git add -A && git commit -qm init
-  printf '# Plan\n%b\n## Test plan\n| Behavior | Existing tests | Action | Home |\n|---|---|---|---|\n| a | t | KEEP | %s |\n\n## Phase 1 - change a\nExecutor: deepseek-flash\nFiles: %s\nAcceptance:\n- `%s`\n' \
-    "${5:-}" "${4:-tests/t.sh}" "${3:-a.py}" "$2" > PLAN_A.md ) || setup_failed "$1"
+  printf '# Plan\n%b\n## Phase 1 - change a\nExecutor: deepseek-flash\nFiles: %s\nAcceptance:\n- `%s`\n\n## Phase 9 - Expect\nExecutor: tester\nFiles: %s\n' \
+    "${5:-}" "${3:-a.py}" "$2" "${4:-tests/t.sh}" > PLAN_A.md ) || setup_failed "$1"
   approve PLAN_A.md "$R"; }
 # stdrepo NAME: $T/NAME (R) as `newrepo NAME 'grep -q 2 a.py'` makes it. The first call builds and approves it once as
 # $T/tpl/std, which nothing touches afterwards (the plan approval names that folder as its checkout, and a copy keeps
@@ -45,7 +45,7 @@ begin; RC=$?; [ $RC -eq 0 ] && $DP --abort last --repo "$R" > /dev/null 2>&1
 newrepo r02b 'grep -q 2 a.py' 'a.py' "$T/outside.txt"
 begin; RC=$?; [ $RC -eq 0 ] && $DP --abort last --repo "$R" > /dev/null 2>&1
 [ $RC -eq 2 ] && grep -qF "$T/outside.txt" "$T/b.txt" && ! grep -q Traceback "$T/b.txt" \
-  && ok "an absolute Test plan Home is refused (exit 2), naming it" || { bad "absolute Home: --begin rc=$RC"; tail -3 "$T/b.txt"; }
+  && ok "an absolute grading file is refused (exit 2), naming it" || { bad "absolute grading file: --begin rc=$RC"; tail -3 "$T/b.txt"; }
 
 echo "== a skip-worktree file is in the candidate"
 stdrepo r03; git -C "$R" update-index --skip-worktree README.md

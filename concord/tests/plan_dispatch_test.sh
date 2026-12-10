@@ -118,11 +118,11 @@ lint 1
   && grep -qF 'fence' <<< "$BARE" && grep -qF '## Acceptance criteria' <<< "$BARE" \
   && ok "--lint names a plan with no ## Ticket, a ticket outside a fence with the heading that ends its copy, and a default with no Source:; a fenced ticket and a full record draw none of these" \
   || { bad "ticket lint: $L1 lines for the full record; bare ticket: '$BARE'"; grep LINT "$T/out.txt"; }
-unit "a fenced ticket's own headings are no plan sections: a Test plan table inside it names no grading file" <<'PY'
-from concordlib.plan import test_plan_files
-plan = ("# Plan\n## Ticket\n```text\n## Test plan\n| Case | Home |\n|---|---|\n| x | ticket.py |\n```\n"
-        "## Test plan\n| Behavior | Existing tests | Action | Home |\n|---|---|---|---|\n| t | none | ADD | tests/test_a.py |\n")
-assert test_plan_files(plan) == ["tests/test_a.py"], test_plan_files(plan)
+unit "a tester phase's Files: are the grading files; a fenced ticket's own ## Phase heading names none" <<'PY'
+from concordlib.plan import grading_files
+plan = ("# Plan\n## Ticket\n```text\n## Phase 1 - x\nExecutor: tester\nFiles: ticket.py\n```\n"
+        "## Phase 1 - a\nFiles: a.py\n\n## Phase 2 - tests\nExecutor: tester\nFiles: tests/test_a.py\n")
+assert grading_files(plan) == ["tests/test_a.py"], grading_files(plan)
 PY
 unit "a PR packet that cuts a long plan says where the whole text is" "$T" <<'PY'
 from pathlib import Path
@@ -169,19 +169,19 @@ $DP --restore "$(rid)" --repo "$R" > "$T/rs.txt" 2>&1
 [ "$(mj "$RUN/meta.json" 'm.get("backed_up")')" = "['a/sub/b.py']" ] && [ "$(cat "$R/a/sub/b.py")" = "b = 1" ] \
   && ok "a file that Files: a/*.py scopes (a/sub/b.py) is backed up and --restore puts it back" \
   || { bad "a/*.py backup: backed_up $(mj "$RUN/meta.json" 'm.get("backed_up")')"; cat "$T/rs.txt"; }
-newrepo '# Plan\n## Test plan\n| Behavior | Existing tests | Action | Home |\n|---|---|---|---|\n| t | none | ADD | tests/test_a.py |\n\n## Phase 1 - a\nExecutor: planner\nFiles: tests/*.txt\nAcceptance:\n- `true`\n'
+newrepo '# Plan\n## Phase 1 - a\nExecutor: planner\nFiles: tests/*.txt\nAcceptance:\n- `true`\n\n## Phase 9 - Expect\nExecutor: tester\nFiles: tests/test_a.py\n'
 mkdir -p "$R/tests" && printf 'pass\n' > "$R/tests/test_a.py" && git -C "$R" add -A && git -C "$R" commit -qm t
 approve PLAN_T.md "$R"
 $DP --begin 1 --label planner --plan PLAN_T.md --no-baseline --repo "$R" > "$T/out.txt" 2>&1; B=$(bid)
 echo 'assert True' >> "$R/tests/test_a.py"; $DP --end "$B" --repo "$R" > "$T/out.txt" 2>&1
 $DP --verdict "$B" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
 [ -n "$B" ] && [ $RC -eq 0 ] && [ "$(mj "$R/.git/concord/$B/meta.json" 'm.get("grading_files")')" = "['tests/test_a.py']" ] \
-  && ok "a Test plan Home outside Files: tests/*.txt stays a grading file (membership, not lock overlap), so the planner may write it" \
+  && ok "a tester phase's file outside Files: tests/*.txt stays a grading file (membership, not lock overlap), so the planner may write it" \
   || { bad "grading file dropped by overlap: PASS rc=$RC"; grep '^OUT OF' "$T/out.txt"; tail -2 "$T/v.txt"; }
 
 echo "== OpenCode's edit rules follow the write policy"
 perm(){ sed -n 's/^opencode permission: //p' "$T/out.txt" | python3 -I -c "import json,sys; e=json.load(sys.stdin)['permission'].get('edit'); print(eval(sys.argv[1], {'e': e}))" "$1" 2>&1; }
-newrepo '# Plan\n## Test plan\n| Behavior | Existing tests | Action | Home |\n|---|---|---|---|\n| t | none | ADD | tests/test_a.py |\n\n## Phase 1 - a\nFiles: a.py\nFollow-through: tests/**\nAcceptance:\n- `true`\n'
+newrepo '# Plan\n## Phase 1 - a\nFiles: a.py\nFollow-through: tests/**\nAcceptance:\n- `true`\n\n## Phase 9 - Expect\nExecutor: tester\nFiles: tests/test_a.py\n'
 dry opencode
 [ "$(perm '(list(e)[0], e["*"], e.get("PLAN_T.md"), e.get("tests/test_a.py"))')" = "('*', 'allow', 'deny', 'deny')" ] \
   && ok "OpenCode may edit every file but the plan and the grading files, which come after the catch-all, so they win" \
