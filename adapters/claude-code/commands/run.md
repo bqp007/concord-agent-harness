@@ -20,15 +20,16 @@ Mode and input: $ARGUMENTS. `execute`: this session writes every phase. `delegat
 - Phases named in the request (`2`, `1,3`, `2-4`, `all` = every phase that `concord.py --phases --plan <PLAN>` lists as CHANGED, FAIL or NOT RUN once an APPROVE covers the plan (§3); an OPEN or NO VERDICT phase has a run to finish first, §6) are the owner's go for those phases (§4 says how long a go holds), and the text after them is feedback for those phases (an executor run gets it as `--extra`; the planner applies it to its own phases), never a new task. In delegate mode a model named in the request overrides `Executor:` for this request (`concord.py --resolve "<name>"`; ask when it is unknown or ambiguous), and `escalate` takes the next step of models.conf `ladder`.
 
 ## 2. Route and plan
-No plan yet: send each problem to the action that can solve it.
+No plan yet: send each problem to the action that can solve it. The first row that fits wins.
 
 | Situation | Route |
 |---|---|
-| Clear outcome, bounded change | `direct`: no plan and no verifier. This session inspects, edits and tests (in delegate mode too: the dispatcher runs only plan phases), then runs §8 on the diff. |
-| Unexpected test failure | `repair`: compare with the base (`concord.py --suite --base <start>`), repair within the owner's limit (`OWNER.md`, else three attempts), and plan only when the diagnosis shows work that needs an order. |
 | Owner limit reached (scope, attempts, spend) | `ask`: stop and ask. A plan cannot add scope. |
 | Two materially different outcomes that no source settles | `needs-decision`: stop and ask the owner which one (NEEDS_DECISION). An unattended run may finish a provisional candidate on a stated default; report it as withheld, never as delivered. |
-| Known dependencies or a required order | `plan`: load `concord:plan` with the mode. The plan splits the work into parts, with their boundaries and their order; the tester writes the tests; each executor makes every other choice in its part. |
+| Unexpected test failure | `repair`: compare with the base (`concord.py --suite --base <start>`), repair within the owner's limit (`OWNER.md`, else three attempts), and plan only when the diagnosis shows work that needs an order. |
+| Clear outcome, a small change (one part, a few files) | `direct`: no plan and no verifier. This session inspects, edits and tests (in delegate mode too: the dispatcher runs only plan phases), then runs §8 on the diff. |
+| Clear outcome, and either a change too big for one session (the plan is what the next session resumes), or delegate mode with executors cheaper than this session's model (the planner writes the parts, and the cheaper executors write the code) | `plan`: load `concord:plan` with the mode. The plan splits the work into parts, with their boundaries and their order; the tester writes the tests; each executor makes every other choice in its part. |
+| Clear outcome, any other change | `direct`, as above. |
 
 Until §8, the direct and repair routes load only `concord:design-review` and `concord:lean-testing`; `concord:plan`, which reads PLAN_TEMPLATE.md, loads only on the plan route.
 

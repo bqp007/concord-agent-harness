@@ -105,7 +105,7 @@ assert not p, "; ".join(p)
 EOF
 
 echo "== units: normalise, verdict, render"
-unit "normalize (no repro -> NOTE), dispatcher verdict, exact render" "$T" <<'EOF'
+unit "normalize (no repro or rare -> NOTE), dispatcher verdict, exact render" "$T" <<'EOF'
 import sys
 from concordlib.schema import normalize_findings, render_review, review_verdict
 p = []
@@ -118,9 +118,10 @@ def F(sev, path, line, problem, fix="", repro=None, line_end=None, **kw):
 diff = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1,1 +1,2 @@\n x = 1\n+y\n"
 try:
     n = normalize_findings([F("MEDIUM", "a.py", 2, "m"), F("HIGH", "a.py", 2, "h", repro=R), F("NOTE", "a.py", 2, "n"),
-                              F("BLOCKER", "a.py", 2, "b", repro={"input": "i", "expected": "", "actual": "a"})])
-    if [x["severity"] for x in n] != ["NOTE", "HIGH", "NOTE", "NOTE"] or n[0]["auto"] != ["no reproduction, was MEDIUM"] \
-            or n[3]["auto"] != ["no reproduction, was BLOCKER"] or n[1]["auto"] or n[2]["auto"]:
+                              F("BLOCKER", "a.py", 2, "b", repro={"input": "i", "expected": "", "actual": "a"}),
+                              F("HIGH", "a.py", 2, "r", repro=R, likelihood="rare")])
+    if [x["severity"] for x in n] != ["NOTE", "HIGH", "NOTE", "NOTE", "NOTE"] or n[0]["auto"] != ["no reproduction, was MEDIUM"] \
+            or n[3]["auto"] != ["no reproduction, was BLOCKER"] or n[4]["auto"] != ["rare, was HIGH"] or n[1]["auto"] or n[2]["auto"]:
         p.append(f"normalize: {[(x['severity'], x['auto']) for x in n]}")
     if (review_verdict([]), review_verdict([F("NOTE", "a.py", 1, "n")]), review_verdict([F("MEDIUM", "a.py", 1, "m", repro=R)]),
             review_verdict([F("HIGH", "a.py", 1, "h", repro=R)]),

@@ -681,7 +681,7 @@ window.CONCORD_MAP = {
     ],
     [
      "Writes",
-     "One VERDICT block: APPROVE or REVISE, with CUT, MERGE and FIX items, CONFLICTS and PLAN_GAPS."
+     "One VERDICT block of at most 15 lines: APPROVE or REVISE, with FIX items, notes and CONFLICTS."
     ],
     [
      "Never",
@@ -697,7 +697,7 @@ window.CONCORD_MAP = {
     ],
     [
      "Preloads",
-     "concord:design-review, concord:lean-testing"
+     "concord:design-review"
     ]
    ],
    "id": "plan-verifier",
@@ -1172,7 +1172,7 @@ window.CONCORD_MAP = {
    "title": "tier"
   },
   "verify-plan": {
-   "detail": "Have a fresh verifier challenge a plan against the actual repository - which claims and assumptions fail, which acceptance checks would pass broken code, which risk labels are too low, and what to cut or fix. Use it whenever a plan should be verified, checked or challenged before it is approved or run; for a Concord PLAN_<ticket>.md it records the verdict that the dispatcher's run gate requires, bound to the exact text the verifier read.",
+   "detail": "Have a fresh verifier judge a plan as a technical lead - whether it should be a direct change, whether it is lean and parallel enough, whether its boundaries are exact, and which claims it rests on fail. Use it whenever a plan should be verified, checked or challenged before it is approved or run; for a Concord PLAN_<ticket>.md it records the verdict that the dispatcher's run gate requires, bound to the exact text the verifier read.",
    "facts": [
     [
      "You type",
@@ -2279,12 +2279,6 @@ window.CONCORD_MAP = {
      "to": "lean-testing"
     },
     {
-     "from": "plan-verifier",
-     "kind": "calls",
-     "route": "h",
-     "to": "lean-testing"
-    },
-    {
      "from": "principles",
      "kind": "feeds",
      "route": "h",
@@ -2301,8 +2295,7 @@ window.CONCORD_MAP = {
     {
      "ids": [
       "run",
-      "plan",
-      "plan-verifier"
+      "plan"
      ],
      "label": "Loaded by"
     },
@@ -2324,7 +2317,7 @@ window.CONCORD_MAP = {
     {
      "id": "lean-testing",
      "x": 224,
-     "y": 132
+     "y": 96
     },
     {
      "id": "run",
@@ -2337,19 +2330,14 @@ window.CONCORD_MAP = {
      "y": 72
     },
     {
-     "id": "plan-verifier",
-     "x": 0,
-     "y": 144
-    },
-    {
      "id": "principles",
      "x": 0,
-     "y": 264
+     "y": 192
     },
     {
      "id": "plan-file",
      "x": 448,
-     "y": 132
+     "y": 96
     }
    ],
    "title": "Skill: /concord:lean-testing"
