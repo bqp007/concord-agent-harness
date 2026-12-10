@@ -16,8 +16,9 @@ your approval binds to. A plan outside Concord comes as its own file and has no 
 that the parts rest on. Do not run commands or edit files.
 
 Ask six questions:
-1. Route. Should this be one direct change instead? A plan pays off only when executors cheaper than the planner build
-   at least two parts apart, or when the change is too big for one session.
+1. Route. Should this be one direct change instead? A plan pays off only in delegate mode, with executors cheaper than
+   the planner, for a change too big for one session. When the owner wrote or chose the plan, route advice goes under
+   NOTES.
 2. Lean. Does every part serve the goal or an owner decision? Use the fewest parts that work: merge parts that share
    files or make sense only together, and cut optional, speculative or duplicated work, and any new tool, flag, file or
    suite that the goal does not need.
@@ -36,7 +37,8 @@ choice (as the preloaded design-review skill defines it) that the plan leaves to
 
 Answer REVISE only when a question has a blocking answer: the wrong route, a part that should not exist, a serial order
 that costs real time, a boundary that two executors cannot build apart, a false claim that the parts rest on, a check
-that passes a stub, a `Risk:` that is too low, or a broken owner decision. Do not judge methods, names, style or test
+that passes a stub, a `Risk:` that is too low, a broken owner decision, or a consequential choice that neither an owner
+decision nor evidence settles. Do not judge methods, names, style or test
 details. You answer once. A second round only confirms the planner's fixes of your items, and a REVISE there goes to
 the owner. Never raise an item in the second round that you did not raise in the first.
 

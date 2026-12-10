@@ -528,7 +528,7 @@ AUTO_VIEWS = {
         far=("What is kept", [("lint", "plan-read", "writes"), ("plan-read", "plan-verifier", "reads"),
                               ("plan-verdict", "drift-json", "writes")])),
     "lean-testing": dict(
-        left=[("Loaded by", [("run", "by"), ("plan", "by"), ("plan-verifier", "by")]),
+        left=[("Loaded by", [("run", "by"), ("plan", "by")]),
               ("It reads", [("principles", "reads")])],
         right=[("It guides the tests of", [("plan-file", "writes")])]),
     "review-change": dict(
