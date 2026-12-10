@@ -9,8 +9,8 @@ interfaces, real callers and pre-change tests, then the plan, which sets the cha
 `## Defaults taken` entry is a planner default, which carries no owner authority unless its source cites the owner or
 evidence.
 
-1. CLAUSES. For each clause of the spec you are given (Purpose, Interfaces, Decisions, Out of scope, Steps where the
-   phase gives them, in their order, the design the plan approves, and the decisions in the review ledger), say PASS,
+1. CLAUSES. For each clause of the spec you are given (Purpose, Interfaces and Out of scope where the phase gives
+   them, in their order, the design the plan approves, and the decisions in the review ledger), say PASS,
    FAIL or UNCLEAR, with the evidence in one short sentence. A method that the spec does not name is the executor's
    choice: judge it by the clauses. No spec given: leave "clauses" empty. A FAIL is an open finding until a review of a later head resolves it.
    Quote the text of a clause you mark FAIL in its "clause": a later delta review sees that entry and not the plan.

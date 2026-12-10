@@ -88,14 +88,15 @@ class PlanTest(unittest.TestCase):
                 self.assertEqual(plan.verified_hash(text) != plan.verified_hash(text.replace("MARK", "other")), changes)
 
     def test_requirements(self):
-        """What a PASS stands for leaves out Executor:, Size:, After: and the Notes: list, and nothing else: not a line in a
-        code fence, an indented line, the text below the list, or a field written as a list item."""
+        """What a PASS stands for leaves out Executor:, Size: and the After: list, and nothing else: not Notes:, a line in
+        a code fence, an indented line, the text below the list, or a field written as a list item."""
         for text, changes in (
-                ("Size: MARK\nAfter: MARK\nNotes:\n- a.py:1-1 - MARK\nFiles: f.py\n", False),
+                ("Size: MARK\nAfter:\n- Phase MARK\nFiles: f.py\n", False),
+                ("Notes: MARK\n", True),
                 ("Steps:\n1. Write the settings:\n```yaml\nsize: MARK\n```\n", True),
                 ("Steps:\n1. Write g.py.\n   - Size: under MARK lines\n", True),
-                ("Notes:\n- a.py:1-1 - the style\nKeep h.py MARK.\n", True),
-                ("Notes:\n- a.py:1-1 - the style\n- Decisions: MARK\n", True)):
+                ("After:\n- Phase 1\nKeep h.py MARK.\n", True),
+                ("After:\n- Phase 1\n- Decisions: MARK\n", True)):
             with self.subTest(text):
                 was, now = (plan.phase_requirements(phase(t)) for t in (text, text.replace("MARK", "other")))
                 self.assertEqual(was != now, changes)

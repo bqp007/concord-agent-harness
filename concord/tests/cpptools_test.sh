@@ -1,25 +1,14 @@
 #!/bin/bash
-# concord.py on C++ phases, and a few plan and argument checks: the template's git diff --quiet example carries the
-# (characterization) marker (4); --repo takes a directory (8); --restore leaves restored sources newer than the build (2).
+# concord.py on C++ phases, and a few argument checks: --repo takes a directory (8); --restore leaves restored sources
+# newer than the build (2).
 # Section 2 builds a small CMake project (SKIP without cmake, ctest, c++). No network: fake qwen executor and reviewer.
 # Run: bash ~/.claude/concord/tests/cpptools_test.sh [SECTION ...]   (default all; exit 0 = every selected check passed)
-. "$(dirname "$0")/lib.sh"; sections "4 8 2" "$@"; fixture
+. "$(dirname "$0")/lib.sh"; sections "8 2" "$@"; fixture
 mtime(){ python3 -I -c 'import os,sys; print(os.stat(sys.argv[1]).st_mtime_ns)' "$1"; }
 # newrepo PLAN_BODY: a.py, tests/test_a.py (passes) and PLAN_T.md whose phase 1 text is PLAN_BODY (printf format)
 newrepo(){ rm -rf "$R"; gitrepo "$R" 'mkdir tests; printf "x = 1\n" > a.py; printf "assert True\n" > tests/test_a.py'
   printf "# Plan\n## Phase 1 - change a\nExecutor: deepseek-flash\n$1" > "$R/PLAN_T.md"; approve PLAN_T.md "$R"; }
 run(){ FAKE_ACTIONS="$1" $DP 1 --plan PLAN_T.md --via qwen --model fake/m --repo "$R" > "$T/out.txt" 2>&1; }
-if sel 4; then
-echo "== 4 the template's git diff --quiet example carries the (characterization) marker"
-# the form passes before any change, so without the marker a phase copied from the template gets a BASELINE WARNING
-unit "PLAN_TEMPLATE.md's git diff --quiet example carries the (characterization) marker" "$SRC/PLAN_TEMPLATE.md" <<'PY'
-import sys
-from concordlib.plan import extract_phase, parse_acceptance_marked
-got = parse_acceptance_marked(extract_phase(open(sys.argv[1]).read(), 2))
-assert [marked for cmd, marked in got if cmd.startswith("git diff --quiet")] == [True], got
-PY
-fi
-
 if sel 8; then
 echo "== 8 --repo takes a directory"
 I=0; for r in no-such-checkout "$(python3 -I -c 'print("a" * 300)')"; do

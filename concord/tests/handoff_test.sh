@@ -1,31 +1,14 @@
 #!/bin/bash
-# Knowledge handoff from the planner to executors (2026-10-23, concord-diffusion). (1) A phase's Notes: pointers
-# (path:function, path:a-b) are resolved at dispatch and the current code is inlined into the executor's task; a
-# pointer that resolves to nothing is marked. (2) FOUND: lines of an executor's report land once in the plan's notes
-# file, and later executor and --review tasks of that plan include it. (3) Retry feedback is not called verifier
-# feedback. (4) --report writes the test report from recorded data, opens with the overrides, attributes each finding
-# outcome to its round, head and closing review, and stops the drift clock. No network: fake qwen executor, fake gh.
+# Knowledge handoff from the planner to executors (2026-10-23, concord-diffusion). (2) FOUND: lines of an executor's
+# report land once in the plan's notes file, and later executor and --review tasks of that plan include it. (3) Retry
+# feedback is not called verifier feedback. (4) --report writes the test report from recorded data, opens with the
+# overrides, attributes each finding outcome to its round, head and closing review, and stops the drift clock. No
+# network: fake qwen executor, fake gh.
 # Run: bash ~/.claude/concord/tests/handoff_test.sh   (exit 0 = every check passed)
 . "$(dirname "$0")/lib.sh"; fixture
 . "$SRC/tests/lib_pr.sh"; R="$T/repo"; RUNS="$R/.git/concord"; mkdir -p "$R"
 ( set -e; cd "$R"; git init -q
-  cat > a.py <<'PY'
-def keep():
-    return 'helper-line-two'
-
-
-def total(items):
-    s = 0
-    for it in items:
-        s += it["price"]  # marker-inside-total
-    return s
-
-
-def after():
-    return 'marker-after-total'
-PY
-  printf 'const out = helper(2);\nfunction main(x) {\n  return helper(x);\n}\n\nfunction helper(x) {\n  return x * 2; // marker-js-def\n}\n' > h.js
-  printf 'fn main() {\n    let v = helper(2);\n}\npub(crate) fn helper(x: i32) -> i32 {\n    x // marker-rs-def\n}\n' > h.rs
+  printf 'x = 1\n' > a.py
   printf '.claude/\n' > .gitignore; git add -A; git commit -qm init
   cat > PLAN_T.md <<'P'
 # Plan
@@ -33,12 +16,6 @@ PY
 Executor: deepseek-flash
 Risk: low
 Files: a.py
-Notes:
-- a.py:total - sums prices, ignores qty
-- a.py:1-2 - the helper above it
-- a.py:no_such_fn - gone
-- h.js:helper - the JS helper
-- h.rs:helper - the Rust helper
 Acceptance:
 - `grep -q qty a.py`
 P
@@ -46,15 +23,6 @@ P
 approve PLAN_T.md "$R"
 dry(){ $DP 1 --plan PLAN_T.md --via qwen --model fake/m --dry-run "$@" --repo "$R" > "$T/out.txt" 2>&1
   local id; id=$(sed -n 's/^DRY RUN \([^ ]*\)$/\1/p' "$T/out.txt" | head -1); cat "$RUNS/${id:-none}/prompt.txt" 2>/dev/null; }
-
-echo "== 1 Notes: pointers are inlined at dispatch"
-dry > "$T/p1.txt"
-grep -qF 'marker-inside-total' "$T/p1.txt" && ! grep -qF 'marker-after-total' "$T/p1.txt" \
-  && ok "1 a.py:total inlines that function and stops at its end" || { bad "1 function pointer"; tail -3 "$T/out.txt"; }
-grep -qF 'helper-line-two' "$T/p1.txt" && ok "1 a.py:1-2 inlines the line range" || bad "1 range pointer"
-grep -qF '(not found: a.py:no_such_fn)' "$T/p1.txt" && ok "1 a pointer that resolves to nothing is marked" || bad "1 missing pointer"
-grep -qF 'marker-js-def' "$T/p1.txt" && ok "1 h.js:helper inlines the definition, not an earlier call line" || bad "1 JS pointer"
-grep -qF 'marker-rs-def' "$T/p1.txt" && ok "1 h.rs:helper resolves a pub(crate) fn" || bad "1 Rust pointer"
 
 echo "== 2 FOUND: lines flow to later tasks of the plan"
 FAKE_ACTIONS='echo "# qty" >> a.py; printf "STATUS: DONE\nFOUND: a.py:8 marker-found-fact\n"' \
@@ -81,9 +49,7 @@ echo "== 4 --report: the test report for the Dev Acceptance Test (2026-11-15, ki
 H="$T/h"; mkdir -p "$H/tests"
 ( set -e; cd "$H"; git init -q
   printf 'x = 1\n' > a.py; printf 'echo old\n' > tests/a_test.sh; git add -A; git commit -qm init
-  printf '# Plan\nTier: M\n\n## Open questions\n- Q1 which name to show\n
-## Test plan (behavior ledger)\n| Behavior | Existing tests | Action | Home |\n|---|---|---|---|\n| marker-behavior-row | none | ADD | tests/a_test.sh |
-\n## Phase 1 - change a\nExecutor: deepseek-flash\nFiles: a.py, tests/a_test.sh\nAcceptance:\n- `grep -q 2 a.py`\n- `grep -q NEVER a.py`\n' > PLAN_rep.md
+  printf '# Plan\nTier: M\n\n## Open questions\n- Q1 which name to show\n\n## Phase 1 - change a\nExecutor: deepseek-flash\nFiles: a.py, tests/a_test.sh\nAcceptance:\n- `grep -q 2 a.py`\n- `grep -q NEVER a.py`\n' > PLAN_rep.md
 ) || setup_failed "the repository"
 approve PLAN_rep.md "$H"
 FAKE_ACTIONS='echo "x = 2" > a.py; printf "echo new1\necho new2\n" >> tests/a_test.sh' \
@@ -97,17 +63,16 @@ f = lambda i, sev, st, text: dict(id=f"F{i}", severity=sev, path="a.py", line=1,
                                   reviewer="opus55", run="r1", at="2026-11-15T00:00:00", status=st)
 json.dump(dict(key="PLAN_rep", next_finding=3, next_decision=1, decisions=[], findings=[
           f(1, "MEDIUM", "open", "medium-thing"), f(2, "NOTE", "note", "note-thing")]), open(sys.argv[1], "w"))' "$H/.git/concord/ledger/PLAN_rep-$TID8.json"
-perl -pi -e 's/marker-behavior-row/marker-live-edit/' "$H/PLAN_rep.md"      # an unapproved edit of the live Test plan
 $DP --report --plan PLAN_rep.md --repo "$H" > "$T/rep.txt" 2>&1; RC=$?
 REP=$(after report: "$T/rep.txt")
 [ $RC -eq 0 ] && [ "$REP" = "$H/.git/concord/reports/REPORT_rep-$TID8.md" ] && [ -f "$REP" ] \
   && ok "4.1 --report writes REPORT_<ticket>-<ticket id>.md in the runs root and prints its path" || { bad "4.1 rc=$RC path=$REP"; tail -3 "$T/rep.txt"; }
 [ -f "$REP" ] || REP="$T/none"
 prev=0; order=ok
-for h in "# Test report: rep" "## Overrides" "## Phases" "## Test plan" "## Test lines" "## Review" "## Open items for the DAT" "## Time"; do
+for h in "# Test report: rep" "## Overrides" "## Phases" "## Test lines" "## Review" "## Open items for the DAT" "## Time"; do
   n=$(grep -nxF -- "$h" "$REP" | head -1 | cut -d: -f1); { [ -n "$n" ] && [ "$n" -gt "$prev" ]; } || order="missing or out of order: $h"; prev=${n:-0}
 done
-[ "$order" = ok ] && ok "4.2 the report opens with Overrides, then six more sections in order" || { bad "4.2 $order"; grep "^#" "$REP"; }
+[ "$order" = ok ] && ok "4.2 the report opens with Overrides, then five more sections in order" || { bad "4.2 $order"; grep "^#" "$REP"; }
 sec(){ sed -n "/^## $1/,/^## /p" "$REP"; }
 ov=$(sed -n '/^## Overrides/,/^## [^O]/p' "$REP")
 echo "$ov" | grep -qF "grep -q NEVER a.py" && echo "$ov" | grep -qF "owner accepts the failing NEVER check" \
@@ -117,8 +82,6 @@ grep -qE '^plan revision: 1 \([0-9a-f]{12}\)$' "$T/r1.txt" && [ -n "$CAND" ] \
   && sec Phases | grep -Eq "^\| 1 \| [^|]+ \| 1 \| PASS[^|]* \| [^|]+ \| 1 \| $CAND \| none \|\$" \
   && ok "4.3 phase row: one run of phase 1, at plan revision 1, its graded candidate, no review of it; the run report names the revision" \
   || { bad "4.3 phases"; sec Phases; grep -E '^(plan revision|graded candidate)' "$T/r1.txt"; }
-sec "Test plan" | grep -qF "marker-behavior-row" && ! sec "Test plan" | grep -qF "marker-live-edit" \
-  && ok "4.4 the Test plan is the approved revision's, not an unapproved edit of the plan on disk" || { bad "4.4 test plan"; sec "Test plan"; }
 sec "Test lines" | grep -qF "| tests/a_test.sh | 2 | 0 |" && ! sec "Test lines" | grep -qF "| a.py |" \
   && sec "Test lines" | grep -qxF "Total: +2 -0 lines" \
   && ok "4.5 test lines: test files only, and their total" || { bad "4.5 test lines"; sec "Test lines"; }
@@ -214,7 +177,7 @@ row7 2 | grep -Eq '\| none \|$' && echo "$ov7" | grep -qF "(run $RQ)" \
 echo "$ov7" | grep -F "(run $RP)" | grep -qF "not reviewed" \
   && ok "7.3 a planner run that no review read is listed under Overrides, like an executor run" || { bad "7.3 planner override"; echo "$ov7"; }
 
-echo "== 8 resume: a PASS holds for the requirements it graded; a revision that changes a phase needs a new run of it, one that changes only its Executor:, Size: or Notes:, or another phase, does not"
+echo "== 8 resume: a PASS holds for the requirements it graded; a revision that changes a phase needs a new run of it, one that changes only its Executor: or Size:, or another phase, does not"
 H8="$T/h8"; mkdir -p "$H8"
 ( set -e; cd "$H8"; git init -q
   printf 'x = 1\n' > a.py; printf 'y = 1\n' > b.py; printf 'z = 1\n' > c.py; printf '.claude/\n' > .gitignore; git add -A; git commit -qm init
@@ -230,17 +193,17 @@ p8(){ RID8=""   # a planner run of phase $1 that writes $3 into $2 and passes
   { $DP --end "$RID8" --repo "$H8" > "$T/e8.txt" 2>&1 && $DP --verdict "$RID8" PASS --repo "$H8" > "$T/v8.txt" 2>&1; } \
     || { echo "setup failed: planner run of phase $1"; cat "$T/e8.txt" "$T/v8.txt"; exit 1; }; }
 p8 1 a.py "x = 2"; P81=$RID8; p8 2 b.py "y = 2"; P82=$RID8; p8 3 c.py "z = 2"; P80=$RID8; p8 5 e.py "w = 1"; P85=$RID8
-perl -0pi -e 's/Executor: planner\nFiles: a\.py/Executor: implementer\nSize: ~1 lines\nNotes:\n- a.py:1-1 - the line to change\nFiles: a.py/; s/(grep -q 2 b\.py`\n)\n/$1/; s/grep -q 2 c\.py/grep -q 3 c.py/; s/one line\./two lines./' "$H8/PLAN_r.md"
+perl -0pi -e 's/Executor: planner\nFiles: a\.py/Executor: implementer\nSize: ~1 lines\nFiles: a.py/; s/(grep -q 2 b\.py`\n)\n/$1/; s/grep -q 2 c\.py/grep -q 3 c.py/; s/one line\./two lines./' "$H8/PLAN_r.md"
 $DP --phases --plan PLAN_r.md --repo "$H8" > "$T/ph8.txt" 2>&1; RC=$?
 [ $RC -eq 11 ] && grep -qxF "phase 2: PASS (run $P82, revision 1)" "$T/ph8.txt" && grep -q "^NOTE:" "$T/ph8.txt" \
   && ok "8.2 before its APPROVE, a revision is not read: --phases gives revision 1's states, says so and exits 11" || { bad "8.2 unapproved revision rc=$RC"; cat "$T/ph8.txt"; }
-approve PLAN_r.md "$H8"   # revision 2: phase 1 gets another executor, a size and notes; phases 2, 3 and 5 other requirements
+approve PLAN_r.md "$H8"   # revision 2: phase 1 gets another executor and a size; phases 2, 3 and 5 other requirements
 $DP --begin 1 --label planner --plan PLAN_r.md --repo "$H8" > "$T/b8.txt" 2>&1; A81=$(bid "$T/b8.txt")
 { [ -n "$A81" ] && $DP --abort "$A81" --repo "$H8" > "$T/a8.txt" 2>&1; } || { echo "setup failed: aborted run of phase 1"; cat "$T/b8.txt" "$T/a8.txt"; exit 1; }
 echo "z = 1" > "$H8/c.py"; p8 3 c.py "z = 3"; P83=$RID8     # an edit took the change of run P80 back
 $DP --phases --plan PLAN_r.md --repo "$H8" > "$T/ph8.txt" 2>&1; RC=$?
 [ $RC -eq 0 ] && grep -qxF "phase 1: PASS (run $P81, revision 1)" "$T/ph8.txt" \
-  && ok "8.3 a phase whose new revision changed only its Executor:, Size: and Notes: keeps its PASS; an aborted run since does not count" || { bad "8.3 unchanged requirements rc=$RC"; cat "$T/ph8.txt"; }
+  && ok "8.3 a phase whose new revision changed only its Executor: and Size: keeps its PASS; an aborted run since does not count" || { bad "8.3 unchanged requirements rc=$RC"; cat "$T/ph8.txt"; }
 line "phase 2: CHANGED" "$P82" "$T/ph8.txt" \
   && ok "8.4 a phase whose acceptance changed after its PASS reads CHANGED, not PASS: joining a list that a blank line split adds a command" || { bad "8.4 changed acceptance"; cat "$T/ph8.txt"; }
 line "phase 5: CHANGED" "$P85" "$T/ph8.txt" \
