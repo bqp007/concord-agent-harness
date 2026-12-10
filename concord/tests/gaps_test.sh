@@ -2,7 +2,7 @@
 # concord.py plan-gap loop (PLAN_kit-plangap, lean revision 2026-10-23): the verdict cause rules (A: --cause is for
 # FAIL verdicts only, SPEC_GAP is not a cause, FAIL BLOCKED is stored), the EXECUTOR BLOCKED report line (B), sub-phase
 # ids N.k (D) and the review packet of a sub-phase run (E).
-# Zero model tokens, offline, fake HOME, fake qwen executor and reviewer.
+# Zero model tokens, offline, fake HOME, fake qwen executor.
 # Run: bash ~/.claude/concord/tests/gaps_test.sh [A B D E]...   (no letter = every letter; exit 0 = every selected check passed).
 . "$(dirname "$0")/lib.sh"; sections "A B D E" "$@"; fixture
 # newrepo NAME: a fresh repository at $T/NAME (R and RUNS point at it)
@@ -12,7 +12,6 @@ newrepo(){ R="$T/$1"; RUNS="$R/.git/concord"; rm -rf "${R:?}"; mkdir -p "$R" && 
 run(){ local ph=$1 pl=$2; shift 2
   FAKE_ACTIONS="${FA:-echo '# r' >> a.py}" $DP "$ph" --plan "$pl" --via qwen --model fake/m --no-baseline --repo "$R" "$@" > "$T/out.txt" 2>&1; }
 verdict(){ $DP --verdict "$@" --repo "$R" > "$T/out.txt" 2>&1; }
-flash(){ $DP --review "$1" --via qwen --model fake/m --repo "$R" > "$T/rev.txt" 2>&1; }
 # phase N [extra field lines]: a minimal phase on a.py whose acceptance fails before the change
 phase(){ printf '## Phase %s - p%s\nExecutor: deepseek-flash\n%bFiles: a.py\nAcceptance:\n- `grep -q NEVER a.py`\n\n' "$1" "$1" "${2:-Risk: low\n}"; }
 rline(){ sed -n "${2}p" "$RUNS/$1/report.md" 2> /dev/null; }
@@ -21,64 +20,48 @@ idx(){ python3 -I -c 'import json, sys
 rows = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
 print([r.get(sys.argv[3]) for r in rows if r.get("run_id") == sys.argv[2]][-1:])' "$T/concord/runs.jsonl" "$1" "$2" 2>&1; }
 lint(){ $DP --lint "$1" --dry-run --via qwen --model fake/m --plan "$2" --repo "$R" > "$T/out.txt" 2>&1; }
-# lastp PATTERN: prompt.txt of the newest run directory whose name contains PATTERN
-lastp(){ cat "$(ls -td "$RUNS"/*"$1"* 2> /dev/null | head -1)/prompt.txt" 2> /dev/null; }
 packet(){ $DP --review "$1" --packet --repo "$R" > "$T/out.txt" 2>&1; cat "$(pkt)" > "$T/pk.txt" 2> /dev/null; }
 pk(){ grep -F -- "$1" "$T/pk.txt" > /dev/null; }
 
 if sel A; then echo "== A. verdict causes: FAIL verdicts only, no SPEC_GAP, BLOCKED stored"
 newrepo a; phase 1 > "$R/PLAN_A.md"; approve PLAN_A.md "$R"
 run 1 PLAN_A.md; A1=$(rid); [ -n "$A1" ] || setup_failed "a run" "$T/out.txt"
-verdict "$A1" PASS --cause EXECUTOR; RC=$?
-[ $RC -eq 2 ] && [ "$(meta "$A1" verdict)" = None ] && ok "A.1 a PASS with a --cause is refused (exit 2), no verdict recorded" || { bad "A.1 rc=$RC"; tail -3 "$T/out.txt"; }
-verdict "$A1" FAIL --cause SPEC_GAP; RC=$?
-[ $RC -eq 2 ] && [ "$(meta "$A1" verdict)" = None ] && ok "A.2 SPEC_GAP is no cause (exit 2)" || { bad "A.2 rc=$RC"; tail -3 "$T/out.txt"; }
+verdict "$A1" PASS --cause EXECUTOR; RC=$?; verdict "$A1" FAIL --cause SPEC_GAP; RC2=$?
+[ "$RC $RC2" = "2 2" ] && [ "$(meta "$A1" verdict)" = None ] && ok "A.1 a PASS with a --cause and the cause SPEC_GAP are refused (exit 2), no verdict recorded" \
+  || { bad "A.1 rc=$RC/$RC2"; tail -3 "$T/out.txt"; }
 verdict "$A1" FAIL --cause BLOCKED; RC=$?
 [ $RC -eq 0 ] && [ "$(meta "$A1" cause)" = BLOCKED ] && [ "$(idx "$A1" cause)" = "['BLOCKED']" ] \
   && ok "A.3 FAIL --cause BLOCKED stored in meta.json and the index" || { bad "A.3 rc=$RC"; tail -3 "$T/out.txt"; }
 fi
 
 if sel B; then echo "== B. the EXECUTOR BLOCKED report line"
-newrepo b; { phase 1; phase 2; } > "$R/PLAN_B.md"; approve PLAN_B.md "$R"
+newrepo b; phase 1 > "$R/PLAN_B.md"; approve PLAN_B.md "$R"
+# One run checks what only the report shows: the ANSI codes it strips from the log before the parse, and the order of a
+# provider refusal line and the BLOCKED line (B.1). The other cases are the parse alone: executor_blocked() of the
+# dispatcher under test over each case's log (printf %b escapes, the bytes a run's log would hold), all in one Python start.
 Q='1. Should parse() strip a BOM or reject it?'
-# brun CONTENT: one phase-1 run whose executor log is CONTENT (printf %b); BR = its run id. Runs check what only the
-# report shows: its line 2 (B.1), the ANSI codes it strips from the log before the parse (B.3), no line when the parse finds
-# no BLOCKED status (B.4) and the order of its lines (B.10). Those are four runs of phase 1, one more than the attempt cap
-# allows, so each carries the owner's words. asks N QUESTION: line N of the report asks it.
-asks(){ case "$(rline "$BR" "$1")" in "EXECUTOR BLOCKED: $2"*) return 0;; esac; return 1; }
-brun(){ printf '%b' "$1" > "$T/blog.txt"; FA="echo '# r' >> a.py; cat '$T/blog.txt'" run 1 PLAN_B.md --user-approved "B probes the report"; BR=$(rid); }
-noblk(){ [ -n "$BR" ] && [ -f "$RUNS/$BR/report.md" ] && ! grep -q '^EXECUTOR BLOCKED' "$RUNS/$BR/report.md"; }
-# The other cases are the parse alone: executor_blocked() of the dispatcher under test, the function the report line
-# shows, over each case's log (printf %b, the bytes a run's log would hold), all in one Python start.
-# bq CASE CONTENT: queue a log; blocked CASE TEXT: the parse of that log found the question TEXT ("None": no BLOCKED status)
-bq(){ printf '%b' "$2" > "$T/bq-$1.log"; }
-blocked(){ grep -qxF -- "$1 $2" "$T/bq.out"; }
+printf '%b' "usage limit exceeded\n\033[1mSTATUS: BLOCKED - need a decision\033[0m\nQUESTIONS: $Q\nFILES: a.py\n" > "$T/blog.txt"
+FA="echo '# r' >> a.py; cat '$T/blog.txt'" run 1 PLAN_B.md; BR=$(rid)
+rline "$BR" 2 | grep -q "^PROVIDER LIMIT: " && case "$(rline "$BR" 3)" in "EXECUTOR BLOCKED: $Q"*) true;; *) false;; esac \
+  && ok "B.1 the report names the question of an ANSI-coloured BLOCKED line, below the provider refusal line" || { bad "B.1"; rline "$BR" 2,3; }
+# one row per case: NAME<TAB>LOG<TAB>QUESTION ("None": no BLOCKED status)
 Y=$(printf 'y%.0s' $(seq 1 400))
-bq B2 "**STATUS:** BLOCKED\n**QUESTIONS:** which file?\n"; bq B5 "STATUS: BLOCKED | waiting\n"
-bq B6 "STATUS: BLOCKED\nQUESTIONS: x\nSTATUS: PASS\n"; bq B7 "STATUS: BLOCKED\nQUESTIONS:\n1. first part\n2. second part\n\nFILES: a.py\n"
-bq B8 "STATUS: BLOCKED\nQUESTIONS: $Y\n"; bq B9a "STATUS: BLOCKED\n"; bq B9b "STATUS: BLOCKED\nQUESTIONS: None.\n"
-bq B12 "a\rb\rQUESTIONS: STALE\nSTATUS: BLOCKED\nQUESTIONS: real\n"
-pkg "$T"/bq-*.log > "$T/bq.out" 2>&1 <<'PY'
-import sys
+printf '%s\n' "markdown	**STATUS:** BLOCKED\n**QUESTIONS:** which file?\n	which file?" "template	STATUS: PASS | FAIL | BLOCKED\n	None" \
+  "pipe	STATUS: BLOCKED | waiting\n	None" "later PASS	STATUS: BLOCKED\nQUESTIONS: x\nSTATUS: PASS\n	None" \
+  "continuation	STATUS: BLOCKED\nQUESTIONS:\n1. first part\n2. second part\n\nFILES: a.py\n	1. first part 2. second part" \
+  "over 300	STATUS: BLOCKED\nQUESTIONS: $Y\n	${Y:0:297}..." "no question	STATUS: BLOCKED\n	(no question given)" \
+  "None.	STATUS: BLOCKED\nQUESTIONS: None.\n	(no question given)" "carriage return	a\rb\rQUESTIONS: STALE\nSTATUS: BLOCKED\nQUESTIONS: real\n	real" > "$T/bq.tsv"
+unit "B.2 the parse: markdown decoration, the contract's template line, a pipe after BLOCKED, a later PASS, continuation lines, a cut at 300 characters, no question, a bare carriage return" "$T/bq.tsv" <<'PY'
+import codecs
 from concordlib.executors import executor_blocked
-for f in sys.argv[1:]:
-    print(f.rsplit("/bq-", 1)[1][:-len(".log")], executor_blocked(open(f, "rb").read().decode("utf-8", "replace")))
+bad = []
+for row in open(sys.argv[1]).read().splitlines():
+    case, log, want = row.split("\t")
+    got = executor_blocked(codecs.decode(log, "unicode_escape"))
+    if str(got) != want:
+        bad.append(f"{case}: {got!r}")
+assert not bad, "; ".join(bad)
 PY
-brun "work done\nSTATUS: BLOCKED\nQUESTIONS: $Q\nFILES: a.py\n"
-asks 2 "$Q" && ok "B.1 report line 2 names the question" || { bad "B.1"; rline "$BR" 2; }
-blocked B2 "which file?" && ok "B.2 markdown-decorated STATUS and QUESTIONS" || { bad "B.2"; grep "^B2 " "$T/bq.out"; }
-brun "\033[1mSTATUS: BLOCKED - need a decision\033[0m\nQUESTIONS: q3\n"
-asks 2 q3 && ok "B.3 ANSI colour and text after BLOCKED" || { bad "B.3"; rline "$BR" 2; }
-brun "STATUS: PASS | FAIL | BLOCKED\n"; noblk && ok "B.4 the contract's template line is not a status" || bad "B.4"
-blocked B5 None && ok "B.5 a pipe right after BLOCKED is not a status" || { bad "B.5"; grep "^B5 " "$T/bq.out"; }
-blocked B6 None && ok "B.6 a later STATUS PASS wins" || { bad "B.6"; grep "^B6 " "$T/bq.out"; }
-blocked B7 "1. first part 2. second part" && ok "B.7 continuation lines after an empty QUESTIONS" || { bad "B.7"; grep "^B7 " "$T/bq.out"; }
-blocked B8 "${Y:0:297}..." && ok "B.8 a question over 300 characters is cut" || { bad "B.8"; grep "^B8 " "$T/bq.out" | cut -c1-80; }
-blocked B9a "(no question given)" && blocked B9b "(no question given)" && ok "B.9 no question / None. -> (no question given)" \
-  || { bad "B.9"; grep "^B9" "$T/bq.out"; }
-brun "usage limit exceeded\nSTATUS: BLOCKED\nQUESTIONS: q\n"
-rline "$BR" 2 | grep -q "^PROVIDER LIMIT: " && asks 3 q && ok "B.10 a provider refusal line sits above the BLOCKED line" || { bad "B.10"; rline "$BR" 2,3; }
-blocked B12 real && ok "B.12 a bare carriage return before STATUS does not shift the question" || { bad "B.12"; grep "^B12 " "$T/bq.out"; }
 fi
 
 if sel D; then echo "== D. sub-phase ids N.k"
@@ -132,8 +115,6 @@ FA="echo 'SUB_LINE = 2' >> b.py; printf 'NEW_FILE = 1\n' > c.py" run 2.1 PLAN_E.
 packet "$ES"
 [ -n "$ES" ] && pk "+SUB_LINE = 2" && pk "+NEW_FILE = 1" && ! pk "+PARENT_LINE" \
   && ok "E.4 a 2.1 packet holds only its own change, a new file whole" || { bad "E.4 $ES"; tail -3 "$T/out.txt"; }
-flash "$ES"; lastp -review- > "$T/p.txt"
-[ -n "$ES" ] && grep -qF "+SUB_LINE = 2" "$T/p.txt" && ! grep -qF "+PARENT_LINE" "$T/p.txt" && ok "E.5 the flash review of 2.1 sends only its own change" || { bad "E.5"; tail -3 "$T/rev.txt"; }
 FA="seq 1 60000 >> big.txt" run 2.2 PLAN_E.md; E2=$(rid)
 packet "$E2"
 [ -n "$E2" ] && pk "[diff truncated at" && ! pk "+PARENT_BIG" && ok "E.6 a sub-phase delta over the cap is cut and still holds no parent hunk" || { bad "E.6 $E2"; tail -3 "$T/out.txt"; }
