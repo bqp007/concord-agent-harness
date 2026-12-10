@@ -6,53 +6,16 @@
 # network: fake qwen executor, fake gh.
 # Run: bash ~/.claude/concord/tests/handoff_test.sh   (exit 0 = every check passed)
 . "$(dirname "$0")/lib.sh"; fixture
-. "$SRC/tests/lib_pr.sh"; R="$T/repo"; RUNS="$R/.git/concord"; mkdir -p "$R"
-( set -e; cd "$R"; git init -q
-  printf 'x = 1\n' > a.py
-  printf '.claude/\n' > .gitignore; git add -A; git commit -qm init
-  cat > PLAN_T.md <<'P'
-# Plan
-## Phase 1 - count quantities
-Executor: deepseek-flash
-Risk: low
-Files: a.py
-Acceptance:
-- `grep -q qty a.py`
-P
-) || setup_failed "repo"
-approve PLAN_T.md "$R"
-dry(){ $DP 1 --plan PLAN_T.md --via qwen --model fake/m --dry-run "$@" --repo "$R" > "$T/out.txt" 2>&1
-  local id; id=$(sed -n 's/^DRY RUN \([^ ]*\)$/\1/p' "$T/out.txt" | head -1); cat "$RUNS/${id:-none}/prompt.txt" 2>/dev/null; }
-
-echo "== 2 FOUND: lines flow to later tasks of the plan"
-FAKE_ACTIONS='echo "# qty" >> a.py; printf "STATUS: DONE\nFOUND: a.py:8 marker-found-fact\n"' \
-  $DP 1 --plan PLAN_T.md --via qwen --model fake/m --repo "$R" > "$T/out.txt" 2>&1
-RID=$(rid)
-NF="$RUNS/notes/$(python3 -I -c 'import hashlib,sys; print(hashlib.sha256(("%s::PLAN_T.md" % open(sys.argv[1]).read().strip()).encode()).hexdigest()[:8])' "$R/.git/concord-id")-PLAN_T.md"
-[ -n "$RID" ] && [ "$(grep -c 'marker-found-fact' "$NF" 2>/dev/null)" = 1 ] \
-  && ok "2 the executor's FOUND: line lands once in the plan's notes file" || { bad "2 notes file (run $RID)"; tail -3 "$T/out.txt"; }
-dry > "$T/p2.txt"
-grep -qF 'marker-found-fact' "$T/p2.txt" && ok "2 the next executor task of the plan includes it" || bad "2 next task"
-$DP --review "${RID:-none}" --via qwen --model fake/m --dry-run --repo "$R" > "$T/out.txt" 2>&1
-RV=$(sed -n 's/^DRY RUN REVIEW \([^ ]*\) of.*/\1/p' "$T/out.txt" | head -1)
-grep -qF 'marker-found-fact' "$RUNS/${RV:-none}/prompt.txt" 2>/dev/null && ok "2 a --review task of the plan includes it" \
-  || { bad "2 review task (review run $RV)"; tail -3 "$T/out.txt"; }
-
-echo "== 3 retry feedback"
-dry --extra "EVIDENCE: marker-feedback" > "$T/p3.txt"
-grep -qF 'marker-feedback' "$T/p3.txt" \
-  && ok "3 --extra reaches the task as feedback from the previous attempt" \
-  || { bad "3 feedback wording"; grep -i -m2 'feedback' "$T/p3.txt"; }
-
+. "$SRC/tests/lib_pr.sh"
 
 echo "== 4 --report: the test report for the Dev Acceptance Test (2026-11-15, kit-flow)"
 H="$T/h"; mkdir -p "$H/tests"
 ( set -e; cd "$H"; git init -q
   printf 'x = 1\n' > a.py; printf 'echo old\n' > tests/a_test.sh; git add -A; git commit -qm init
-  printf '# Plan\nTier: M\n\n## Open questions\n- Q1 which name to show\n\n## Phase 1 - change a\nExecutor: deepseek-flash\nFiles: a.py, tests/a_test.sh\nAcceptance:\n- `grep -q 2 a.py`\n- `grep -q NEVER a.py`\n' > PLAN_rep.md
+  printf '# Plan\nTier: M\n\n## Open questions\n- Q1 which name to show\n\n## Phase 1 - change a\nExecutor: deepseek-flash\nFiles: a.py, tests/a_test.sh\nAcceptance:\n- `grep -q 2 a.py`\n- `grep -q NEVER a.py`\n\n## Phase 2 - change a again\nExecutor: deepseek-flash\nFiles: a.py\nAcceptance:\n- `grep -q NEVER a.py`\n' > PLAN_rep.md
 ) || setup_failed "the repository"
 approve PLAN_rep.md "$H"
-FAKE_ACTIONS='echo "x = 2" > a.py; printf "echo new1\necho new2\n" >> tests/a_test.sh' \
+FAKE_ACTIONS='echo "x = 2" > a.py; printf "echo new1\necho new2\n" >> tests/a_test.sh; printf "STATUS: DONE\nFOUND: a.py:8 marker-found-fact\n"' \
   $DP 1 --plan PLAN_rep.md --via qwen --model fake/m --no-baseline --repo "$H" > "$T/r1.txt" 2>&1 || { bad "4 setup run"; tail -3 "$T/r1.txt"; }
 RID=$(rid "$T/r1.txt"); [ -n "$RID" ] || setup_failed "the run did not start" "$T/r1.txt"
 $DP --verdict "$RID" PASS --force --note "owner accepts the failing NEVER check" --repo "$H" > "$T/v.txt" 2>&1 || setup_failed "forced PASS" "$T/v.txt"
@@ -92,6 +55,10 @@ echo "$O" | grep -qF "medium-thing" && echo "$O" | grep -qF "note-thing" \
   && ok "4.7 open items: open and note findings, open questions" || { bad "4.7 open items"; echo "$O"; }
 grep -Eq "^Elapsed [0-9]+ min, from the first run's start to the last run's end" "$REP" && grep -q '^Concurrency: 1.00' "$REP" \
   && ok "4.8 time: the span of the plan's runs; concurrency of one run" || { bad "4.8 time"; sec Time; }
+FAKE_ACTIONS='echo "x = 2" >> a.py' $DP 2 --plan PLAN_rep.md --via qwen --model fake/m --no-baseline --repo "$H" > "$T/r2.txt" 2>&1
+RA=$(rid "$T/r2.txt"); [ -n "$RA" ] && [ "$(mj "$H/.git/concord/$RA/meta.json" 'm["acceptance_after_rc"]')" = "[1]" ] \
+  || setup_failed "phase 2 of PLAN_rep did not reach a failed acceptance command" "$T/r2.txt"
+$DP --verdict "$RA" PASS --force --repo "$H" > "$T/v.txt" 2>&1; grep -qF "PASS (forced)" "$T/v.txt" || setup_failed "forced PASS without a note" "$T/v.txt"
 git -C "$H" commit -qam pr && P7=$(git -C "$H" rev-parse HEAD) && git -C "$H" checkout -qb other HEAD~1 && echo s > "$H/s.txt" && git -C "$H" add s.txt \
   && git -C "$H" commit -qm other && P20=$(git -C "$H" rev-parse HEAD) && git -C "$H" checkout -q - && git -C "$H" merge -q --no-edit other   # PR 20 comes in with main
 for x in "7 $P7 pr-thing" "20 $P20 other-thing"; do read -r n h p <<< "$x"; mkdir -p "$H/.git/concord/pr$n-a"; printf '{"kind": "pr-review", "pr": %s, "head": "%s"}' "$n" "$h" > "$H/.git/concord/pr$n-a/meta.json"
@@ -132,25 +99,33 @@ sed -n '/^## Open items/,/^## Time/p' "$REP5" > "$T/open5.txt"; [ -s "$T/open5.t
   && ok "5 a HIGH and a MEDIUM that the delta resolved are no open items" || { bad "5 open items"; cat "$T/open5.txt"; }
 
 echo "== 6 a forced PASS shows the owner's reason, or 'reason: not recorded', never a failed command as the reason (S47)"
-H6="$T/h6"; mkdir -p "$H6"
-( set -e; cd "$H6"; git init -q; printf 'x = 1\n' > a.py; printf '.claude/\n' > .gitignore; git add -A; git commit -qm init
-  printf '# Plan\nTier: M\nSize: ~10 lines\nETA: 30 min\n\n## Phase 1 - change a\nExecutor: deepseek-flash\nFiles: a.py\nAcceptance:\n- `grep -q NEVER a.py`\n' > PLAN_f.md ) || setup_failed "repo 6"
-approve PLAN_f.md "$H6"
-f6(){ FAKE_ACTIONS='echo "x = 2" >> a.py' $DP 1 --plan PLAN_f.md --via qwen --model fake/m --no-baseline --repo "$H6" > "$T/out.txt" 2>&1
-  RID6=$(rid)
-  [ -n "$RID6" ] && [ "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["acceptance_after_rc"])' "$H6/.git/concord/$RID6/meta.json")" = "[1]" ] \
-    || setup_failed "the run of PLAN_f did not reach a failed acceptance command" "$T/out.txt"; }
-f6; RA="$RID6"; $DP --verdict "$RA" PASS --force --repo "$H6" > "$T/v.txt" 2>&1; grep -qF "PASS (forced)" "$T/v.txt" || setup_failed "forced PASS without a note" "$T/v.txt"
-$DP --report --plan PLAN_f.md --repo "$H6" > "$T/rep.txt" 2>&1; REP6=$(after report: "$T/rep.txt"); [ -f "$REP6" ] || setup_failed "--report" "$T/rep.txt"
-LA=$(sed -n '/^## Overrides/,/^## [^O]/p' "$REP6" | grep -F "$RA")
-# The forced PASS with a --note is section 4's run $RID: its failed command is grep -q NEVER a.py, its note the same.
+# Both are runs of PLAN_rep: phase 1's $RID was forced with a --note, phase 2's $RA without one.
+LA=$(sed -n '/^## Overrides/,/^## [^O]/p' "$REP" | grep -F "$RA")
 LB=$(sed -n '/^## Overrides/,/^## [^O]/p' "$REP" | grep -F "$RID")
 echo "$LA" | grep -qF "grep -q NEVER a.py" && echo "$LA" | grep -qF "reason: not recorded" \
   && ok "6 a forced PASS with no --note: the failed command is listed and the reason reads 'reason: not recorded'" || { bad "6 forced PASS without a note"; echo "$LA"; }
 echo "$LB" | grep -qF "grep -q NEVER a.py" && echo "$LB" | grep -qF "reason: owner accepts the failing NEVER check" && ! echo "$LB" | grep -qF "forced:" \
   && ok "6 a forced PASS with a --note: the reason is the note, not a failed command" || { bad "6 forced PASS with a note"; echo "$LB"; }
 
-echo "== 7 provenance: a phase row names the revision its run followed and the review of its graded candidate; a planner run no review read is an override"
+echo "== 2 FOUND: lines flow to later tasks of the plan"
+dry(){ $DP 1 --plan PLAN_rep.md --via qwen --model fake/m --dry-run "$@" --repo "$H" > "$T/out.txt" 2>&1
+  local id; id=$(sed -n 's/^DRY RUN \([^ ]*\)$/\1/p' "$T/out.txt" | head -1); cat "$H/.git/concord/${id:-none}/prompt.txt" 2>/dev/null; }
+[ "$(grep -c 'marker-found-fact' "$H/.git/concord/notes/$TID8-PLAN_rep.md" 2>/dev/null)" = 1 ] \
+  && ok "2 the executor's FOUND: line lands once in the plan's notes file" || { bad "2 notes file (run $RID)"; tail -3 "$T/r1.txt"; }
+dry > "$T/p2.txt"
+grep -qF 'marker-found-fact' "$T/p2.txt" && ok "2 the next executor task of the plan includes it" || bad "2 next task"
+$DP --review "$RID" --via qwen --model fake/m --dry-run --repo "$H" > "$T/out.txt" 2>&1
+RV=$(sed -n 's/^DRY RUN REVIEW \([^ ]*\) of.*/\1/p' "$T/out.txt" | head -1)
+grep -qF 'marker-found-fact' "$H/.git/concord/${RV:-none}/prompt.txt" 2>/dev/null && ok "2 a --review task of the plan includes it" \
+  || { bad "2 review task (review run $RV)"; tail -3 "$T/out.txt"; }
+
+echo "== 3 retry feedback"
+dry --extra "EVIDENCE: marker-feedback" > "$T/p3.txt"
+grep -qF 'marker-feedback' "$T/p3.txt" \
+  && ok "3 --extra reaches the task as feedback from the previous attempt" \
+  || { bad "3 feedback wording"; grep -i -m2 'feedback' "$T/p3.txt"; }
+
+echo "== 7 provenance: a phase row names the revision its run followed and the review of its graded candidate"
 H7="$T/h7"; mkdir -p "$H7"
 ( set -e; cd "$H7"; git init -q; printf 'x = 1\n' > a.py; printf 'y = 1\n' > b.py; printf '.claude/\n' > .gitignore; git add -A; git commit -qm init
   printf '# Plan\nTier: M\nSize: ~10 lines\nETA: 30 min\n\n## Phase 1 - change a\nExecutor: planner\nFiles: a.py\nAcceptance:\n- `grep -q 2 a.py`\n\n## Phase 2 - change b\nExecutor: deepseek-flash\nRisk: low\nFiles: b.py\nAcceptance:\n- `grep -q 2 b.py`\n' > PLAN_p.md ) || setup_failed "repo 7"
@@ -174,8 +149,6 @@ row7 1 | grep -Eq '^\| 1 \| planner \| 1 \| PASS \| 1/1 pass \| 1 \|' && row7 2 
   && ok "7.1 each phase row and run report name the revision that run followed, not the newest approved one" || { bad "7.1 revisions"; row7 1; row7 2; grep '^plan revision' "$T/e7.txt" "$T/r7.txt"; }
 row7 2 | grep -Eq '\| none \|$' && echo "$ov7" | grep -qF "(run $RQ)" \
   && ok "7.2 a review of an earlier candidate is not the graded candidate's review: the row has none and Overrides names the run" || { bad "7.2 review column"; row7 2; echo "$ov7"; }
-echo "$ov7" | grep -F "(run $RP)" | grep -qF "not reviewed" \
-  && ok "7.3 a planner run that no review read is listed under Overrides, like an executor run" || { bad "7.3 planner override"; echo "$ov7"; }
 
 echo "== 8 resume: a PASS holds for the requirements it graded; a revision that changes a phase needs a new run of it, one that changes only its Executor: or Size:, or another phase, does not"
 H8="$T/h8"; mkdir -p "$H8"

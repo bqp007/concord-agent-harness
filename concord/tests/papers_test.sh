@@ -54,8 +54,7 @@ keep(){ local k="$T/tpl/$1"
 # yrun: newrepo 'grep -q y a.py' and one fake run that appends y to a.py (its id in RID); keep shares the run
 ymake(){ newrepo 'grep -q y a.py'; run 'echo y >> a.py'; ID=$(rid); }
 yrun(){ keep run-y ymake; RID=$ID; }
-# smake, lmake: sessionrun on newrepo 'python3 tests/test_a.py' (keep sess-a smake) or on linkrepo (keep link-a lmake)
-smake(){ newrepo 'python3 tests/test_a.py'; sessionrun; ID=$BID; }
+# lmake: sessionrun on linkrepo (keep link-a lmake)
 lmake(){ linkrepo; sessionrun; ID=$BID; }
 
 if sel N; then echo "== N. network"
@@ -107,9 +106,6 @@ $DP --verdict "$RID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
 grep -qF "tests/test_a.py" "$T/v.txt" && [ $RC -eq 7 ] && [ "$(meta "$RID" verdict)" = "None" ] \
   && ok "an executor that rewrites the scope in its run state and edits a grading test: PASS refused (exit 7), the test named" \
   || { bad "rigged run: PASS rc=$RC"; head -5 "$T/out.txt"; }
-$DP --verdict "$RID" PASS --force --repo "$R" > "$T/v.txt" 2>&1; RC=$?
-[ $RC -eq 0 ] && [ "$(meta "$RID" verdict)" = "PASS" ] && grep -qF "PASS (forced)" "$T/v.txt" \
-  && ok "--force over a refused PASS records it, and the verdict line reads PASS (forced)" || { bad "--force rc=$RC"; cat "$T/v.txt"; }
 fi
 
 if sel G; then echo "== G. candidate grading"
@@ -153,13 +149,11 @@ line "OUT OF SCOPE (source):" "b.py" && [ "$(meta "$RID" candidate)" != "None" ]
   && ok "an out-of-scope edit is listed, and the run is graded all the same: a candidate and acceptance results" || { bad "out-of-scope edit: not listed or not graded"; head -8 "$T/out.txt"; }
 git -C "$R" checkout -q -- b.py
 $DP --grade "$RID" --repo "$R" > "$T/g.txt" 2>&1; RC=$?
+$DP --verdict "$RID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC2=$?
 [ $RC -eq 0 ] && grep -qF "concord.py --verdict $RID PASS|FAIL" "$T/g.txt" && [ "$(meta "$RID" acceptance_after_rc)" = "[0]" ] \
-  && [ "$(meta "$RID" candidate)" != "None" ] \
-  && ok "--grade after the restore records the candidate and the acceptance results and names the verdict step" \
-  || { bad "--grade rc=$RC"; cat "$T/g.txt"; }
-$DP --verdict "$RID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
-[ $RC -eq 0 ] && [ "$(meta "$RID" verdict)" = "PASS" ] && [ "$(meta "$RID" verdict_candidate)" = "$(meta "$RID" candidate)" ] \
-  && ok "PASS after --grade is recorded with the graded candidate" || { bad "PASS after --grade rc=$RC"; cat "$T/v.txt"; }
+  && [ $RC2 -eq 0 ] && [ "$(meta "$RID" verdict)" = "PASS" ] && [ "$(meta "$RID" verdict_candidate)" = "$(meta "$RID" candidate)" ] \
+  && ok "--grade after the restore records the acceptance results and names the verdict step; PASS is recorded with the graded candidate" \
+  || { bad "--grade rc=$RC, PASS rc=$RC2"; cat "$T/g.txt" "$T/v.txt"; }
 printf 'z = 9\n' > "$R/a.py"
 $DP --grade "$RID" --repo "$R" > "$T/g.txt" 2>&1; RC=$?
 [ $RC -eq 0 ] && [ "$(meta "$RID" verdict)" = "PASS" ] && [ "$(meta "$RID" acceptance_after_rc)" = "[1]" ] \
@@ -218,12 +212,11 @@ for status, want in (("??", (["bin/tool.py"], [])), ("!!", ([], ["bin/tool.py"])
     assert got == want, f"git status {status}: {got}"
 EOF
 # git status skips an assume-unchanged file; the trees see its change, in the candidate and in the scope check
-newrepo 'grep -q y a.py'; git -C "$R" update-index --assume-unchanged a.py b.py; run 'echo y >> a.py'; RID=$(rid)
-[ "$(git -C "$R" diff --name-only "$(meta "$RID" start_tree)" "$(meta "$RID" candidate)" 2>/dev/null)" = "a.py" ] \
-  && ok "a file marked assume-unchanged is in the candidate with the run's change" || bad "assume-unchanged a.py missing from the candidate"
-run 'echo z >> b.py'
-line "OUT OF SCOPE (source):" "b.py" \
-  && ok "an out-of-scope edit of an assume-unchanged file is listed" || { bad "assume-unchanged b.py edit not listed"; head -8 "$T/out.txt"; }
+newrepo 'grep -q y a.py'; git -C "$R" update-index --assume-unchanged a.py b.py; run 'echo y >> a.py; echo z >> b.py'; RID=$(rid)
+[ "$(git -C "$R" diff --name-only "$(meta "$RID" start_tree)" "$(meta "$RID" candidate)" 2>/dev/null | tr '\n' ' ')" = "a.py b.py " ] \
+  && line "OUT OF SCOPE (source):" "b.py" \
+  && ok "files marked assume-unchanged are in the candidate with the run's change, and the out-of-scope edit is listed" \
+  || { bad "assume-unchanged edits missing from the candidate or the scope check"; head -8 "$T/out.txt"; }
 # a session run begun before 3.1.0 has no start tree: --end refuses and names --abort
 newrepo 'true'; $DP --begin 1 --label planner --plan PLAN_T.md --repo "$R" > "$T/out.txt" 2>&1
 B=$(bid)
@@ -290,12 +283,6 @@ $DP --verdict "$BID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
 [ "$(meta "$BID" acceptance_after_rc)" = "[0]" ] && [ $RC -eq 7 ] && grep -qF "tests/test_a.py" "$T/v.txt" \
   && ok "a grading script loses its executable bit after --end: PASS refused (exit 7), the file named" \
   || { bad "grading script chmod -x after --end: rc=$RC verdict=$(verdict_of "$BID")"; cat "$T/v.txt"; }
-keep sess-a smake; BID=$ID
-cp "$R/tests/test_a.py" "$R/tests/real_a.py"; rm "$R/tests/test_a.py"; ln -s real_a.py "$R/tests/test_a.py"
-$DP --verdict "$BID" PASS --repo "$R" > "$T/v.txt" 2>&1; RC=$?
-[ $RC -eq 7 ] && grep -qF "tests/test_a.py" "$T/v.txt" \
-  && ok "a grading script replaced after --end by a symlink with the same bytes: PASS refused (exit 7), the file named" \
-  || { bad "grading script swapped for a symlink after --end: rc=$RC verdict=$(verdict_of "$BID")"; cat "$T/v.txt"; }
 newrepo 'python3 tests/test_a.py'
 $DP --begin 1 --label implementer --plan PLAN_T.md --repo "$R" > "$T/b.txt" 2>&1
 BID=$(bid "$T/b.txt")

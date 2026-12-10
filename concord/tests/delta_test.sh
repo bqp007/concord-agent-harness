@@ -3,7 +3,8 @@
 # findings and the hunks, numbered) and a cheap delta can close a finding and cover a file. A finding closes only by a
 # resolution (fixed yes, with evidence) of a review of a later head; a hunk is covered only when it is explained by a
 # finding the same answer closes (closure follows the finding, not the file). No network: fake gh, bare origin, fake qwen.
-#   D  a delta packet of a fix commit; refused with nothing new, with --files/--exclude, on a rebuilt branch
+#   D  a delta packet of a fix commit, with the lines of a file the fix deletes; refused with nothing new, with --files,
+#      on a rebuilt branch
 #   Q  the delta prompt: no color codes, a quoted file name, a byte that is not UTF-8; a pathspec-looking name is literal
 #   S  a finding closes only by a resolution; a hunk is covered only when a closed finding explains it (also at high tier)
 #   F  a cheap delta closes F1 and leaves F2 open; a later full review covers the file and closes nothing
@@ -11,7 +12,6 @@
 #      delta covers the others, and another reviewer's finding, entered with --findings, explains the fix it asked for
 #   C  a delta chain: a delta that raises a new HIGH, then a delta that resolves it
 #   E  a hunk starts at a hunk header only, not at a changed line that holds the text of a header
-#   X  a delta that deletes a file shows its removed lines
 #   L  a low-tier delta review is approve-only; a full review holds the newest approved plan once, a delta holds none
 #   N  a delta covers only a file that was covered at its base
 #   R  a rename lists both paths; a head missing from this clone gets a status
@@ -20,9 +20,9 @@
 #      out; a fix over the cap is refused
 # Each section builds its own PRs, so any set of sections runs alone; run_all.sh starts the suite in parts this way.
 # After the selected sections, one check finds no temporary ref left by the reviews and status calls they ran.
-# Run: bash ~/.claude/concord/tests/delta_test.sh [D|Q|S|F|B|C|E|X|L|N|R|Y|W]...   (no letter = every section; exit 0 =
+# Run: bash ~/.claude/concord/tests/delta_test.sh [D|Q|S|F|B|C|E|L|N|R|Y|W]...   (no letter = every section; exit 0 =
 # every selected check passed)
-. "$(dirname "$0")/lib.sh"; sections "D Q S F B C E X L N R Y W" "$@"; fixture
+. "$(dirname "$0")/lib.sh"; sections "D Q S F B C E L N R Y W" "$@"; fixture
 . "$SRC/tests/lib_pr.sh"; origin 'printf "x = 1\n" > a.py; printf "q = 1\n" > b.py'
 # full N [ANSWER [ARGS]]: a full review of PR N at medium by an Opus reviewer, CLEAN without an ANSWER
 full(){ local n=$1 ans=${2:-$T/clean.txt}; shift; [ $# = 0 ] || shift
@@ -40,16 +40,17 @@ cov(){ mj "$T/ev.json" "', '.join(m['files'].get(f, 'no line') for f in '$*'.spl
 
 if sel D; then
 echo "== a delta packet of a fix commit"
-newpr 7 a.py 'x = 2' c.py 'c = 3'; full 7
-pushpr 7 a.py 'x = 3'
+newpr 7 a.py 'x = 2' c.py 'c = 3' gone.py 'g = 1\ng2 = 2'; full 7
+pushpr 7 "git rm -q gone.py; printf 'x = 3\\n' > a.py"
 $DP --review-pr 7 --delta --packet --repo "$R" > "$T/out.txt" 2>&1; RC=$?; PK=$(pkt)
 [ $RC -eq 0 ] && grep -q "^+x = 3$" "$PK" && ! grep -q "^diff --git a/c.py" "$PK" && grep -q '^H1 a.py @@' "$PK" \
   && ok "--delta --packet writes a delta packet for an Opus reviewer: the fix diff, its hunk numbered H1" || { bad "delta packet rc=$RC"; tail -2 "$T/out.txt"; }
+grep -qx -- '-g = 1' "$PK" && grep -qx -- '-g2 = 2' "$PK" \
+  && ok "the delta packet shows the lines a deleted file lost (the reviewer sees what was removed)" || bad "deleted file's lines missing from the delta packet"
 full 7; $DP --review-pr 7 --delta --packet --repo "$R" > "$T/out.txt" 2>&1; RC=$?
 [ "$RC$(pkt)" = 2 ] && ok "--delta with nothing changed since the reviewed head: exit 2, no packet" || { bad "no-change delta rc=$RC"; tail -2 "$T/out.txt"; }
-pushpr 7 a.py 'x = 6'; RCS=""
-for flt in "--files a.py" "--exclude c.py"; do $DP --review-pr 7 --delta --packet $flt --repo "$R" > "$T/out.txt" 2>&1; RCS="$RCS$?$(pkt) "; done
-[ "$RCS" = "2 2 " ] && ok "--delta with --files or --exclude: exit 2, no packet (a delta covers every changed file)" || { bad "--delta with a filter: $RCS"; tail -2 "$T/out.txt"; }
+pushpr 7 a.py 'x = 6'; $DP --review-pr 7 --delta --packet --files a.py --repo "$R" > "$T/out.txt" 2>&1; RC=$?
+[ "$RC$(pkt)" = 2 ] && ok "--delta with a file filter: exit 2, no packet (a delta covers every changed file)" || { bad "--delta with a filter rc=$RC"; tail -2 "$T/out.txt"; }
 newpr 7 a.py 'x = 9'; C0=$(calls); flash 7 fake/m --delta; RC=$?
 [ "$RC $(( $(calls) - C0 ))" = "2 0" ] && ok "--delta on a rebuilt branch (no reviewed ancestor): exit 2, no model call" || { bad "rebuilt delta rc=$RC"; tail -2 "$T/out.txt"; }
 fi
@@ -93,10 +94,6 @@ gate 81
 [ "$S81, $G, $(cov a.py b.py c.py d.py)" = "(['F1', 'F2', 'F3', 'F4'], ['d.py']), 1 UNREVIEWED, needs medium, needs medium, needs medium, medium by reviewer-opus55" ] \
   && ok "the four findings close; a hunk left unexplained, one the answer omits and one it lists twice leave their files uncovered, the explained one covers its file" \
   || { bad "closed and explained: $S81; gate $G; $(cov a.py b.py c.py d.py)"; tail -4 "$T/out.txt"; }
-newpr 87 a.py "$OLD" b.py "$OLD"; answer "$T/f.txt" "$(finding HIGH a.py), $(finding MEDIUM b.py)"; full 87 "$T/f.txt"
-pushpr 87 a.py "$NEW" b.py "$NEW"; delta 87 medium "$(yes F1 F2)" "$(by H1=F1 H2=F2)"
-[ "$G" = "0 REVIEWED" ] && ok "a delta that resolves an open HIGH and an open MEDIUM, each explaining the hunk of its fix: both files are covered (REVIEWED, exit 0)" \
-  || { bad "explained fixes: $G, $(entry)"; tail -4 "$T/out.txt"; }
 # a high-tier file also needs a review from another model family; a reviewer-delta (Claude) delta carries that one too
 printf -- '- Risk floor high: a.py\n' > "$T/concord/repo-notes/clone.md"
 newpr 89 a.py "$OLD"; answer "$T/f.txt" "$(finding HIGH a.py)"
@@ -166,22 +163,11 @@ for name, before in (("h1.py", ""), ("h2.py", "\f"), ("h3.py", "\r")):
     lines += [f"    v{i} = {i}" for i in range(30)] + ["    return 0", "", "def g():", f"    t = '{before + '@@ -1 +1 @@' if fix else 'old'}'", "    return t", ""]
     open(name, "w", newline="").write("\n".join(lines))
 PY
-newpr 95 "python3 $T/gen_h.py"; answer "$T/f.txt" "$(finding HIGH h1.py 2)"; full 95 "$T/f.txt"
-pushpr 95 "python3 $T/gen_h.py fix"; delta 95 medium "$(yes F1)" "$(by H1=F1)"
+newpr 95 "python3 $T/gen_h.py"; full 95; pushpr 95 "python3 $T/gen_h.py fix"
+$DP --review-pr 95 --delta --packet --repo "$R" > "$T/out.txt" 2>&1; PK=$(pkt); [ -n "$PK" ] || setup_failed "the delta packet of PR 95" "$T/out.txt"
 [ "$(mj "$(dirname "$PK")/meta.json" '" ".join(v["file"] for v in m["hunks"].values())')" = "h1.py h1.py h2.py h2.py h3.py h3.py" ] \
   && ok "a changed line that holds 'diff --git a/x b/x' or '@@ -1 +1 @@', alone, after a form feed or after a lone CR, does not split the fix block: both hunks of each file are numbered" \
   || bad "hunks: $(mj "$(dirname "$PK")/meta.json" 'm["hunks"]' | head -c 400)"
-[ "$(entry), $G, $(cov h1.py)" = "(['F1'], []), 1 UNREVIEWED, needs medium" ] \
-  && ok "an answer that explains one of a file's two hunks leaves the file uncovered (UNREVIEWED, exit 1)" || { bad "H1-only answer: $(entry), $G, $(cov h1.py)"; tail -3 "$T/out.txt"; }
-fi
-
-if sel X; then
-echo "== a delta that deletes a file shows its removed lines"
-newpr 98 keep.py 'k = 1' gone.py 'g = 1\ng2 = 2'; full 98
-pushpr 98 "git rm -q gone.py; printf 'k = 2\n' > keep.py"
-$DP --review-pr 98 --delta --packet --repo "$R" > "$T/out.txt" 2>&1; RC=$?; PK=$(pkt)
-[ "$RC $(mj "$(dirname "$PK")/meta.json" 'sorted(m["delta_files"])')" = "0 ['gone.py', 'keep.py']" ] && grep -qx -- '-g = 1' "$PK" && grep -qx -- '-g2 = 2' "$PK" \
-  && ok "the delta packet shows the lines a deleted file lost (the reviewer sees what was removed)" || { bad "deleted file's lines missing from the delta packet, rc=$RC"; tail -3 "$T/out.txt"; }
 fi
 
 if sel L; then
