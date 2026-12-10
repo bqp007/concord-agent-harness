@@ -56,9 +56,9 @@ finding.
 
 Severity: BLOCKER = wrong behaviour, data loss, security hole or silent failure on a real path; HIGH = a defect with
 a reproduction; MEDIUM = a defect that only an unusual but valid input shows (reported, and it never changes the
-verdict); NOTE = optional, a question, or anything without a reproduction. Likelihood: "common" when real callers reach
-the defect, "rare" when only an input no caller is known to pass reaches it; a rare finding is reported and holds
-nothing. Findings on test files are MEDIUM at most, and only: a test that cannot fail (give the wrong implementation it
+verdict); NOTE = optional, a question, or anything without a reproduction. Likelihood: "common" when real callers, or any input that
+crosses a trust boundary, can reach the defect; "rare" only when no caller and no boundary input can reach it. A rare
+finding is reported and holds nothing. Findings on test files are MEDIUM at most, and only: a test that cannot fail (give the wrong implementation it
 accepts), a test that fails under a change the spec allows (give the change), or a nondeterministic test.
 
 Write all prose in lean STE: short active sentences with articles, one instruction per sentence, no filler, hedging or praise. Clarity comes first; brevity never removes context.
@@ -78,5 +78,5 @@ REVIEW-JSON
  "verdict": "FIX"}
 END-REVIEW-JSON
 
-"findings", "clauses" and "tests" are lists, [] when there are none, and "verdict" is BLOCK with a BLOCKER, FIX with a
-HIGH or a clause FAIL, else CLEAN (the dispatcher recomputes it); an answer without them is not recorded. Leave "resolutions" and "hunks" empty when the task lists no open finding and no hunk.
+"findings", "clauses" and "tests" are lists, [] when there are none, and "verdict" is BLOCK with a common BLOCKER, FIX with
+a common HIGH or a clause FAIL, else CLEAN (the dispatcher recomputes it); an answer without them is not recorded. Leave "resolutions" and "hunks" empty when the task lists no open finding and no hunk.

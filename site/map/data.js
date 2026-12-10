@@ -2279,12 +2279,6 @@ window.CONCORD_MAP = {
      "to": "lean-testing"
     },
     {
-     "from": "plan-verifier",
-     "kind": "calls",
-     "route": "h",
-     "to": "lean-testing"
-    },
-    {
      "from": "principles",
      "kind": "feeds",
      "route": "h",
@@ -2301,8 +2295,7 @@ window.CONCORD_MAP = {
     {
      "ids": [
       "run",
-      "plan",
-      "plan-verifier"
+      "plan"
      ],
      "label": "Loaded by"
     },
@@ -2324,7 +2317,7 @@ window.CONCORD_MAP = {
     {
      "id": "lean-testing",
      "x": 224,
-     "y": 132
+     "y": 96
     },
     {
      "id": "run",
@@ -2337,19 +2330,14 @@ window.CONCORD_MAP = {
      "y": 72
     },
     {
-     "id": "plan-verifier",
-     "x": 0,
-     "y": 144
-    },
-    {
      "id": "principles",
      "x": 0,
-     "y": 264
+     "y": 192
     },
     {
      "id": "plan-file",
      "x": 448,
-     "y": 132
+     "y": 96
     }
    ],
    "title": "Skill: /concord:lean-testing"
