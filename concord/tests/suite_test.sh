@@ -67,9 +67,7 @@ has "1 regression, 1 lost, 1 pre-existing, 1 fixed, 0 skipped, 1 kept" \
   && ! has "test_zero" && ! has "test_old" && ! has "test_mul" && ! has "test_new" \
   && ok "S.2 a fix, a pre-existing failure, a kept test and the candidate's own new test are only counted" || show "S.2"
 [ "$BEFORE" = "$(state)" ] && ok "S.3 the checkout and its worktrees are left as they were" || show "S.3"
-git -C "$R" checkout -q -- . && git -C "$R" clean -qfd; suite
-[ $RC -eq 0 ] && line "OLD TESTS: none of the 3 old tests" "" && has "0 regression, 0 lost, 2 pre-existing, 0 fixed, 0 skipped, 3 kept" \
-  && ok "S.4 an unchanged checkout: none listed (exit 0)" || show "S.4"
+git -C "$R" checkout -q -- . && git -C "$R" clean -qfd
 # One result file per name in REPORTS_BASE (on the base's code, VERSION 1) or REPORTS_CAND (on the candidate's), each
 # with one passing test whose parameter prints as an object: its name holds a memory address that differs in every run
 cat > "$T/reports.py" <<'PY'

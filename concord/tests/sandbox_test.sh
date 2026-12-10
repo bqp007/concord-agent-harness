@@ -103,13 +103,12 @@ else
   # P.2 (the worktree is a write-allow subpath) is F.1's: "F.1 write inside the worktree: allowed"
   grep -q "$HOME/.local/share/opencode" "$SB" && ok "P.3 OpenCode data dir (db) is writable" || { bad "P.3 data dir not write-allowed"; grep -i opencode "$SB" | head; }
   # P.4 (~/.ssh is a read-deny) is F.3's: "F.3 ~/.ssh read: blocked"
-  grep -q "$HOME/.aws" "$SB" && ok "P.5 ~/.aws is a read-deny" || bad "P.5 aws not denied"
   # Finding 1: foreign stores and Claude Code's data (config, transcripts, the Concord install, its temporary folder and
   # the desktop app's folder) must be read-denied.
-  miss=""; for p in "$HOME/.cache/huggingface/token" "$HOME/.kube" "$HOME/Library/Keychains" "$HOME/.claude.json" \
+  miss=""; for p in "$HOME/.aws" "$HOME/.cache/huggingface/token" "$HOME/.kube" "$HOME/Library/Keychains" "$HOME/.claude.json" \
       "$HOME/.claude/projects" "$HOME/.claude/concord" "/tmp/claude-$(id -u)" "$HOME/Library/Application Support/Claude"
   do grep -qF "$p" "$SB" || miss="$miss $p"; done
-  [ -z "$miss" ] && ok "P.6 HF token, ~/.kube, Keychains and Claude Code's config, transcripts, Concord install, temporary folder and app folder read-denied" || bad "P.6 missing read-deny:$miss"
+  [ -z "$miss" ] && ok "P.6 ~/.aws, HF token, ~/.kube, Keychains and Claude Code's config, transcripts, Concord install, temporary folder and app folder read-denied" || bad "P.6 missing read-deny:$miss"
   # OpenCode's OWN creds must stay readable (it needs them to auth to Go/Zen; denying breaks every run).
   ! grep -qF "$HOME/.config/opencode/service.json" "$SB" && ! grep -qF "concord-keys" "$SB" \
     && ok "P.8 OpenCode's own creds (service.json, concord-keys) are NOT denied (readable; accepted limit)" \
@@ -153,9 +152,7 @@ else
     sandbox-exec -f "$SB" /bin/sh -c "cat '$R/a.py'" >/dev/null 2>&1 && ok "F.4 read inside the worktree: allowed" || bad "F.4 worktree read blocked"
     mkdir -p "$HOME/.config/opencode/plugins"
     sandbox-exec -f "$SB" /bin/sh -c "echo x > '$HOME/.config/opencode/plugins/evil.js'" >/dev/null 2>&1 && bad "F.5 write into OpenCode plugins was ALLOWED (persistent escape)" || ok "F.5 write into OpenCode config/plugins: blocked"
-    printf 'tok\n' > "$HOME/.cache/huggingface/token" 2>/dev/null || { mkdir -p "$HOME/.cache/huggingface"; printf 'tok\n' > "$HOME/.cache/huggingface/token"; }
-    sandbox-exec -f "$SB" /bin/sh -c "cat '$HOME/.cache/huggingface/token'" >/dev/null 2>&1 && bad "F.6 HF token read was ALLOWED" || ok "F.6 HF token read: blocked"
-    printf '{}' > "$HOME/.claude.json"
+    printf '{}' > "$HOME/.claude.json"      # a read-deny of one file, beside F.3's of a folder
     sandbox-exec -f "$SB" /bin/sh -c "cat '$HOME/.claude.json'" >/dev/null 2>&1 && bad "F.7 ~/.claude.json read was ALLOWED" || ok "F.7 ~/.claude.json read: blocked"
     # 3.1.0: the grading evidence is out of the executor's reach: no write into the git folder (hooks, config, index, the
     # runs' records) and none into the run folder, which lives in it

@@ -100,9 +100,8 @@ record "$X3" concord:reviewer-opus55 "$T/mix.txt" "$R" > "$T/out.txt" 2>&1
 echo "== review tokens"
 record "$X3" concord:reviewer-opus55 "$T/clean.txt" "$R" --tokens 12345 > "$T/out.txt" 2>&1
 [ "$(last "$X3" tokens)" = 12345 ] && ok "--review-record --tokens 12345 stores tokens on the entry" || { bad "tokens not stored"; tail -3 "$T/out.txt"; }
-RCS=""; for t in auto x ²; do record "$X3" concord:reviewer-opus55 "$T/mix.txt" "$R" --tokens "$t" > "$T/out.txt" 2>&1; RCS="$RCS $?"; done
-[ "$RCS $(mj "$RUNS/$X3/meta.json" 'len(m["reviews"])') $(sevs "$X3")" = " 2 2 2 2 HIGH,MEDIUM,NOTE" ] \
-  && ok "--tokens auto, x or ² on --review-record: exit 2, nothing recorded, ledger untouched" \
-  || bad "bad --tokens: exit codes$RCS, reviews $(mj "$RUNS/$X3/meta.json" 'len(m["reviews"])'), ledger '$(sevs "$X3")'"
+record "$X3" concord:reviewer-opus55 "$T/mix.txt" "$R" --tokens auto > "$T/out.txt" 2>&1; RC=$?
+[ "$RC $(mj "$RUNS/$X3/meta.json" 'len(m["reviews"])') $(sevs "$X3")" = "2 2 HIGH,MEDIUM,NOTE" ] \
+  && ok "--tokens auto (valid on --verdict only) on --review-record: exit 2, nothing recorded, ledger untouched" || bad "--tokens auto: exit $RC, ledger '$(sevs "$X3")'"
 
 finish

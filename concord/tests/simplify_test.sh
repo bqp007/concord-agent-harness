@@ -25,22 +25,21 @@ P
 run(){ FAKE_ACTIONS="$1" $DP 1 --plan PLAN_T.md --via qwen --model fake/m --no-baseline --repo "$R" > "$T/out.txt" 2>&1
   grep -q '^DELEGATE RESULT' "$T/out.txt" || setup_failed "the run did not start" "$T/out.txt"; }
 
+printf '# repo: binding facts\nCases: cases.md\n' > "$T/concord/repo-notes/repo.md"
+newrepo a.py; run 'echo "# r" >> a.py; echo "# t" >> tests/test_b.py'; RID=$(rid)
+
 echo "== B. the review prompt comes from REVIEW.md"
-newrepo a.py; run 'echo "# r" >> a.py'; RID=$(rid)
 printf '\nCHECKLIST-MARKER-9c1e\n' >> "$T/concord/REVIEW.md"
 $DP --review "$RID" --packet --repo "$R" > "$T/out.txt" 2>&1; PK=$(pkt)
 [ -f "$PK" ] && grep -qF CHECKLIST-MARKER-9c1e "$PK" && ok "B.1 the phase packet carries the REVIEW.md prompt" \
   || { bad "B.1 packet '$PK'"; tail -3 "$T/out.txt"; }
 
 echo "== F. acceptance files come from the tester phases and the repo's Cases file"
-printf '# repo: binding facts\nCases: cases.md\n' > "$T/concord/repo-notes/repo.md"
-newrepo a.py; run 'echo "# r" >> a.py; echo "# t" >> tests/test_b.py'
-[ "$(meta "$(rid)" grading_files)" = "['tests/test_a.py', 'cases.md']" ] \
-  && ok "F.3 a test an acceptance command names but no tester phase lists is no grading file" || bad "F.3: $(meta "$(rid)" grading_files)"
-newrepo 'a.py, tests/test_a.py'; run 'echo "# t" >> tests/test_a.py'
-[ "$(mj "$RUNS/$(rid)/meta.json" 'bool(m.get("candidate"))')" = True ] \
+[ "$(meta "$RID" grading_files)" = "['tests/test_a.py', 'cases.md']" ] \
+  && ok "F.3 a test an acceptance command names but no tester phase lists is no grading file" || bad "F.3: $(meta "$RID" grading_files)"
+newrepo 'a.py, tests/test_a.py, cases.md'; run 'echo "# t" >> tests/test_a.py; echo "case 2" >> cases.md'
+line "changed in scope:" "tests/test_a.py" \
   && ok "F.4 a tester phase's file that the phase's Files: lists is no grading file: editing it is in scope" || { bad "F.4"; head -3 "$T/out.txt"; }
-newrepo 'a.py, cases.md'; run 'echo "case 2" >> cases.md'
 line "OUT OF SCOPE (source):" "cases.md" && ok "F.5 the repository's Cases file stays a grading file when Files: lists it: an edit is out of scope" \
   || { bad "F.5 not out of scope"; head -3 "$T/out.txt"; }
 
