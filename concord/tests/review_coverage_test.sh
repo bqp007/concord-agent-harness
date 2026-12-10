@@ -8,8 +8,8 @@
 # phase run stores its review coverage; a retry is measured from its phase base
 # and held to what its earlier attempts were seen to change, not to what other runs' Files: name.
 # No network: fake gh, fake qwen and pi, a local bare repository as the remote.
-# Run: bash concord/tests/review_coverage_test.sh   (exit 0 = every check passed)
-. "$(dirname "$0")/lib.sh"; fixture
+# Run: bash concord/tests/review_coverage_test.sh [A|B|C|D|E|F|G|H|I|J]...   (no letter = every section; exit 0 = every check passed)
+. "$(dirname "$0")/lib.sh"; sections "A B C D E F G H I J" "$@"; fixture
 cat > "$T/bin/pi" <<'PI'
 #!/bin/sh
 d=""; prev=""; for a in "$@"; do [ "$prev" = "--session-dir" ] && d="$a"; prev="$a"; done
@@ -43,13 +43,16 @@ report(){ $DP --report --plan PLAN_T.md --repo "$1" > "$T/rep.txt" 2>&1; REP=$(a
   sed -n '/^## Overrides/,/^## Phases/p' "$REP" 2>/dev/null > "$T/ov.txt"; }
 short(){ grep -F -- "- phase 1 (run $1)" "$T/ov.txt" | grep -oE '[a-z]+\.(py|txt|dat)' | sort -u | paste -sd ' ' -; }     # RUN: the files its Overrides line names
 
+if sel A; then
 echo "== a review that failed earns nothing and exits non-zero"
 VERDICT=PASS runpr 201 low l201.txt "printf 'l = 201\n' > l201.txt"
 FAKE_RC=1 flash 201 fake/m --tier low; RC1=$?; st 201
 [ $RC1 -ne 0 ] && has ": UNREVIEWED" && [ $RC -eq 1 ] \
   && ok "a review process that exits 1 after printing a CLEAN answer: the review exits non-zero and the head is UNREVIEWED" \
   || { bad "failed process credited: review rc=$RC1, status rc=$RC"; head -1 "$T/out.txt"; }
+fi
 
+if sel B; then
 echo "== an answer with findings alone is no review"
 newpr 203 h203.py 'h = 203'
 printf 'REVIEW-JSON\n{"findings": []}\nEND-REVIEW-JSON\n' > "$T/bare.txt"
@@ -57,7 +60,9 @@ opus 203 medium concord:reviewer-opus55 "$T/bare.txt"; RC1=$?; st 203
 [ "$RC1 $RC $(mj "$(dirname "$PK")/meta.json" 'len(m.get("reviews") or [])')" = "2 1 0" ] && has ": UNREVIEWED" \
   && ok "{\"findings\": []} with the packet's hash is refused (exit 2, nothing recorded) and the head stays UNREVIEWED" \
   || { bad "bare answer recorded: rc=$RC1 status rc=$RC"; cat "$T/rec.txt"; head -1 "$T/out.txt"; }
+fi
 
+if sel C; then
 echo "== a high phase counts per file read, each by both families"
 H="$T/high"; phrepo "$H" '# Plan\n## Phase 1 - x\nExecutor: deepseek-flash\nRisk: high\nFiles: a.py, b.py\nAcceptance:\n- `grep -q y a.py`\n' a.py 'x = 1\n' b.py 'x = 1\n'
 phrun "$H" "printf 'y = 1\n' > a.py; printf 'y = 1\n' > b.py"; X16=$RUN
@@ -71,7 +76,9 @@ report "$H"; S1=$(short "$X16"); o16 b.py; report "$H"
   || bad "disjoint reviews hid the gap: the report names '$S1'"
 [ "$(short "$X16")" = a.py ] && ok "reviewer-opus55 read b.py too: the report lists a.py, which no other model family read" \
   || { bad "the missing second family: the report names '$(short "$X16")'"; cat "$T/ov.txt"; }
+fi
 
+if sel D; then
 echo "== a delta hunk counts only inside the scope of the finding it closes"
 newpr 204 a.py 'a = 1' b.py 'b = 1'
 opus 204 medium concord:reviewer-opus55 "$T/high_a.txt" || setup_failed "PR 204 review" "$T/rec.txt"
@@ -84,7 +91,9 @@ st 204
 has ": UNREVIEWED" && [ $RC -eq 1 ] && grep -qE '^  b\.py: needs medium' "$T/out.txt" \
   && ok "a delta that ties the b.py hunk to a finding on a.py: b.py keeps no coverage (needs medium), exit 1" \
   || { bad "hunk outside the finding's scope carried coverage, rc=$RC"; cat "$T/out.txt"; }
+fi
 
+if sel E; then
 echo "== a tier drops below medium only through the PR's own commits, made by runs that passed"
 VERDICT=FAIL runpr 205 low f205n.txt "printf 'B\n' > f205n.txt"
 $DP --review-pr 205 --packet --tier low --repo "$C" > "$T/out.txt" 2>&1; RC1=$?; cp "$T/out.txt" "$T/r205.txt"
@@ -103,7 +112,9 @@ $DP --review-pr 212 --packet --tier low --repo "$C" > "$T/out.txt" 2>&1; RC1=$?
 [ $RC1 -eq 2 ] && ! grep -q '^PACKET' "$T/out.txt" \
   && ok "a Risk: low run whose exact change is the PR's commit but whose PASS was forced: --tier low is refused" \
   || { bad "a forced PASS lowered the tier, rc=$RC1"; tail -1 "$T/out.txt"; }
+fi
 
+if sel F; then
 echo "== phase reviews read deletions; binary and cut files count for no review"
 D3="$T/del"; phrepo "$D3" '# Plan\n## Phase 1 - x\nExecutor: deepseek-flash\nRisk: low\nFiles: gone.py\nAcceptance:\n- `test ! -e gone.py`\n' gone.py 'g = 1\n'
 phrun "$D3" "rm gone.py"; X33=$RUN
@@ -138,7 +149,9 @@ mv "$O3" "$T/blob" || setup_failed "the candidate's a.py is no loose object"
 $DP --review "$X34" --packet --files a.py --repo "$B3" > "$T/out.txt" 2>&1; RC=$?; mv "$T/blob" "$O3"
 [ $RC -eq 3 ] && ! has "PACKET" && ok "git cannot read a changed file's content: exit 3 and no packet, so no answer covers a diff nobody saw" \
   || { bad "a failed diff reached the reviewer, rc=$RC"; tail -3 "$T/out.txt"; }
+fi
 
+if sel G; then
 echo "== every PR state has a path"
 newpr 207 x.bin 'z\000z'
 $DP --review-pr 207 --exclude x.bin --user-approved "waive x.bin, it is generated data" --repo "$C" > "$T/out.txt" 2>&1; RC1=$?; cp "$T/out.txt" "$T/r207.txt"; st 207
@@ -154,7 +167,9 @@ C0=$(calls); flash 209 fake/m --tier medium; RC1=$?
 newpr 210 m210.py 'm = 210'; printf '{"baseRefName": "main", "headRefName": "pr210", "title": "t", "body": "b"}\n' > "$T/pr210.json"
 CONCORD_PR_HEAD_WAIT_S=0 flash 210 fake/m --tier medium; RC1=$?      # the exit code is the check, not the 2 s between the two tries
 [ $RC1 -eq 75 ] && ok "gh reports no headRefOid: exit 75 (unverified head), as when it reports another head" || { bad "missing gh head rc=$RC1"; tail -1 "$T/out.txt"; }
+fi
 
+if sel H; then
 echo "== a retarget that keeps the merge base starts the coverage over"
 newpr 211 r211.py 'r = 211'
 opus 211 medium concord:reviewer-opus55 "$T/clean.txt" || setup_failed "PR 211 review" "$T/out.txt"
@@ -163,7 +178,9 @@ printf '{"baseRefName": "rel", "headRefName": "pr211", "headRefOid": "%s", "titl
 st 211
 has ": UNREVIEWED" && [ $RC -eq 1 ] && ok "the same head retargeted from main to rel at the same commit: the earlier review is uncredited, exit 1" \
   || { bad "retarget kept coverage rc=$RC"; head -1 "$T/out.txt"; }
+fi
 
+if sel I; then
 echo "== reviews recorded by 3.3.0 or earlier are credited under that version's rules"
 flash 201 fake/m --tier low; RC1=$?; D=$(sed -n 's/^PR REVIEW \([^ ]*\).*/\1/p' "$T/out.txt" | head -1)
 [ $RC1 -eq 0 ] && [ -n "$D" ] || setup_failed "PR 201 review" "$T/out.txt"
@@ -181,7 +198,9 @@ unset_keys "$B3/.git/concord/$X34/meta.json" files binary truncated; report "$B3
 ! grep -qF -- "- phase 1 (run $X34)" "$T/ov.txt" && grep -q '^## Overrides' "$T/ov.txt" \
   && ok "3.3.0 record: a phase review entry without its files covers the whole graded change (no Overrides line for the phase)" \
   || { bad "3.3.0 phase review without files lost its credit"; cat "$T/ov.txt"; }
+fi
 
+if sel J; then
 echo "== a phase run reviews and grades what its earlier attempts left (the phase base); the run stores its review coverage"
 # pbrun DIR ACTIONS [PHASE]: a run with its red run (no --no-baseline); RUN is its id ("" when it did not start)
 pbrun(){ FAKE_ACTIONS="$2" $DP "${3:-1}" --plan PLAN_T.md --via qwen --model fake/m --repo "$1" > "$T/out.txt" 2>&1; RUN=$(rid); }
@@ -330,5 +349,6 @@ packet "$PB14" "$Q2"
   && grep -q "^Changes whose author is not known: t\.py (named by the closing record of $Q1, which does not show its current content)" "$PKF" \
   && ok "an owner's edit after an attempt's out-of-scope edit of the same file is not blamed on the attempt: the retry passes, and its packet says no record shows who made the content" \
   || { bad "an attempt's closing record was held to a file it no longer explains: retry '$Q2', PASS rc=$RC"; grep -E '^OUT OF' "$T/q2.txt"; grep -E '^Changes whose' "$PKF"; }
+fi
 
 finish
