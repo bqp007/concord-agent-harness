@@ -10,6 +10,7 @@
 # No network: fake gh, fake qwen and pi, a local bare repository as the remote.
 # Run: bash concord/tests/review_coverage_test.sh [A|B|C|D|E|F|G|H|I|J]...   (no letter = every section; exit 0 = every check passed)
 . "$(dirname "$0")/lib.sh"; sections "A B C D E F G H I J" "$@"; fixture
+! sel I || { sel A && sel F && sel H; } || { echo "section I needs sections A, F and H (PR 201, \$B3, \$X34, branch rel)"; exit 2; }
 cat > "$T/bin/pi" <<'PI'
 #!/bin/sh
 d=""; prev=""; for a in "$@"; do [ "$prev" = "--session-dir" ] && d="$a"; prev="$a"; done
