@@ -21,6 +21,8 @@ parts(){ case $1 in
   worktree_test) echo "N F B L|G O C";;
   delta_test) echo "S E C F N W|D Q B L R Y";;
   guards_test) echo "I E F V R P U C|D N H X";;
+  review_coverage_test) echo "A B C D E F G H I|J";;     # I reads PR 201 of A
+  run_lifecycle_test) echo "A C D E F G|B H I L M N O P";;
 esac; }
 for t in "$DIR"/*_test.sh; do
   n=$(basename "$t" .sh); p=$(parts "$n"); [ -n "$p" ] || continue
