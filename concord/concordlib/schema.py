@@ -14,6 +14,7 @@ REVIEW_SEVERITIES = ("BLOCKER", "HIGH", "MEDIUM", "NOTE")
 REVIEW_STATUSES = ("PASS", "FAIL", "UNCLEAR")
 REVIEW_DISCRIMINATES = ("yes", "no", "unknown")
 REVIEW_OPEN_STATUSES = ("BLOCKER", "HIGH", "MEDIUM")
+REVIEW_LIKELIHOODS = ("common", "rare")
 
 # The findings that hold the PR gate until a later review resolves them: the status, the packets' open list, the answers
 # that resolve and the report read this one set. A MEDIUM or a NOTE is recorded and reported, and holds nothing; a delta
@@ -21,6 +22,7 @@ REVIEW_OPEN_STATUSES = ("BLOCKER", "HIGH", "MEDIUM")
 GATE_SEVERITIES = ("BLOCKER", "HIGH", "CLAUSE")
 DELTA_SEVERITIES = (*GATE_SEVERITIES, "MEDIUM")
 _NO_REPRO_LABEL = "no reproduction, was "
+_RARE_LABEL = "rare, was "
 
 
 def parse_review_json(text):
@@ -93,6 +95,9 @@ def clean_finding(k, f, errors):
         errors.append(f"finding {k}: line_end must be an integer >= line")
     if not isinstance(problem, str) or not problem.strip():
         errors.append(f"finding {k}: problem must be a non-empty string")
+    likelihood = f.get("likelihood", "common")
+    if not isinstance(likelihood, str) or likelihood.lower() not in REVIEW_LIKELIHOODS:
+        errors.append(f"finding {k}: likelihood must be one of {', '.join(REVIEW_LIKELIHOODS)}")
     if repro is None:
         repro = {}
     if not isinstance(repro, dict):
@@ -102,7 +107,8 @@ def clean_finding(k, f, errors):
     return {"severity": _coerce_str(sev).upper(), "path": path[2:] if path.startswith("./") else path,
             "line": line, "line_end": line_end, "problem": problem, "fix": _coerce_str(f.get("fix", "")),
             "repro": {key: _coerce_str(repro.get(key, "")) for key in ("input", "expected", "actual")},
-            "clause": _coerce_str(f.get("clause", "")), "test": _coerce_str(f.get("test", "")), "auto": []}
+            "clause": _coerce_str(f.get("clause", "")), "test": _coerce_str(f.get("test", "")),
+            "likelihood": _coerce_str(likelihood).lower(), "auto": []}
 
 
 def clean_clause(k, c, errors):
@@ -180,8 +186,8 @@ def has_repro(f):
 
 
 def normalize_findings(findings):
-    """D4: a BLOCKER/HIGH/MEDIUM without a complete reproduction becomes a NOTE with an auto label. NOTE findings
-    are left untouched. Order is preserved; the input dicts are copied, not mutated."""
+    """D4: a BLOCKER/HIGH/MEDIUM without a complete reproduction, or one the reviewer calls rare, becomes a NOTE with
+    an auto label: it is reported and holds nothing. Order is preserved; the input dicts are copied, not mutated."""
     out = []
     for f in findings or []:
         f = dict(f)
@@ -190,6 +196,9 @@ def normalize_findings(findings):
         if sev in REVIEW_OPEN_STATUSES and not has_repro(f):
             f["severity"] = "NOTE"
             auto.append(_NO_REPRO_LABEL + str(sev))
+        elif sev in REVIEW_OPEN_STATUSES and f.get("likelihood") == "rare":
+            f["severity"] = "NOTE"
+            auto.append(_RARE_LABEL + str(sev))
         f["auto"] = auto
         out.append(f)
     return out

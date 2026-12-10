@@ -1,6 +1,6 @@
 ---
 name: concord:verify-plan
-description: Have a fresh verifier challenge a plan against the actual repository - which claims and assumptions fail, which acceptance checks would pass broken code, which risk labels are too low, and what to cut or fix. Use it whenever a plan should be verified, checked or challenged before it is approved or run; for a Concord PLAN_<ticket>.md it records the verdict that the dispatcher's run gate requires, bound to the exact text the verifier read.
+description: Have a fresh verifier judge a plan as a technical lead - whether it should be a direct change, whether it is lean and parallel enough, whether its boundaries are exact, and which claims it rests on fail. Use it whenever a plan should be verified, checked or challenged before it is approved or run; for a Concord PLAN_<ticket>.md it records the verdict that the dispatcher's run gate requires, bound to the exact text the verifier read.
 argument-hint: <plan file>
 ---
 
@@ -17,4 +17,6 @@ Any other plan or spec, a split plan included (its `## Split` table has no phase
 
 ## Result
 
-The verdict, then: the claims and assumptions that fail, with the paths read; the acceptance checks that a stub or a wrong change would pass; the risk labels to raise; the owner decisions the plan breaks and the consequential choices it leaves open; the cuts and fixes. For a Concord plan, also the revision that `--plan-verdict` recorded, or why nothing was recorded.
+The verdict, then: whether the route is right, the parts to merge or cut, the order to run in parallel, the boundaries
+to make exact, the claims that fail with the paths read, and the owner decisions the plan breaks. For a Concord plan,
+also the revision that `--plan-verdict` recorded, or why nothing was recorded.
