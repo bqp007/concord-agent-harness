@@ -24,11 +24,11 @@ No plan yet: send each problem to the action that can solve it.
 
 | Situation | Route |
 |---|---|
-| Clear outcome, and any of: execute mode, executors on this session's model or tier, or a change that fits in one session | `direct`: no plan and no verifier. This session inspects, edits and tests (in delegate mode too: the dispatcher runs only plan phases), then runs §8 on the diff. |
+| Clear outcome, a change that fits in one session | `direct`: no plan and no verifier. This session inspects, edits and tests (in delegate mode too: the dispatcher runs only plan phases), then runs §8 on the diff. |
 | Unexpected test failure | `repair`: compare with the base (`concord.py --suite --base <start>`), repair within the owner's limit (`OWNER.md`, else three attempts), and plan only when the diagnosis shows work that needs an order. |
 | Owner limit reached (scope, attempts, spend) | `ask`: stop and ask. A plan cannot add scope. |
 | Two materially different outcomes that no source settles | `needs-decision`: stop and ask the owner which one (NEEDS_DECISION). An unattended run may finish a provisional candidate on a stated default; report it as withheld, never as delivered. |
-| Clear outcome, in delegate mode with executors cheaper than this session's model, and a change too big for one session | `plan`: load `concord:plan` with the mode. The plan splits the work into parts, with their boundaries and their order; the tester writes the tests; each executor makes every other choice in its part. |
+| Clear outcome, a change too big for one session (the plan is what the next session resumes) | `plan`: load `concord:plan` with the mode. The plan splits the work into parts, with their boundaries and their order; the tester writes the tests; each executor makes every other choice in its part. |
 
 Until §8, the direct and repair routes load only `concord:design-review` and `concord:lean-testing`; `concord:plan`, which reads PLAN_TEMPLATE.md, loads only on the plan route.
 

@@ -2,7 +2,7 @@
 import json
 
 from .rules import _coerce_str, _flat
-from .base import TEST_PATH, _trim
+from .base import _trim
 from .tiers import REVIEW_VERDICTS
 from .diffs import DIFF_TRUNCATED, diff_hunks
 
@@ -23,7 +23,6 @@ GATE_SEVERITIES = ("BLOCKER", "HIGH", "CLAUSE")
 DELTA_SEVERITIES = (*GATE_SEVERITIES, "MEDIUM")
 _NO_REPRO_LABEL = "no reproduction, was "
 _RARE_LABEL = "rare, was "
-_TEST_FILE_LABEL = "test file, was "
 
 
 def parse_review_json(text):
@@ -188,7 +187,7 @@ def has_repro(f):
 
 def normalize_findings(findings):
     """D4: a BLOCKER/HIGH/MEDIUM without a complete reproduction, or one the reviewer calls rare, becomes a NOTE with
-    an auto label: it is reported and holds nothing. A BLOCKER or HIGH on a test file becomes a MEDIUM. Order is preserved; the input dicts are copied, not mutated."""
+    an auto label: it is reported and holds nothing. Order is preserved; the input dicts are copied, not mutated."""
     out = []
     for f in findings or []:
         f = dict(f)
@@ -200,9 +199,6 @@ def normalize_findings(findings):
         elif sev in REVIEW_OPEN_STATUSES and f.get("likelihood") == "rare":
             f["severity"] = "NOTE"
             auto.append(_RARE_LABEL + str(sev))
-        elif sev in ("BLOCKER", "HIGH") and TEST_PATH.search(f.get("path") or ""):
-            f["severity"] = "MEDIUM"
-            auto.append(_TEST_FILE_LABEL + str(sev))
         f["auto"] = auto
         out.append(f)
     return out
