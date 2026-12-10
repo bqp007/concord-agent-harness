@@ -23,7 +23,7 @@ VERIFY_SKIP = ("open questions", "handoff", "passes")   # headings of prose writ
 ATX_HEAD = re.compile(r"^ {0,3}(#{1,2})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$")    # an ATX heading of level 1 or 2
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 
-SCHEDULE_FIELDS = ("executor", "size", "after", "notes")
+SCHEDULE_FIELDS = ("executor", "size", "after")
 PARSED_FIELDS = ("Files", "Follow-through", "Acceptance", "Risk", "Baseline", "Characterize")  # a run reads
 LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s")
 
@@ -142,8 +142,8 @@ def parse_files(phase_text):
 
 def parse_scope(phase_text):
     """(`Files:` entries, `Follow-through:` entries that Files does not list). Follow-through names the files that
-    change only because the phase's change requires it, such as docs and build lists; it never makes a file of the
-    Test plan writable (acceptance_list reads Files alone)."""
+    change only because the phase's change requires it, such as docs and build lists; it never makes a tester's file
+    writable (acceptance_list reads Files alone)."""
     own = parse_paths(phase_text, "Files")
     return own, [p for p in parse_paths(phase_text, "Follow-through") if p not in own]
 
@@ -253,66 +253,15 @@ def parse_word(phase_text, name, choices, default):
     return word if word in choices else default
 
 
-def parse_notes_pointers(phase_text):
-    """[(spec, line)] for the phase's `Notes:` pointers: `path:name` or `path:a-b` plus a few words each."""
-    inline, body = field_block(phase_text, "Notes")
+def grading_files(plan_text):
+    """The paths in the `Files:` of the plan's tester phases (`Executor: tester`). The tester writes the tests that grade
+    the other phases, so their executors must not edit them: start_state hashes them before the run and finish_run
+    compares them after."""
     out = []
-    for line in ([inline] if inline else []) + body:
-        raw = re.sub(r"^\s*[-*]\s*", "", line).strip()
-        spec = raw.split()[0].strip("`'\"") if raw else ""
-        if spec and ":" in spec and not spec.startswith(("http:", "https:")):
-            out.append((spec, raw))
-    return out
-
-
-def plan_rows(plan_text):
-    """The rows of the plan's `## Test plan` table, each a dict from a casefolded header cell to the row's cell (the
-    first column of a header given twice; a missing cell is absent). An escaped pipe stays in its cell. A `## Test plan`
-    heading inside a closed code fence (an example, or a heading of the fenced ticket) starts no section."""
-    header, rows = None, []
-    for line in plan_section(plan_text, "Test plan", fences=True):
-        if not line.strip().startswith("|"):
-            if header is not None:
-                break
-            continue
-        cells = [c.strip() for c in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
-        if header is None:
-            header = [c.casefold() for c in cells]
-        elif not all(re.fullmatch(r":?-+:?", c) for c in cells if c):      # not the header separator row
-            row = {}
-            for name, cell in zip(header, cells):
-                row.setdefault(name, cell)
-            rows.append(row)
-    return rows
-
-
-def row_action(row):
-    """A Test plan row's action: the first word of its Action cell, upper-cased (KEEP, EXTEND, REPLACE, ...), or ''."""
-    words = re.sub(r"[`*_]", " ", row.get("action", "")).split()
-    return words[0].upper() if words else ""
-
-
-NO_SOURCE = ("", "-", "–", "—", "none", "n/a", "na", "tbd", "todo", "?")
-
-
-def row_source(row):
-    """A Test plan row's Source cell, or '' when it has none: an empty cell, a dash, `none`, `n/a`, `TBD`, `?` or a
-    `<...>` placeholder such as the template's."""
-    source = row.get("source", "").strip().strip("`").strip()
-    return "" if source.casefold() in NO_SOURCE or re.fullmatch(r"<[^>]*>", source) else source
-
-
-def test_plan_files(plan_text):
-    """The paths in the Home column of the plan's `## Test plan` table. These files grade each phase, so an
-    implementer must not edit them: start_state hashes them before the run and finish_run compares them after.
-    Backticks are stripped, a comma-separated cell splits into its paths, and a `-` or `<...>` placeholder names no
-    file. A table without a `Home` header names no file."""
-    out = []
-    for row in plan_rows(plan_text):
-        for tok in row.get("home", "").split(","):
-            tok = clean_path(tok)
-            if tok and tok != "-" and not re.search(r"[<>]", tok):
-                out.append(tok)
+    for _, start, end in phase_spans(plan_text):
+        phase = plan_text[start:end]
+        if parse_executor(phase).lower() == "tester":
+            out += parse_files(phase)
     return list(dict.fromkeys(out))
 
 
@@ -422,8 +371,8 @@ def ticket_outside_fence(plan_text):
     """Where the record's copy of a ticket that stands outside a code fence ends: the `## ` heading that ends the
     plan's `## Ticket` section, in backticks, or "the end of the plan"; None when every line of the section that holds
     text is inside a closed fence, or when no `## Ticket` section holds text. A ticket pasted bare loses everything
-    after its own first `## ` heading, which every plan reader takes for part of the plan (a phase, the Test plan, a
-    section the approval skips); a fence keeps the whole ticket in the ticket record."""
+    after its own first `## ` heading, which every plan reader takes for part of the plan (a phase, or a section
+    the approval skips); a fence keeps the whole ticket in the ticket record."""
     lines = plan_text.splitlines()
     fenced = fenced_lines(lines)
     heads = [i for i, line in enumerate(lines) if line.startswith("## ") and i not in fenced]
@@ -449,8 +398,8 @@ def default_entries(plan_text):
 
 
 def phase_requirements(phase_text):
-    """What a PASS of the phase stands for: its text without its Executor:, Size:, After: and Notes: fields (who writes
-    it, how large it is, when it runs and where its code is, not what it must do or how it is checked), trailing spaces
+    """What a PASS of the phase stands for: its text without its Executor:, Size: and After: fields (who writes it, how
+    large it is and when it runs, not what it must do or how it is checked), trailing spaces
     and blank lines dropped. Each such field is the first line that names it outside a code fence and without
     indentation; a field with no value on that line also covers the list below it, up to a line that is no list item,
     indented line or blank line, or that names a field."""
@@ -480,10 +429,10 @@ def phase_binding(phase_text):
 
 
 def approval_key(text):
-    """What an approval binds: the ticket record, the Test plan and each phase's binding (phase_binding), read from the plan's
-    approval text, so a plan and its plan read give one key. A plan text with the key of the ticket's newest approved
-    revision keeps that APPROVE (gates.keep_approval): an edit of the design prose or of a phase's Executor:, Size:,
-    After: or Notes: needs no new verdict."""
+    """What an approval binds: the ticket record, the grading files and each phase's binding (phase_binding), read from
+    the plan's approval text, so a plan and its plan read give one key. A plan text with the key of the ticket's newest
+    approved revision keeps that APPROVE (gates.keep_approval): an edit of the design prose or of a phase's Size: or
+    After: needs no new verdict, nor does one of its Executor: that moves no phase to or from the tester."""
     text = approval_text(text)
-    return [ticket_record(text), plan_section(text, "Test plan", fences=True),
+    return [ticket_record(text), grading_files(text),
             [phase_binding(text[start:end]) for _, start, end in phase_spans(text)]]

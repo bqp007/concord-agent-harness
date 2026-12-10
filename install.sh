@@ -39,7 +39,7 @@ command -v python3 >/dev/null 2>&1 && python3 -c 'import sys; sys.exit(sys.versi
 command -v git >/dev/null 2>&1 || err "git required"
 command -v opencode >/dev/null 2>&1 \
   || echo "warning: opencode not on PATH; OpenCode executors will not run until it is installed" >&2
-AGENTS="implementer implementer-opus48 reviewer-opus55 reviewer-delta plan-verifier"
+AGENTS="implementer implementer-opus48 reviewer-opus55 reviewer-delta plan-verifier tester"
 SKILLS=""; for d in "$A"/skills/*/; do [ -f "${d}SKILL.md" ] && SKILLS="$SKILLS $(basename "$d")"; done   # every shipped skill directory
 
 # Every write is logged in WROTE as the line it prints (say) or, for the link manifest, silently (wrote). A run that exits

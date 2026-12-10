@@ -59,7 +59,7 @@ L1="$(git -C "$W1" rev-parse --path-format=absolute --git-dir)/concord.lock"
 # locked FILE RUN NAME: the run that wrote FILE was refused for the live RUN, and the refusal names NAME
 locked(){ [ -n "$2" ] && grep -F -- "$2" "$1" | grep -qF -- "$3"; }
 echo "== lock per set of files: disjoint runs share a checkout (2026-11-15, kit-flow)"
-printf '# Plan\n## Test plan\n| Behavior | Existing tests | Action | Home |\n|---|---|---|---|\n| b | none | ADD | b.py |\n| c | none | ADD | c.py |\n\n## Phase 1 - change a\nExecutor: deepseek-flash\nFiles: a.py\nFollow-through: docs/**\nAcceptance:\n- `grep -q y a.py b.py c.py`\n\n## Phase 2 - make b\nExecutor: deepseek-flash\nFiles: b.py, z.py, c.py\nAcceptance:\n- `grep -q y b.py`\n\n## Phase 3 - no Files\nExecutor: deepseek-flash\nAcceptance:\n- `true`\n\n## Phase 4 - document d\nExecutor: deepseek-flash\nFiles: d.py\nFollow-through: docs/a.md\nAcceptance:\n- `grep -q y d.py`\n' > "$W1/PLAN_F.md"; printf 'c\n' > "$W1/c.py"
+printf '# Plan\n## Phase 1 - change a\nExecutor: deepseek-flash\nFiles: a.py\nFollow-through: docs/**\nAcceptance:\n- `grep -q y a.py b.py c.py`\n\n## Phase 2 - make b\nExecutor: deepseek-flash\nFiles: b.py, z.py, c.py\nAcceptance:\n- `grep -q y b.py`\n\n## Phase 3 - no Files\nExecutor: deepseek-flash\nAcceptance:\n- `true`\n\n## Phase 4 - document d\nExecutor: deepseek-flash\nFiles: d.py\nFollow-through: docs/a.md\nAcceptance:\n- `grep -q y d.py`\n\n## Phase 9 - Expect\nExecutor: tester\nFiles: b.py, c.py\n' > "$W1/PLAN_F.md"; printf 'c\n' > "$W1/c.py"
 approve PLAN_F.md "$W1"
 FAKE_ACTIONS="i=0; while [ ! -e '$T/release2' ] && [ \$i -lt 1200 ]; do sleep 0.1; i=\$((i+1)); done; echo y >> a.py" \
   $DP 1 --plan PLAN_F.md --via qwen --model fake/m --no-baseline --repo "$W1" > "$T/f1.txt" 2>&1 & PF=$!
@@ -297,7 +297,7 @@ rm -f "$WJ/other.txt" "$WJ/PLAN_K.md"; git -C "$WJ" checkout -q -- a.py
 # state changing right after the apply (a git that writes into it once the change is applied): join keeps the fork and says
 # the change is applied but not graded
 mkdir -p "$T/shared" "$WJ/tests"; printf 'grep -q y a.py\n' > "$T/shared/check.sh"; ln -s "$T/shared/check.sh" "$WJ/tests/check.sh"
-printf '# Plan\n## Test plan\n| Behavior | Existing tests | Action | Home |\n|---|---|---|---|\n| a | check | KEEP | tests/check.sh |\n## Phase 1 - change a\nExecutor: deepseek-flash\nFiles: a.py\nAcceptance:\n- `sh tests/check.sh`\n' > "$WJ/PLAN_P.md"
+printf '# Plan\n## Phase 1 - change a\nExecutor: deepseek-flash\nFiles: a.py\nAcceptance:\n- `sh tests/check.sh`\n\n## Phase 9 - Expect\nExecutor: tester\nFiles: tests/check.sh\n' > "$WJ/PLAN_P.md"
 gradefork 8 'echo y >> a.py' PLAN_P.md
 mkdir -p "$T/gitwrap"; printf '#!/bin/sh\n"%s" "$@"; rc=$?\n[ "$3 $4" = "apply --binary" ] && touch "$2/late.txt"\nexit $rc\n' "$(command -v git)" > "$T/gitwrap/git"; chmod +x "$T/gitwrap/git"
 PATH="$T/gitwrap:$PATH" $WT join TJ 8 --repo "$WJ" > "$T/jz.txt" 2>&1; RZ=$?

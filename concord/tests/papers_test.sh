@@ -28,7 +28,7 @@ newrepo(){ local k="$T/tpl/${1//[!A-Za-z0-9]/_}" acc=""
   printf 'x = 1\n' > a.py; printf 'y = 2\n' > b.py; printf 'assert True\n' > tests/test_a.py
   printf 'assert True\n' > tests/test_b.py; printf '.claude/\n' > .gitignore
   git add -A && git commit -qm init
-  printf '# Plan\n## Test plan\n| Behavior | Existing tests | Action | Home |\n|---|---|---|---|\n| a | test_a | KEEP | tests/test_a.py |\n## Phase 1 - change a\nExecutor: deepseek-flash\nFiles: a.py\nAcceptance:\n- `%s`\n' "$1" > PLAN_T.md
+  printf '# Plan\n## Phase 1 - change a\nExecutor: deepseek-flash\nFiles: a.py\nAcceptance:\n- `%s`\n\n## Phase 9 - Expect\nExecutor: tester\nFiles: tests/test_a.py\n' "$1" > PLAN_T.md
   ); approve PLAN_T.md "$R"
   rm -rf "$k"; mkdir -p "$T/tpl"; cp -Rp "$R" "$k" && printf '%s\n' "$1" > "$k.acc"; }
 # run ACTIONS: one fake executor run of PLAN_T.md phase 1; a refused run is a broken fixture

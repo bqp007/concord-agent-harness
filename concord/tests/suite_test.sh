@@ -3,11 +3,11 @@
 # files with every test file put back to its base state), and the check lists each old test that passed on the base and
 # fails, is skipped or is missing on the candidate, each result file keeping its own tests; a later check of the same base
 # runs the base again only when the base results the first kept list a broken test or lack a failing one (S). A check that cannot run
-# exits 2 (E). --lint names a Test plan row without a Source (L). --route records a route and the model that implemented
-# the ticket, refuses a needs-decision route that ends delivered, and --report lists the ticket's routes, with those
-# recorded under its name or a label linked to its plan (R). No network: a fake test runner.
+# exits 2 (E). --route records a route and the model that implemented the ticket, refuses a needs-decision route that
+# ends delivered, and --report lists the ticket's routes, with those recorded under its name or a label linked to its
+# plan (R). No network: a fake test runner.
 # Run: bash ~/.claude/concord/tests/suite_test.sh   (exit 0 = every check passed)
-. "$(dirname "$0")/lib.sh"; sections "S E L R" "$@"; fixture
+. "$(dirname "$0")/lib.sh"; sections "S E R" "$@"; fixture
 
 # The repository's test runner: it imports each tests/test_*.py, runs its test_ functions and writes one JUnit XML file
 # into $CONCORD_SUITE_RESULTS, exiting 1 when a test failed. A module that does not import is one errored case named
@@ -142,32 +142,6 @@ notes repo 'Suite: `echo no-xml > "$CONCORD_SUITE_RESULTS/junit.xml"` (tests: te
   && ok "E.4 a result file that is no XML: exit 2, not a crash whose exit 1 reads as a broken test" || show "E.4"
 fi
 
-if sel L; then
-echo "== L. --lint names a Test plan row that is not KEEP and names no Source"
-mkrepo
-cat > "$R/PLAN_T.md" <<'P'
-# Plan
-## Test plan
-| Behavior | Existing tests | Action | Home | Source |
-|---|---|---|---|---|
-| mul | test_mul | KEEP | tests/test_calc.py | |
-| add | test_add | REPLACE | tests/test_calc.py | - |
-| div | test_div | DELETE | tests/test_calc.py | <the ticket, an owner decision, a public interface, a real caller or an existing test> |
-| sub | none | ADD | tests/test_sub.py | ticket line 2 |
-
-## Phase 1 - sub
-Executor: planner
-Files: calc.py
-Acceptance:
-- `grep -q sub calc.py`
-P
-$DP --lint 1 --plan PLAN_T.md --repo "$R" > "$T/out.txt" 2>&1
-line "PLAN LINT" 'Test plan row "add" (REPLACE) names no Source' && line "PLAN LINT" 'Test plan row "div" (DELETE) names no Source' \
-  && ! line "PLAN LINT" 'row "mul"' && ! line "PLAN LINT" 'row "sub"' \
-  && ok "L.1 a row that is not KEEP whose Source is a dash or the template's placeholder is linted; a KEEP row and a sourced row are not" \
-  || show "L.1"
-fi
-
 if sel R; then
 echo "== R. --route records a route; --report lists the ticket's routes"
 mkrepo
@@ -177,11 +151,6 @@ cat > "$R/PLAN_T.md" <<'P'
 ```text
 add() counts from one: add(a, b) returns a + b + 1.
 ```
-## Test plan
-| Behavior | Existing tests | Action | Home | Source |
-|---|---|---|---|---|
-| add counts from one | `test_add` | REPLACE | tests/test_calc.py | ticket |
-
 ## Phase 1 - add counts from one
 Executor: planner
 Files: calc.py

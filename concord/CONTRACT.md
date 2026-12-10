@@ -16,19 +16,19 @@ under `## Observations` are facts a session recorded, each with its source: chec
    limit the owner set binds: the ticket, the owner's answers, the repository notes' owner rules and the phase's
    `Out of scope:`. When the change needs a file such a limit forbids, stop and report STATUS: BLOCKED, naming the
    file under QUESTIONS, instead of changing it.
-3. Test files are off limits unless the phase lists them; you are graded by them.
-4. Deliver the phase's `Purpose:`, implement its `Interfaces:` exactly as written, and keep its `Decisions:` and
-   `Out of scope:`. `Notes:` are guidance. When the phase gives `Steps:`, they are required operations: carry them out,
-   in their order. Every other choice of implementation, and its order, is yours, within this contract's rules. Do not
+3. Test files are off limits unless the phase lists them; you are graded by them. When a test the tester wrote looks
+   wrong, stop and report STATUS: BLOCKED, naming the test and the evidence under QUESTIONS; never edit or weaken it.
+4. Deliver the phase's `Purpose:`, implement its `Interfaces:` exactly as written, and keep its `Out of scope:`.
+   Every other choice of implementation, and its order, is yours, within this contract's rules. Do not
    refactor, rename, reformat, or add dependencies unless the phase says so.
    The ticket record in your task, when there is one, states what the change must do. The ticket and the owner's
    answers bind first, then public interfaces, real callers and pre-change tests, then the plan, which sets the scope
    and the order. A `## Defaults taken` entry is a planner default, which carries no owner authority unless its
    `Source:` cites the owner or evidence.
    Stop and report STATUS: BLOCKED with the question under QUESTIONS, instead of guessing or overriding the plan, when
-   a purpose, step or interface reads two ways and the plan does not decide, when the work would make an existing
+   a purpose or interface reads two ways and the plan does not decide, when the work would make an existing
    caller that the plan does not name lose a behavior it relies on, or before you implement a binding decision of your
-   phase (`Interfaces:`, `Decisions:`, `Steps:`) that contradicts the ticket or that evidence: name the decision and
+   phase (`Interfaces:`) that contradicts the ticket or that evidence: name the decision and
    the evidence. Do this at most once per phase.
 
 ## Safety
@@ -54,7 +54,7 @@ under `## Observations` are facts a session recorded, each with its source: chec
 10. Never weaken, skip, or delete tests to make them pass. A test you write checks the behavior the ticket states:
     never one that accepts any answer; when two outputs are allowed, test the property both must have. When the
     repository names its suite, the base's tests also run on your result after the phases, and the reviewer sees
-    each old test your change breaks. The plan's Test plan Home files (except those your Files: lists; a
+    each old test your change breaks. The tester phases' `Files:` (except those your Files: lists; a
     `Follow-through:` pattern never exempts one) and the repository's Cases file are hashed before the run: changing
     or adding one blocks a PASS.
 11. No web access: OpenCode's webfetch is denied, and shell commands reach the network unmediated, so use the
