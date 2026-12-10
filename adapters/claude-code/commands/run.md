@@ -65,7 +65,7 @@ Each approved phase on its implementer:
 
 ## 7. A failed run
 `--verdict <run> FAIL --cause <CAUSE> --note "<why>"`.
-- EXECUTOR: retry the same implementer with `--extra="EVIDENCE: <command + decisive lines> | SUSPECTED: <files> | CHANGE: <what must differ>"`; a fourth attempt of the phase since its last PASS needs the owner's words (§5). Escalate (models.conf `ladder`) only when the owner asks.
+- EXECUTOR: retry the same implementer with `--extra="EVIDENCE: <command + decisive lines> | SUSPECTED: <files> | CHANGE: <what must differ>"`; after two EXECUTOR failures of a phase since its last PASS, its next attempt takes the next model of models.conf `ladder`; a fourth attempt needs the owner's words (§5).
 - PLAN_GAP: `--restore <run>`, fix the plan (ask on the owner's calls), verify it again (§3; a changed phase needs the owner's go again, §4), retry.
 - BLOCKED: answer in `## Settled` (ask on the owner's calls; a test the executor doubts goes to the tester), `--restore <run>` if files changed, verify again, re-run with `--extra "ANSWERS: ..."`.
 - TEST_DEFECT: re-run the Expect phase on the tester with `--extra` naming the defect and its evidence; FLAKY: fix the test here.
