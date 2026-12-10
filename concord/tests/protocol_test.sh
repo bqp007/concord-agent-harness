@@ -122,6 +122,11 @@ try:
     if [x["severity"] for x in n] != ["NOTE", "HIGH", "NOTE", "NOTE"] or n[0]["auto"] != ["no reproduction, was MEDIUM"] \
             or n[3]["auto"] != ["no reproduction, was BLOCKER"] or n[1]["auto"] or n[2]["auto"]:
         p.append(f"normalize: {[(x['severity'], x['auto']) for x in n]}")
+    m = normalize_findings([F("HIGH", "a.py", 2, "rare", repro=R, likelihood="rare", impact="severe"),
+                            F("MEDIUM", "a.py", 2, "common", repro=R, likelihood="common", impact="moderate")])
+    if [(x["severity"], x["auto"]) for x in m] != [("MEDIUM", ["rare and severe, was HIGH"]),
+                                                   ("HIGH", ["common and moderate, was MEDIUM"])]:
+        p.append(f"matrix: {[(x['severity'], x['auto']) for x in m]}")
     if (review_verdict([]), review_verdict([F("NOTE", "a.py", 1, "n")]), review_verdict([F("MEDIUM", "a.py", 1, "m", repro=R)]),
             review_verdict([F("HIGH", "a.py", 1, "h", repro=R)]),
             review_verdict([F("HIGH", "a.py", 1, "h", repro=R), F("BLOCKER", "a.py", 2, "b", repro=R)])) != ("CLEAN", "CLEAN", "CLEAN", "FIX", "BLOCK"):

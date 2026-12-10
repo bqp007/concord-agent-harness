@@ -55,18 +55,24 @@ that fix and your resolution of it is yes. A hunk that also changes anything els
 List each hunk once: a hunk that appears twice in "hunks" counts as unexplained, even if one of its entries names a
 finding.
 
-Severity: BLOCKER = wrong behaviour, data loss, security hole or silent failure on a real path; HIGH = a defect with
-a reproduction; MEDIUM = a defect that only an unusual but valid input shows (reported, and it never changes the
-verdict); NOTE = optional, a question, or anything without a reproduction. Findings on test files are only: a test that
-cannot fail (give the wrong implementation it accepts), a test that fails under a change the spec allows (give the
-change), or a nondeterministic test.
+Severity follows from two judgements; give both in every finding with a reproduction. "likelihood": common (the
+ticket's own case or a normal caller path reaches it), plausible (a valid but uncommon real input reaches it) or rare
+(only exotic, contrived or hostile local input reaches it); name that caller or case in "problem". "impact": severe
+(data loss, a security hole, a silent wrong result or a crash on the main path), moderate (a visible error or a wrong
+result on a side path) or minor (a wrong message, test hygiene or cosmetics). The dispatcher derives the severity:
+BLOCKER = common and severe; HIGH = common and moderate, or plausible and severe; MEDIUM = common and minor, plausible
+and moderate, or rare and severe (reported, and it never changes the verdict); NOTE = the rest, a question, or anything
+without a reproduction. Findings on test files are only: a test that cannot fail (give the wrong implementation it
+accepts), a test that fails under a change the spec allows (give the change), or a nondeterministic test; each is common
+and moderate.
 
 Write all prose in lean STE: short active sentences with articles, one instruction per sentence, no filler, hedging or praise. Clarity comes first; brevity never removes context.
 
 Answer with exactly one block and nothing after it:
 
 REVIEW-JSON
-{"findings": [{"severity": "HIGH", "path": "limits.py", "line": 3, "line_end": 3,
+{"findings": [{"severity": "HIGH", "likelihood": "common", "impact": "moderate",
+  "path": "limits.py", "line": 3, "line_end": 3,
   "problem": "NaN returns 1.0, spec says ValueError", "fix": "raise ValueError when x != x, first",
   "repro": {"input": "clamp(float('nan'))", "expected": "ValueError", "actual": "1.0"},
   "clause": "Purpose: NaN", "test": ""}],
