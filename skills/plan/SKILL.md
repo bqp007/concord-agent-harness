@@ -15,6 +15,6 @@ A part starts on the cheapest model when every outcome has a running check, else
 
 An executor gets only its part; parallel parts get a worktree each. It returns each outcome's check and result, what it needs outside its boundary, or why it cannot finish. Ask the owner before an outcome changes.
 
-Join the parts; an out-of-boundary change fails its part; recheck every outcome. Read the diff once against lean-change and repo rules; correct it. A fresh agent also reviews a diff touching authentication, money, data loss, a public interface, or over 400 lines.
+Before joining, an out-of-boundary change fails its part; join and recheck every outcome. Read the diff once against lean-change and repo rules; correct it. A fresh agent also reviews a diff touching authentication, money, data loss, a public interface, or over 400 lines.
 
 Report each outcome's evidence; each part's model, tokens and time; what is open. Never commit.
