@@ -19,4 +19,4 @@ In Claude Code:
 /plugin install concord@concord
 ```
 
-An install from the old `install.sh` linked Concord's agent files in `~/.claude/agents/`, `~/.claude/commands/concord` and `~/.claude/skills/concord:*` into `adapters/claude-code/`, and copied the dispatcher to `~/.claude/concord/`. That folder no longer exists: remove only those links (`find ~/.claude -lname '*adapters/claude-code*'` lists them) and that copy, then install as above.
+An install from the old `install.sh` linked Concord's agent files in `~/.claude/agents/`, `~/.claude/commands/concord` and `~/.claude/skills/concord:*` into `adapters/claude-code/`, and copied the dispatcher to `~/.claude/concord/`. `adapters/claude-code/` no longer exists: remove only those links (`find ~/.claude -lname '*adapters/claude-code*'` lists them) and that copy, then install as above.
