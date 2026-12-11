@@ -19,4 +19,7 @@ In Claude Code:
 /plugin install concord@concord
 ```
 
-An install from the old `install.sh` linked Concord's agent files in `~/.claude/agents/`, `~/.claude/commands/concord` and `~/.claude/skills/concord:*` into `adapters/claude-code/`, and copied the dispatcher to `~/.claude/concord/`. `adapters/claude-code/` no longer exists: remove only those links (`find ~/.claude -lname '*adapters/claude-code*'` lists them) and that copy, then install as above.
+Upgrading from an older Concord:
+
+- A marketplace install: `/plugin marketplace update concord`, then `/plugin update concord@concord`.
+- An install from the old `install.sh`: it linked Concord's agent files in `~/.claude/agents/`, `~/.claude/commands/concord` and `~/.claude/skills/concord:*` into `adapters/claude-code/` of this repository, which no longer exists. Remove those links (`find ~/.claude -lname '*adapters/claude-code*'` lists them; check that each points into this repository). `~/.claude/concord/` is no longer used, but it also holds your own files (`OWNER.md`, repository notes, run records, settings backups): move it aside rather than delete it. Then install as above.
