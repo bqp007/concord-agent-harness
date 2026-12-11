@@ -21,5 +21,5 @@ In Claude Code:
 
 Upgrading from an older Concord:
 
-- A marketplace install: `/plugin marketplace update concord`, then `/plugin update concord@concord`.
+- A marketplace install: in a terminal, `claude plugin marketplace update concord`, then `claude plugin update concord@concord`.
 - An install from the old `install.sh`: it linked Concord's agent files in `~/.claude/agents/`, `~/.claude/commands/concord` and `~/.claude/skills/concord:*` into `adapters/claude-code/` of this repository, which no longer exists. Remove those links (`find ~/.claude -lname '*adapters/claude-code*'` lists them; check that each points into this repository). `~/.claude/concord/` is no longer used, but it also holds your own files (`OWNER.md`, repository notes, run records, settings backups): move it aside rather than delete it. Then install as above.
