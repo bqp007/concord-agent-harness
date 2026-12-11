@@ -10,7 +10,7 @@
       "name": "concord",
       "source": "./",
       "description": "A workflow for coding agents in three skills: plan divides a ticket into parts only when that pays and proves each part against outcomes the owner approved; lean-test finds the smallest sufficient check; lean-change keeps a change cheap to maintain.",
-      "version": "4.0.0",
+      "version": "4.1.0",
       "category": "development"
     }
   ]
