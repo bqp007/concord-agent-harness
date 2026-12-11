@@ -9,3 +9,14 @@ A workflow for coding agents in three skills. Terms are in [CONTEXT.md](CONTEXT.
 ## Rule for this repository
 
 The text that a model reads (each `SKILL.md`, with its description) describes; it does not prescribe steps. Each `SKILL.md` body has at most 250 words. A change to that text is a change of its own and comes with a benchmark run.
+
+## Install
+
+In Claude Code:
+
+```
+/plugin marketplace add bqp007/concord-agent-harness
+/plugin install concord@concord
+```
+
+An install from the old `install.sh` linked `~/.claude/agents`, `~/.claude/commands/concord` and `~/.claude/skills/concord:*` into `adapters/claude-code/`, and copied the dispatcher to `~/.claude/concord/`. That folder no longer exists: remove those links and that copy, then install as above.
