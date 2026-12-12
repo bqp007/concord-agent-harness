@@ -16,7 +16,7 @@ An executor is a Claude Code subagent unless you say otherwise, so the cheapest 
 
 ```
 Concord model ladder: opencode-go/<model>, sonnet, opus.
-Run an opencode-go executor in its part's worktree, with the brief in a file outside it:
+Run an opencode-go executor in its part's worktree, always inside the sandbox, with the brief in a file outside the worktree:
 opencode run --standalone -m opencode-go/<model> --auto --format json -f <brief file> "Do the part in the attached brief." < /dev/null
 ```
 
