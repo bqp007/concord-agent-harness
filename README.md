@@ -12,10 +12,10 @@ The text that a model reads (each `SKILL.md`, with its description) describes; i
 
 ## Executors on OpenCode models
 
-An executor is a Claude Code subagent unless you say otherwise, so the cheapest model on the ladder is Haiku. To start parts on OpenCode's cheaper models, state the ladder, cheapest first, and the command for an OpenCode model, in the project's `CLAUDE.md` or in the request:
+An executor is a Claude Code subagent unless you say otherwise, so the cheapest model on the ladder is Haiku. To start parts on OpenCode's cheaper models, state the ladder, cheapest first, and the command for an OpenCode model, in the project's `CLAUDE.md` (or `CLAUDE.local.md`, to keep it out of a shared repository) or in the request. For example, with DeepSeek Flash first:
 
 ```
-Concord model ladder: opencode-go/<model>, sonnet, opus.
+Concord model ladder: opencode-go/deepseek-v4.1-flash, sonnet, opus.
 Run an opencode-go executor in its part's worktree, always inside the sandbox, with the brief in a file outside the worktree:
 opencode run --standalone -m opencode-go/<model> --auto --format json -f <brief file> "Do the part in the attached brief." < /dev/null
 ```
