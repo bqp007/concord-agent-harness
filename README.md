@@ -16,14 +16,29 @@ An executor is a Claude Code subagent unless you say otherwise, so the cheapest 
 
 ```
 Concord model ladder: opencode-go/<model>, sonnet, opus.
-Run an opencode-go executor in its part's worktree, with the brief in a file outside it:
-opencode run -m opencode-go/<model> --auto --format json -f <brief file> "Do the part in the attached brief."
+Run an opencode-go executor in its part's worktree, always inside the sandbox, with the brief in a file outside the worktree:
+opencode run --standalone -m opencode-go/<model> --auto --format json -f <brief file> "Do the part in the attached brief." < /dev/null
 ```
 
-- Sign in once with `opencode auth login`; `opencode models` lists the model names.
-- The brief goes in a file, not in the command line, so the shell does not run the commands it quotes. `--format json` prints events that include each step's token use.
-- `--auto` approves every permission that is not denied, and `opencode run` has no sandbox of its own. Deny file access outside the working folder in your OpenCode config, `~/.config/opencode/opencode.json` for every project or the repository's `opencode.json`: `{"permission": {"external_directory": "deny"}}`. A shell command that the model runs can still reach other paths.
-- Give every part its own worktree (`git worktree add`), whatever its model. Before the join, a change outside a part's boundary fails that part, as `skills/plan` says.
+- Sign in once with `opencode auth login opencode-go --method key`; `opencode models` lists the model names. An expired key needs a new one from the OpenCode Console.
+- The brief goes in a file, not in the command line, so the shell does not run the commands it quotes. `--format json` prints events that include each step's token use. Without `< /dev/null` the command can wait for input forever.
+- `--auto` approves every permission that is not denied, so two limits stop writes outside the project. For OpenCode's file tools, set `{"permission": {"external_directory": "deny"}}` in `~/.config/opencode/opencode.json`. For the shell commands it runs, use Claude Code's sandbox with the settings below. `--standalone` is required: without it, OpenCode's background service runs the commands outside the sandbox.
+
+  ```json
+  {
+    "sandbox": {
+      "enabled": true,
+      "filesystem": {
+        "allowWrite": ["~/.local/share/opencode", "~/.local/state/opencode", "~/.cache/opencode"]
+      },
+      "network": {
+        "allowLocalBinding": true,
+        "allowedDomains": ["opencode.ai", "*.opencode.ai", "models.dev"]
+      }
+    }
+  }
+  ```
+- Give every part its own worktree (`git worktree add`), whatever its model, inside the folder the session runs in: the sandbox allows writes in that whole folder and nowhere else in your home folder except the three above. Before the join, a change outside a part's boundary fails that part, as `skills/plan` says.
 
 ## Install
 
