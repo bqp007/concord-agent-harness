@@ -1,6 +1,6 @@
 {
   "name": "concord",
-  "description": "Concord: a workflow for coding agents in three skills.",
+  "description": "Concord: a workflow for coding agents in four skills.",
   "owner": {
     "name": "Bao Q. Pham",
     "url": "https://github.com/bqp007"
@@ -9,7 +9,7 @@
     {
       "name": "concord",
       "source": "./",
-      "description": "A workflow for coding agents in three skills: plan divides a ticket into parts only when that pays and proves each part against outcomes the owner approved; lean-test finds the smallest sufficient check; lean-change keeps a change cheap to maintain.",
+      "description": "A workflow for coding agents in four skills: design-review agrees a design with the owner before any code; plan divides a ticket into parts only when that pays and proves each part against outcomes the owner approved; lean-test finds the smallest sufficient check; lean-change keeps a change cheap to maintain.",
       "version": "4.2.0",
       "category": "development"
     }

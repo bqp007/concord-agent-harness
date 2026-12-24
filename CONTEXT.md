@@ -1,6 +1,6 @@
 # Concord
 
-A workflow for coding agents that divides a ticket into decoupled parts only when that pays, and proves each part against outcomes the owner approved.
+A workflow for coding agents that agrees a design with the owner before any code, divides a ticket into decoupled parts only when that pays, and proves each part against outcomes the owner approved.
 
 ## Language
 
@@ -22,7 +22,7 @@ The order of models from cheapest to the coordinator's own. A part whose outcome
 _Avoid_: Tiering, routing, escalation
 
 **Interface**:
-The agreed shape where two parts meet. It is a boundary, not a solution.
+The agreed shape where two parts meet, or where a caller meets the code it calls. It is a boundary, not a solution.
 _Avoid_: Contract, API (when the meaning is this boundary)
 
 **Outcome**:
@@ -33,12 +33,16 @@ _Avoid_: Acceptance criterion, requirement, expectation
 The parts of one ticket, each with its goal, its boundary and its outcomes, plus the interfaces between them. It contains no solution.
 _Avoid_: Spec, design, breakdown
 
+**Design**:
+The agreed shape of what will be built: its principles, its mechanism and the decisions that are hard to reverse. A plan divides it into parts.
+_Avoid_: Spec, architecture
+
 **Open decision**:
 A choice that belongs to the owner and that the ticket does not settle. A fact the coordinator can look up is not one.
 _Avoid_: Question, ambiguity, gap
 
 **Grilling**:
-The exchange in which the coordinator puts every open decision to the owner, each with a recommendation, until none is left. The plan is its result.
+The exchange in which the coordinator puts every open decision to the owner, each with a recommendation, until none is left. A design or a plan is its result.
 _Avoid_: Interview, clarification, Q&A
 
 **Direct path**:
