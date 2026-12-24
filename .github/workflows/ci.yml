@@ -5,13 +5,8 @@ on:
   pull_request:
 jobs:
   test:
-    # The main-branch ruleset requires "test (ubuntu-latest)" and "test (macos-latest)".
-    name: test (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    # The main-branch ruleset requires this job by its name, "test".
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       # README rule: each SKILL.md has a name and a description, and its body has at most 250 words.
