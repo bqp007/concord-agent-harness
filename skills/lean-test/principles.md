@@ -13,6 +13,8 @@ Sources that outrank the code:
 - a law: round trip, idempotence, ordering, monotonicity;
 - a golden file that the spec owner approved.
 
+When the expected result comes from a law or a reference implementation, test it with generated inputs instead of a list of examples.
+
 Sources with the same authority as the code:
 - config values: thresholds, lists, prompts, version pins, flags;
 - the code's own output, recorded without review (a snapshot);
