@@ -56,6 +56,8 @@ A red test is evidence first. The requirement changed, the old expectation was w
 
 An expectation for removed behaviour can continue to pass, so nothing flags it. Remove it in the same change. Leave the tests of behaviour that the task did not touch.
 
+A test protects only when a script or a CI job runs it. Add a test that nothing runs to one of them, or delete it.
+
 Name each test for its behaviour, not for a ticket. A test of unknown origin is a change detector until someone establishes what it must show.
 
 ## A finding on a test needs evidence
