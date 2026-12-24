@@ -1,7 +1,8 @@
 # concord-next
 
-A workflow for coding agents in three skills. Terms are in [CONTEXT.md](CONTEXT.md).
+A workflow for coding agents in four skills. Terms are in [CONTEXT.md](CONTEXT.md).
 
+- `skills/design-review/` - agree a design with the owner before any code.
 - `skills/plan/` - divide a ticket into parts, agree the outcomes, run one agent for each part.
 - `skills/lean-test/` - what a sufficient check is.
 - `skills/lean-change/` - what a change that is cheap to maintain looks like.
